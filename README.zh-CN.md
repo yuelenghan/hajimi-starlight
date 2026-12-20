@@ -14,9 +14,10 @@
 </p>
 
 <p align="center">
-  <a href="#快速安装">快速安装</a> •
   <a href="#全角色一览">全角色一览</a> •
-  <a href="#核心特性">核心特性</a> •
+  <a href="#实时动画效果预览">动画效果预览</a> •
+  <a href="#星夜衣橱与节日换装">衣橱与节日装</a> •
+  <a href="#快速安装">快速安装</a> •
   <a href="#交互指南">交互指南</a> •
   <a href="README.md">English README</a>
 </p>
@@ -27,9 +28,33 @@
 
 插件会根据当前 Google Antigravity 会话使用的模型自动切换对应形象，也可以在详情卡或侧边栏舞台随时手动预览与切换：
 
-| <img src="assets/pet/idle_open.png" width="88" /> | <img src="assets/pet/personas/carbon/idle_open.png" width="88" /> | <img src="assets/pet/personas/helium/idle_open.png" width="88" /> | <img src="assets/pet/personas/hydrogen/idle_open.png" width="88" /> | <img src="assets/pet/personas/opus/idle_open.png" width="88" /> | <img src="assets/pet/personas/sonnet/idle_open.png" width="88" /> |
+| <img src="docs/previews/cast-neon.gif" width="116" alt="星夜哈基米 (Gemini Neon)" /> | <img src="docs/previews/cast-carbon.gif" width="116" alt="银曜哈基米 (Gemini Carbon)" /> | <img src="docs/previews/cast-helium.gif" width="116" alt="薄荷哈基米 (Gemini Helium)" /> | <img src="docs/previews/cast-hydrogen.gif" width="116" alt="澄空哈基米 (Gemini Hydrogen)" /> | <img src="docs/previews/cast-opus.gif" width="116" alt="知性书卷 Opus" /> | <img src="docs/previews/cast-sonnet.gif" width="116" alt="温柔知性 Sonnet" /> |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | **星夜哈基米**<br/>`Gemini Neon`<br/>旗舰架构规划 | **银曜哈基米**<br/>`Gemini Carbon`<br/>硬核工程攻坚 | **薄荷哈基米**<br/>`Gemini Helium`<br/>极速冲刺执行 | **澄空哈基米**<br/>`Gemini Hydrogen`<br/>轻盈全能先锋 | **知性书卷 · Opus**<br/>`Claude Opus`<br/>深度推演伴侣 | **温柔知性 · Sonnet**<br/>`Claude Sonnet`<br/>优雅协作伴侣 |
+
+---
+
+## 实时动画效果预览
+
+每一个动作都由 **Antigravity 官方生命周期 Hook** 实时驱动（拒绝机械死循环），6 位角色均拥有各自完整的专属高帧率动画：
+
+| <img src="docs/previews/action-coding.gif" width="136" alt="写代码" /> | <img src="docs/previews/action-read.gif" width="136" alt="查文件" /> | <img src="docs/previews/action-sew.gif" width="136" alt="运行任务" /> | <img src="docs/previews/action-think.gif" width="136" alt="思考中" /> |
+| :---: | :---: | :---: | :---: |
+| **写代码**（`edit_file`）<br/>双手敲击笔记本 | **查文件**（`read_file`）<br/>低头亲手翻书查找 | **运行任务**（`run_command`）<br/>手摇缝纫机桌狂踩 | **思考中**（`PreInvocation`）<br/>按模型脾气节奏推演 |
+| <img src="docs/previews/action-draw.gif" width="136" alt="画图中" /> | <img src="docs/previews/action-summon.gif" width="136" alt="召唤分身" /> | <img src="docs/previews/action-compact.gif" width="136" alt="压缩记忆" /> | <img src="docs/previews/action-bg.gif" width="136" alt="后台任务" /> |
+| **画图中**（`generate_image`）<br/>香蕉画笔挥毫创作 | **召唤分身**（`invoke_subagent`）<br/>结印召唤并行子代理 | **压缩记忆**（`/compact`）<br/>打包整理上下文 | **后台任务**<br/>看管多任务并行指挥 |
+| <img src="docs/previews/action-spin.gif" width="136" alt="转圈变身" /> | <img src="docs/previews/action-run.gif" width="136" alt="巡逻奔跑" /> | <img src="docs/previews/action-celebrate.gif" width="136" alt="任务完成" /> | <img src="docs/previews/action-sonnet-coding.gif" width="136" alt="全角色定制" /> |
+| **指挥官/执行者交接**<br/>美少女战士式 360° 转圈变身 | **空闲小巡逻**<br/>20 帧丝滑跑动循环 | **全部完成**（`Stop`）<br/>开心起跳欢呼庆祝 | **全角色独立绘制**<br/>每位模型角色都有全套动作 |
+
+---
+
+## 星夜衣橱与节日换装
+
+Orchestrator 规划模式下自动换装 **星夜统帅装（Commander）**，并内置 **4 套节日限定服装**（全 6 位角色均已适配，支持按节日自动切换或随时在衣橱中预览）：
+
+| <img src="docs/previews/outfit-commander.gif" width="124" alt="星夜统帅装" /> | <img src="docs/previews/outfit-christmas.gif" width="124" alt="圣诞星夜装" /> | <img src="docs/previews/outfit-spring.gif" width="124" alt="新春锦鲤装" /> | <img src="docs/previews/outfit-midautumn.gif" width="124" alt="月华桂影装" /> | <img src="docs/previews/outfit-halloween.gif" width="124" alt="星夜魔女装" /> |
+| :---: | :---: | :---: | :---: | :---: |
+| **星夜统帅装**<br/>Orchestrator 指挥官 | **圣诞星夜装**<br/>圣诞限定 | **新春锦鲤装**<br/>春节限定 | **月华桂影装**<br/>中秋限定 | **星夜魔女装**<br/>万圣限定 |
 
 ---
 

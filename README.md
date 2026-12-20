@@ -14,9 +14,10 @@
 </p>
 
 <p align="center">
-  <a href="#quick-install">Quick Install</a> •
   <a href="#meet-the-cast">Meet the Cast</a> •
-  <a href="#features">Features</a> •
+  <a href="#live-animation-showcase">Live Animations</a> •
+  <a href="#wardrobe--festival-outfits">Outfits</a> •
+  <a href="#quick-install">Quick Install</a> •
   <a href="#controls--interactions">Controls</a> •
   <a href="README.zh-CN.md">简体中文文档</a>
 </p>
@@ -27,9 +28,33 @@
 
 Hajimi Starlight automatically switches personas based on the active model in your Google Antigravity session — and you can preview or pin any character anytime from the companion panel.
 
-| <img src="assets/pet/idle_open.png" width="88" /> | <img src="assets/pet/personas/carbon/idle_open.png" width="88" /> | <img src="assets/pet/personas/helium/idle_open.png" width="88" /> | <img src="assets/pet/personas/hydrogen/idle_open.png" width="88" /> | <img src="assets/pet/personas/opus/idle_open.png" width="88" /> | <img src="assets/pet/personas/sonnet/idle_open.png" width="88" /> |
+| <img src="docs/previews/cast-neon.gif" width="116" alt="Starlight Hajimi (Gemini Neon)" /> | <img src="docs/previews/cast-carbon.gif" width="116" alt="Silver Carbon (Gemini Carbon)" /> | <img src="docs/previews/cast-helium.gif" width="116" alt="Mint Helium (Gemini Helium)" /> | <img src="docs/previews/cast-hydrogen.gif" width="116" alt="Sky Hydrogen (Gemini Hydrogen)" /> | <img src="docs/previews/cast-opus.gif" width="116" alt="Scholar Opus (Claude Opus)" /> | <img src="docs/previews/cast-sonnet.gif" width="116" alt="Graceful Sonnet (Claude Sonnet)" /> |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Starlight Hajimi**<br/>`Gemini Neon`<br/>Flagship Architect | **Silver Carbon**<br/>`Gemini Carbon`<br/>Hardcore Engineer | **Mint Helium**<br/>`Gemini Helium`<br/>Turbo Executor | **Sky Hydrogen**<br/>`Gemini Hydrogen`<br/>Agile Vanguard | **Scholar Opus**<br/>`Claude Opus`<br/>Deep Reasoner | **Graceful Sonnet**<br/>`Claude Sonnet`<br/>All-Round Partner |
+
+---
+
+## Live Animation Showcase
+
+Every animation is driven in real time by **official Antigravity lifecycle hooks** — no blind looping! All 6 personas have their own complete set of custom high-FPS animations:
+
+| <img src="docs/previews/action-coding.gif" width="136" alt="Coding" /> | <img src="docs/previews/action-read.gif" width="136" alt="Reading" /> | <img src="docs/previews/action-sew.gif" width="136" alt="Running Task" /> | <img src="docs/previews/action-think.gif" width="136" alt="Thinking" /> |
+| :---: | :---: | :---: | :---: |
+| **Coding** (`edit_file`)<br/>Two-hand laptop typing | **Reading** (`read_file`)<br/>Downward-gaze page flipping | **Running Task** (`run_command`)<br/>Hand-crank sewing table | **Thinking** (`PreInvocation`)<br/>Temperament-paced reasoning |
+| <img src="docs/previews/action-draw.gif" width="136" alt="Drawing" /> | <img src="docs/previews/action-summon.gif" width="136" alt="Summoning Clones" /> | <img src="docs/previews/action-compact.gif" width="136" alt="Compacting" /> | <img src="docs/previews/action-bg.gif" width="136" alt="Background Tasks" /> |
+| **Drawing** (`generate_image`)<br/>Nano Banana canvas painting | **Summoning** (`invoke_subagent`)<br/>Hand-seal clone summon | **Compacting** (`/compact`)<br/>Packing memory stack | **Background Tasks**<br/>Conducting parallel jobs |
+| <img src="docs/previews/action-spin.gif" width="136" alt="360° Transformation" /> | <img src="docs/previews/action-run.gif" width="136" alt="Patrol Run" /> | <img src="docs/previews/action-celebrate.gif" width="136" alt="Celebrate" /> | <img src="docs/previews/action-sonnet-coding.gif" width="136" alt="Claude Coding" /> |
+| **Role Handoff**<br/>Sailor-style 360° spin transform | **Idle Patrol**<br/>20-frame silky run cycle | **All Done** (`Stop`)<br/>Victory cheer jump | **Multi-Persona Sync**<br/>Every model has full custom art |
+
+---
+
+## Wardrobe & Festival Outfits
+
+Unlock **Star Commander** automatically whenever Orchestrator Planner mode takes the lead — plus **4 seasonal festival outfits** across all 6 characters (auto-switch by date or preview anytime from the wardrobe):
+
+| <img src="docs/previews/outfit-commander.gif" width="124" alt="Star Commander" /> | <img src="docs/previews/outfit-christmas.gif" width="124" alt="Starlight Christmas" /> | <img src="docs/previews/outfit-spring.gif" width="124" alt="Spring Koi Festival" /> | <img src="docs/previews/outfit-midautumn.gif" width="124" alt="Moonlight Osmanthus" /> | <img src="docs/previews/outfit-halloween.gif" width="124" alt="Starlight Witch" /> |
+| :---: | :---: | :---: | :---: | :---: |
+| **Star Commander**<br/>Orchestrator Planner | **Starlight Christmas**<br/>Holiday Outfit | **Spring Koi Festival**<br/>Lunar New Year | **Moonlight Osmanthus**<br/>Mid-Autumn Outfit | **Starlight Witch**<br/>Halloween Outfit |
 
 ---
 
