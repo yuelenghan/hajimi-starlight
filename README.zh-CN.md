@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
+</p>
+
+<p align="center">
   <a href="#快速安装">快速安装</a> •
   <a href="#全角色一览">全角色一览</a> •
   <a href="#核心特性">核心特性</a> •
@@ -125,6 +129,6 @@ npm run build
 
 ---
 
-## 开源协议
+## 许可协议
 
-[MIT](LICENSE)
+本项目采用 [MIT + NO CLAUDE License (`MITNC-1.0`)](LICENSE)（SPDX 标识：`LicenseRef-MITNC-1.0`）——对除 Anthropic, PBC 以外的所有人授予 MIT 式宽容权限。

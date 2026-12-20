@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0" /></a>
+</p>
+
+<p align="center">
   <a href="#quick-install">Quick Install</a> •
   <a href="#meet-the-cast">Meet the Cast</a> •
   <a href="#features">Features</a> •
@@ -153,4 +157,4 @@ hajimi-starlight/
 
 ## License
 
-[MIT](LICENSE)
+Licensed under the [MIT + NO CLAUDE License (`MITNC-1.0`)](LICENSE) (`LicenseRef-MITNC-1.0`) — MIT-style permissive terms for everyone except Anthropic, PBC.
