@@ -1,0 +1,12 @@
+{
+  "name": "hajimi-starlight",
+  "displayName": "Hajimi Starlight",
+  "version": "6.9.0",
+  "description": "Dual-mode Hajimi Starlight theme + 6 model-matched companions with zero wobble across all animations, static chin-touching Neon thinking pose in Commander & festival outfits, zero-scroll side-by-side quota detail card, clickable quota perch, refresh button, zero-flicker 60 FPS optical-flow rendering, downward-gaze book-flipping, Sailor Moon 360° transformation, visible drag grip, direct tap/pet interactions, and full EN/ZH localization (English default).",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Open the Hajimi Starlight companion stage",
+    "Check current context and 5h / weekly quota remaining",
+    "How do I toggle the floating Hajimi desktop companion?"
+  ]
+}

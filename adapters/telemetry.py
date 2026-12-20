@@ -1,0 +1,2148 @@
+#!/usr/bin/env python3
+"""Real-data telemetry adapter for Hajimi Starlight.
+
+Verified local data sources (never fabricates fake numbers):
+1. Agent lifecycle state/action: Official hooks.json -> $PLUGIN_DATA/state.json
+2. Context usage (used tokens): Active conversation transcript.jsonl
+   (latest PLANNER_RESPONSE: input_tokens + cache_read_tokens + output_tokens).
+   Context window limit is mapped to documented model-family reference caps
+   and clearly flagged as `isReferenceLimit: true`, overridable via
+   $PLUGIN_DATA/adapter_config.json.
+3. 5-hour & weekly quotas: Official `agy usage --json` CLI output, cached
+   for 45s in $PLUGIN_DATA/usage_cache.json. Overridable via
+   $PLUGIN_DATA/adapter_config.json (`customQuotaFile`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DATA_DIR = Path.home() / ".gemini/antigravity/plugin_data/hajimi-starlight"
+DEFAULT_AGY_BIN = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
+USAGE_CACHE_TTL_SEC = 45.0
+TRANSIENT_STATES = {"celebrate", "happy", "greet", "surprised", "handoff_commander", "handoff_executor"}
+ACTIVE_STATES = {"coding", "reading", "running", "exploring", "drawing", "working", "thinking", "compacting", "summoning", "bg_tasks", "error", "surprised", "handoff_commander", "handoff_executor"}
+
+WORK_LATCH_SECONDS = 0.6
+SUBAGENTS_CACHE_NAME = "subagents_cache.json"
+FIVE_HOUR_LOW_THRESHOLD = 0.25
+WEEKLY_LOW_THRESHOLD_PCT = 5
+
+DEFAULT_CONTEXT_LIMITS: dict[str, int] = {
+    "gemini": 512_000,
+    "orchestrator": 512_000,
+    "claude": 840_000,
+    "gpt": 200_000,
+}
+
+STATE_BUBBLES_I18N: dict[str, dict[str, str]] = {
+    "en": {
+        "idle": "Idle~",
+        "greet": "New session started ✦",
+        "thinking": "Thinking…",
+        "reading": "Reading files 📖",
+        "coding": "Writing code ⌨️",
+        "running": "Running task ⚙️",
+        "exploring": "Searching the web 🔭",
+        "drawing": "Drawing art 🍌",
+        "working": "Working on task ⚙️",
+        "compacting": "Compacting context ✦",
+        "summoning": "Summoning clones ✦",
+        "handoff_commander": "Handing off to Commander 🎖️",
+        "handoff_executor": "Handing off to Executor ⚡",
+        "bg_tasks": "Background tasks running ⚙️",
+        "happy": "Step completed ✦",
+        "error": "Something went wrong 💦",
+        "surprised": "Stopped manually 🐾",
+        "celebrate": "All tasks complete 🎉",
+        "quota_warn": "Remaining quota is low…",
+        "sleepy": "Resting quietly Zzz",
+    },
+    "zh": {
+        "idle": "待机休息中~",
+        "greet": "新会话开始啦 ✦",
+        "thinking": "正在思考…",
+        "reading": "正在查文件 📖",
+        "coding": "正在写代码 ⌨️",
+        "running": "正在运行任务 ⚙️",
+        "exploring": "正在上网查资料 🔭",
+        "drawing": "正在画图 🍌",
+        "working": "正在处理任务 ⚙️",
+        "compacting": "正在压缩上下文 ✦",
+        "summoning": "正在召唤分身 ✦",
+        "handoff_commander": "移交指挥官 🎖️",
+        "handoff_executor": "移交执行者 ⚡",
+        "bg_tasks": "后台任务运行中 ⚙️",
+        "happy": "这一步完成了 ✦",
+        "error": "执行出错了 💦",
+        "surprised": "已手动停止 🐾",
+        "celebrate": "任务全部完成 🎉",
+        "quota_warn": "剩余额度偏低啦…",
+        "sleepy": "空闲打盹中 Zzz",
+    },
+}
+STATE_BUBBLES = STATE_BUBBLES_I18N["en"]
+
+
+def load_json(path: Path) -> dict[str, Any]:
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def parse_iso_seconds(iso_str: str | None, now: float, lang: str = "en") -> tuple[float | None, str]:
+    if not iso_str:
+        return None, ""
+    try:
+        s = str(iso_str).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        rem = max(0.0, dt.timestamp() - now)
+        return round(rem, 1), format_duration(rem, lang=lang)
+    except Exception:
+        return None, ""
+
+
+def format_duration(seconds: float | None, lang: str = "en") -> str:
+    if seconds is None:
+        return ""
+    is_zh = lang == "zh"
+    total = int(max(0, round(seconds)))
+    if total <= 0:
+        return "即将重置" if is_zh else "Resetting soon"
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, _ = divmod(rem, 60)
+    if is_zh:
+        if days > 0:
+            return f"{days}天{hours}小时"
+        if hours > 0:
+            return f"{hours}小时{minutes}分"
+        if minutes > 0:
+            return f"{minutes}分钟"
+        return f"{total}秒"
+    if days > 0:
+        return f"{days}d {hours}h"
+    if hours > 0:
+        return f"{hours}h {minutes}m"
+    if minutes > 0:
+        return f"{minutes}m"
+    return f"{total}s"
+
+
+VALID_LANGS = {"en", "zh"}
+
+
+def default_profile() -> dict[str, Any]:
+    return {
+        "affection": 12,
+        "pats": 0,
+        "treats": 0,
+        "plays": 0,
+        "lastInteractionAt": 0.0,
+        "showBubble": True,
+        "alwaysOnTop": False,
+        "pinnedConversationId": "",
+        "outfitMode": "auto",
+        "lang": "en",
+    }
+
+
+VALID_OUTFIT_MODES = {"auto", "normal", "commander", "christmas", "spring", "midautumn", "halloween"}
+
+FESTIVALS_I18N: dict[str, dict[str, dict[str, str]]] = {
+    "en": {
+        "normal": {"id": "normal", "name": "Daily Starlight", "short": "Daily", "emoji": "✦", "greet": "New adventure starts nya~ ✦"},
+        "commander": {"id": "commander", "name": "Star Commander", "short": "Cmd", "emoji": "🎖️", "greet": "Commander in position, mapping the plan 🎖️"},
+        "christmas": {"id": "christmas", "name": "Starlight Christmas", "short": "Xmas", "emoji": "🎄", "greet": "Merry Christmas nya~ 🎄"},
+        "spring": {"id": "spring", "name": "Spring Koi Festival", "short": "Spring", "emoji": "🧧", "greet": "Happy New Year nya~ 🧧"},
+        "midautumn": {"id": "midautumn", "name": "Moonlight Osmanthus", "short": "Moon", "emoji": "🌕", "greet": "Happy Mid-Autumn nya~ 🌕"},
+        "halloween": {"id": "halloween", "name": "Starlight Witch", "short": "Spooky", "emoji": "🎃", "greet": "Trick or treat nya~ 🎃"},
+    },
+    "zh": {
+        "normal": {"id": "normal", "name": "日常星夜装", "short": "日常", "emoji": "✦", "greet": "新冒险开始啦喵~ ✦"},
+        "commander": {"id": "commander", "name": "星夜统帅装", "short": "统帅", "emoji": "🎖️", "greet": "指挥官就位，正在推演全局方案 🎖️"},
+        "christmas": {"id": "christmas", "name": "圣诞星夜装", "short": "圣诞", "emoji": "🎄", "greet": "圣诞快乐喵~ 叮叮当 🎄"},
+        "spring": {"id": "spring", "name": "新春锦鲤装", "short": "春节", "emoji": "🧧", "greet": "新春大吉喵~ 万事顺遂 🧧"},
+        "midautumn": {"id": "midautumn", "name": "月华桂影装", "short": "中秋", "emoji": "🌕", "greet": "中秋快乐喵~ 花好月圆 🌕"},
+        "halloween": {"id": "halloween", "name": "星夜魔女装", "short": "万圣", "emoji": "🎃", "greet": "不给糖就捣蛋喵~ 🎃"},
+    },
+}
+FESTIVALS = FESTIVALS_I18N["en"]
+
+LUNAR_FESTIVAL_RANGES: list[tuple[str, str, str]] = [
+    # Spring Festival (除夕 .. 初五) verified via macOS NSCalendar(.chinese)
+    ("2026-02-16", "2026-02-21", "spring"),
+    ("2027-02-05", "2027-02-10", "spring"),
+    ("2028-01-25", "2028-01-30", "spring"),
+    ("2029-02-12", "2029-02-17", "spring"),
+    ("2030-02-02", "2030-02-07", "spring"),
+    ("2031-01-22", "2031-01-27", "spring"),
+    ("2032-02-10", "2032-02-15", "spring"),
+    ("2033-01-30", "2033-02-04", "spring"),
+    ("2034-02-18", "2034-02-23", "spring"),
+    ("2035-02-07", "2035-02-12", "spring"),
+    ("2036-01-27", "2036-02-01", "spring"),
+    # Mid-Autumn Festival (八月十四 .. 八月十六) verified via macOS NSCalendar(.chinese)
+    ("2026-09-24", "2026-09-26", "midautumn"),
+    ("2027-09-14", "2027-09-16", "midautumn"),
+    ("2028-10-02", "2028-10-04", "midautumn"),
+    ("2029-09-21", "2029-09-23", "midautumn"),
+    ("2030-09-11", "2030-09-13", "midautumn"),
+    ("2031-09-30", "2031-10-02", "midautumn"),
+    ("2032-09-18", "2032-09-20", "midautumn"),
+    ("2033-09-07", "2033-09-09", "midautumn"),
+    ("2034-09-26", "2034-09-28", "midautumn"),
+    ("2035-09-15", "2035-09-17", "midautumn"),
+    ("2036-10-03", "2036-10-05", "midautumn"),
+]
+
+
+def detect_today_festival(config: dict[str, Any] | None = None) -> str:
+    override = (os.environ.get("HAJIMI_DATE_OVERRIDE") or "").strip()
+    if not override and isinstance(config, dict):
+        override = str(config.get("overrideDate") or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", override):
+        ymd = override
+    else:
+        ymd = datetime.now().strftime("%Y-%m-%d")
+    mmdd = ymd[5:10]
+    if mmdd in ("12-24", "12-25"):
+        return "christmas"
+    if mmdd in ("10-30", "10-31"):
+        return "halloween"
+    for start, end, fid in LUNAR_FESTIVAL_RANGES:
+        if start <= ymd <= end:
+            return fid
+    return "normal"
+
+
+def resolve_festival_state(
+    proot: Path,
+    profile: dict[str, Any],
+    config: dict[str, Any],
+    orchestrator_role: str = "solo",
+) -> dict[str, Any]:
+    detected = detect_today_festival(config)
+    outfit_mode = str(profile.get("outfitMode") or "auto").strip().lower()
+    if outfit_mode not in VALID_OUTFIT_MODES:
+        outfit_mode = "auto"
+
+    def _has_pack(fid: str) -> bool:
+        return (proot / "assets/pet/festivals" / f"{fid}.json").is_file()
+
+    if orchestrator_role == "commander" and _has_pack("commander"):
+        auto_target = "commander"
+    elif detected != "normal" and _has_pack(detected):
+        auto_target = detected
+    else:
+        auto_target = "normal"
+
+    candidate = auto_target if outfit_mode == "auto" else outfit_mode
+    if candidate != "normal" and not _has_pack(candidate):
+        candidate = "normal"
+    lang = str(profile.get("lang") or "en")
+    if lang not in VALID_LANGS:
+        lang = "en"
+    return {
+        "outfitMode": outfit_mode,
+        "detectedToday": detected,
+        "autoTarget": auto_target,
+        "activeFestival": candidate,
+        "meta": FESTIVALS_I18N[lang][candidate],
+        "available": [
+            fid for fid in ("commander", "christmas", "spring", "midautumn", "halloween")
+            if _has_pack(fid)
+        ],
+    }
+
+
+def read_profile(data_dir: Path) -> dict[str, Any]:
+    prof = default_profile()
+    stored = load_json(data_dir / "pet_profile.json")
+    for k in ("affection", "pats", "treats", "plays"):
+        if isinstance(stored.get(k), (int, float)):
+            prof[k] = int(stored[k])
+    if isinstance(stored.get("lastInteractionAt"), (int, float)):
+        prof["lastInteractionAt"] = float(stored["lastInteractionAt"])
+    if isinstance(stored.get("showBubble"), bool):
+        prof["showBubble"] = stored["showBubble"]
+    if isinstance(stored.get("alwaysOnTop"), bool):
+        prof["alwaysOnTop"] = stored["alwaysOnTop"]
+    else:
+        anchor = load_json(data_dir / "overlay_anchor.json")
+        if isinstance(anchor.get("followActiveOnly"), bool):
+            prof["alwaysOnTop"] = not anchor["followActiveOnly"]
+    if isinstance(stored.get("pinnedConversationId"), str):
+        prof["pinnedConversationId"] = stored["pinnedConversationId"].strip()[:48]
+    if isinstance(stored.get("outfitMode"), str) and stored["outfitMode"].strip().lower() in VALID_OUTFIT_MODES:
+        prof["outfitMode"] = stored["outfitMode"].strip().lower()
+    if isinstance(stored.get("lang"), str) and stored["lang"].strip().lower() in VALID_LANGS:
+        prof["lang"] = stored["lang"].strip().lower()
+    return prof
+
+
+def set_lang(data_dir: Path, lang: str) -> dict[str, Any]:
+    prof = read_profile(data_dir)
+    cleaned = str(lang or "en").strip().lower()
+    prof["lang"] = cleaned if cleaned in VALID_LANGS else "en"
+    atomic_write_json(data_dir / "pet_profile.json", prof)
+    return prof
+
+
+def set_outfit_mode(data_dir: Path, mode: str) -> dict[str, Any]:
+    prof = read_profile(data_dir)
+    cleaned = str(mode or "auto").strip().lower()
+    prof["outfitMode"] = cleaned if cleaned in VALID_OUTFIT_MODES else "auto"
+    atomic_write_json(data_dir / "pet_profile.json", prof)
+    return prof
+
+
+def set_show_bubble(data_dir: Path, show_bubble: bool) -> dict[str, Any]:
+    prof = read_profile(data_dir)
+    prof["showBubble"] = bool(show_bubble)
+    atomic_write_json(data_dir / "pet_profile.json", prof)
+    return prof
+
+
+def set_always_on_top(data_dir: Path, always_on_top: bool) -> dict[str, Any]:
+    val = bool(always_on_top)
+    prof = read_profile(data_dir)
+    prof["alwaysOnTop"] = val
+    atomic_write_json(data_dir / "pet_profile.json", prof)
+    anchor_path = data_dir / "overlay_anchor.json"
+    anchor = load_json(anchor_path)
+    if anchor:
+        anchor["followActiveOnly"] = not val
+        atomic_write_json(anchor_path, anchor)
+    return prof
+
+
+def set_pinned_conversation(data_dir: Path, conv_id: str) -> dict[str, Any]:
+    prof = read_profile(data_dir)
+    cleaned = str(conv_id or "").strip()
+    prof["pinnedConversationId"] = "" if cleaned in ("", "auto") else cleaned[:48]
+    atomic_write_json(data_dir / "pet_profile.json", prof)
+    return prof
+
+
+def record_interaction(data_dir: Path, action: str) -> dict[str, Any]:
+    prof = read_profile(data_dir)
+    act = str(action or "pat").strip().lower()
+    if act in ("pet", "pat"):
+        prof["affection"] = int(prof.get("affection", 0)) + 2
+        prof["pats"] = int(prof.get("pats", 0)) + 1
+    elif act in ("poke", "tap"):
+        prof["affection"] = int(prof.get("affection", 0)) + 1
+        prof["plays"] = int(prof.get("plays", 0)) + 1
+    elif act == "feed":
+        prof["affection"] = int(prof.get("affection", 0)) + 3
+        prof["treats"] = int(prof.get("treats", 0)) + 1
+    elif act == "play":
+        prof["affection"] = int(prof.get("affection", 0)) + 2
+        prof["plays"] = int(prof.get("plays", 0)) + 1
+    else:
+        prof["affection"] = int(prof.get("affection", 0)) + 1
+        prof["pats"] = int(prof.get("pats", 0)) + 1
+    prof["lastInteractionAt"] = round(time.time(), 3)
+    atomic_write_json(data_dir / "pet_profile.json", prof)
+    return prof
+
+
+def read_adapter_config(data_dir: Path) -> dict[str, Any]:
+    return load_json(data_dir / "adapter_config.json")
+
+
+def _model_group_type(model_name: str) -> str:
+    lower = (model_name or "").lower()
+    if any(tok in lower for tok in ("claude", "gpt", "opus", "sonnet")):
+        return "claude"
+    return "gemini"
+
+
+TITLE_CACHE_TTL_SEC = 45.0
+
+
+def _is_subagent_transcript(tp: Path | None) -> bool:
+    if not tp or not tp.is_file():
+        return False
+    try:
+        with tp.open("rb") as f:
+            first_line = f.readline(4096).decode("utf-8", errors="ignore").strip()
+        if not first_line:
+            return False
+        obj = json.loads(first_line)
+        return obj.get("type") == "SYSTEM_MESSAGE" or obj.get("source") == "SYSTEM"
+    except Exception:
+        return False
+
+
+def _extract_title_from_transcript(tp: Path | None) -> str:
+    if not tp or not tp.is_file():
+        return ""
+    try:
+        with tp.open("rb") as f:
+            head = f.read(8192).decode("utf-8", errors="ignore")
+        for line in head.splitlines():
+            if '"USER_INPUT"' not in line:
+                continue
+            obj = json.loads(line)
+            if obj.get("type") != "USER_INPUT":
+                continue
+            raw = str(obj.get("content") or "")
+            m = re.search(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", raw)
+            text = m.group(1) if m else re.sub(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", "", raw)
+            text = re.sub(r"^/[a-zA-Z0-9_-]+\s+", "", text.strip())
+            text = " ".join(text.split())
+            if not text:
+                continue
+            return text[:35] + "…" if len(text) > 36 else text
+    except Exception:
+        return ""
+    return ""
+
+
+def _fetch_title_via_ls(conv_id: str) -> str:
+    ls_addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    csrf = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    if not conv_id or not ls_addr or not csrf:
+        return ""
+    url = f"http://{ls_addr}/product.v1.ConversationService/GetConversation"
+    body = json.dumps({"conversationId": conv_id}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=0.35) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        conv = data.get("conversation") if isinstance(data.get("conversation"), dict) else data
+        raw = str((conv.get("annotations") or {}).get("title") or "").strip()
+        if not raw:
+            raw = str((conv.get("state") or {}).get("summary") or "").strip()
+        return " ".join(raw.split())[:48]
+    except Exception:
+        return ""
+
+
+def _read_annotation_full(conv_id: str) -> tuple[bool | None, str, float, bool]:
+    """Read-only lookup of ~/.gemini/antigravity/annotations/<convId>.pbtxt for plan_execute, title, last_user_view_time & archived."""
+    if not conv_id:
+        return None, "", 0.0, False
+    ann_path = Path.home() / f".gemini/antigravity/annotations/{conv_id}.pbtxt"
+    if not ann_path.is_file():
+        return None, "", 0.0, False
+    try:
+        txt = ann_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return None, "", 0.0, False
+    is_pe = "plan_execute:true" in txt
+    title = ""
+    m = re.search(r'title:"((?:[^"\\]|\\.)*)"', txt)
+    if m:
+        raw = m.group(1)
+        try:
+            title = json.loads(f'"{raw}"')
+        except Exception:
+            title = raw.replace('\\"', '"').replace("\\\\", "\\")
+        title = " ".join(title.split())[:48]
+    last_view = 0.0
+    mv = re.search(r"last_user_view_time:\{\s*seconds:(\d+)(?:\s+nanos:(\d+))?", txt)
+    if mv:
+        last_view = float(mv.group(1)) + float(mv.group(2) or 0) * 1e-9
+    is_archived = bool(re.search(r"\barchived:true\b", txt))
+    return is_pe, title, last_view, is_archived
+
+
+def _read_annotation_metadata(conv_id: str) -> tuple[bool | None, str]:
+    """Read-only lookup of ~/.gemini/antigravity/annotations/<convId>.pbtxt for plan_execute & title."""
+    is_pe, title, _, _ = _read_annotation_full(conv_id)
+    return is_pe, title
+
+
+def _resolve_session_title(
+    conv_id: str,
+    entry: dict[str, Any],
+    tp: Path | None,
+    title_cache: dict[str, Any],
+    now: float,
+    ann_title: str = "",
+) -> tuple[str, bool]:
+    dirty = False
+    cached_obj = title_cache.get(conv_id) if isinstance(title_cache.get(conv_id), dict) else {}
+    cached_title = str(cached_obj.get("title") or "").strip()
+    cached_at = float(cached_obj.get("fetchedAt") or 0.0)
+
+    # Refresh official title from ConversationService when LS env vars are available
+    live_title = ""
+    if conv_id and (not cached_title or (now - cached_at) > TITLE_CACHE_TTL_SEC):
+        live = _fetch_title_via_ls(conv_id)
+        if live:
+            title_cache[conv_id] = {"title": live, "fetchedAt": round(now, 3)}
+            cached_title = live
+            live_title = live
+            dirty = True
+
+    entry_title = str(entry.get("title") or "").strip()
+    if live_title:
+        return live_title, dirty
+    if ann_title:
+        return ann_title, dirty
+    if cached_title:
+        return cached_title, dirty
+    if entry_title:
+        return entry_title, dirty
+    from_tp = _extract_title_from_transcript(tp)
+    if from_tp:
+        return from_tp, dirty
+    return (f"Session #{conv_id[:4]}" if conv_id else "Current session"), dirty
+
+
+PERSONAS_I18N: dict[str, dict[str, dict[str, str]]] = {
+    "en": {
+        "neon": {"id": "neon", "name": "Starlight Hajimi · Neon", "subtitle": "Flagship Architect", "accent": "#8B7CFF", "accent2": "#60A5FA"},
+        "carbon": {"id": "carbon", "name": "Silver Carbon", "subtitle": "Hardcore Engineer", "accent": "#CBD5E1", "accent2": "#F59E0B"},
+        "helium": {"id": "helium", "name": "Mint Helium", "subtitle": "Turbo Executor", "accent": "#34D399", "accent2": "#38BDF8"},
+        "hydrogen": {"id": "hydrogen", "name": "Sky Hydrogen", "subtitle": "Agile Vanguard", "accent": "#38BDF8", "accent2": "#67E8F9"},
+        "opus": {"id": "opus", "name": "Scholar Opus", "subtitle": "840K Deep Reasoning", "accent": "#D97757", "accent2": "#F6C177"},
+        "sonnet": {"id": "sonnet", "name": "Graceful Sonnet", "subtitle": "All-Round Partner", "accent": "#E8836B", "accent2": "#FDA4AF"},
+    },
+    "zh": {
+        "neon": {"id": "neon", "name": "星图贤者 · Neon", "subtitle": "旗舰架构规划", "accent": "#8B7CFF", "accent2": "#60A5FA"},
+        "carbon": {"id": "carbon", "name": "碳晶攻坚手 · Carbon", "subtitle": "硬核工程主力", "accent": "#CBD5E1", "accent2": "#F59E0B"},
+        "helium": {"id": "helium", "name": "疾风先驱 · Helium", "subtitle": "极速编码执行", "accent": "#34D399", "accent2": "#38BDF8"},
+        "hydrogen": {"id": "hydrogen", "name": "澄空灵猫 · Hydrogen", "subtitle": "轻盈全能先锋", "accent": "#38BDF8", "accent2": "#67E8F9"},
+        "opus": {"id": "opus", "name": "典雅学者 · Opus", "subtitle": "840K 深度推演", "accent": "#D97757", "accent2": "#F6C177"},
+        "sonnet": {"id": "sonnet", "name": "诗意才女 · Sonnet", "subtitle": "优雅全能协作", "accent": "#E8836B", "accent2": "#FDA4AF"},
+    },
+}
+PERSONAS = PERSONAS_I18N["en"]
+
+
+MODEL_CACHE_NAME = "model_cache.json"
+BG_TASKS_CACHE_NAME = "bg_tasks_cache.json"
+COMPACT_CACHE_NAME = "compact_cache.json"
+COMPACT_SHOW_SECONDS = 7.0
+COMPACT_AFTER_EMPTY_SECONDS = 12.0
+_BG_TASK_START_RE = re.compile(r"\A(?:Created At: [^\n]+\n)?Tool is running as a background task with task id:\s*([0-9a-fA-F-]{32,48}/task-\d+)")
+_BG_TASK_END_RE = re.compile(r'Task id "([0-9a-fA-F-]{32,48}/task-\d+)" (?:finished|was canceled|failed)')
+_BG_TASK_CANCEL_RE = re.compile(r'\ATask "([0-9a-fA-F-]{32,48}/task-\d+)" cancelled\.')
+_BG_TASK_JSON_RE = re.compile(r'"taskId"\s*:\s*"([0-9a-fA-F-]{32,48}/task-\d+)"')
+_MODEL_SETTINGS_BLOCK_RE = re.compile(r"<USER_SETTINGS_CHANGE>([\s\S]*?)</USER_SETTINGS_CHANGE>")
+_MODEL_SELECTION_RE = re.compile(r"changed setting `Model Selection` from [^\n]+? to ([^.\n<]+)")
+
+
+def _clean_bg_summary(raw: Any, fallback: str = "后台任务") -> str:
+    txt = str(raw or "").strip()
+    if len(txt) >= 2 and txt[0] == '"' and txt[-1] == '"':
+        try:
+            txt = json.loads(txt)
+        except Exception:
+            txt = txt.strip('"')
+    txt = " ".join(str(txt).split())[:42]
+    return txt or fallback
+
+
+_SUB_CREATED_RE = re.compile(r"\ACreated At:[^\n]*\nCompleted At:[^\n]*\nCreated the following subagent:\s*\{[\s\S]*?\"conversationId\"\s*:\s*\"([0-9a-fA-F-]{32,48})\"")
+_SUB_SENDER_RE = re.compile(r"\[Message\][^\n]*?sender=([0-9a-fA-F-]{32,48})(?=[\s\]])")
+_SUB_TOOL_MAP: dict[str, tuple[str, str]] = {
+    "read_file": ("reading", "查看文件"),
+    "read_terminal": ("reading", "查看终端输出"),
+    "grep_search": ("reading", "搜索代码"),
+    "find_by_name": ("reading", "查找文件"),
+    "list_dir": ("reading", "查看目录"),
+    "edit_file": ("coding", "写代码"),
+    "write_file": ("coding", "写文件"),
+    "run_command": ("running", "运行任务"),
+    "generate_image": ("drawing", "画图中"),
+    "search_web": ("exploring", "上网搜索"),
+    "search_marketplace": ("exploring", "搜索插件"),
+}
+
+
+def _clean_sub_arg(raw: Any) -> str:
+    txt = str(raw or "").strip()
+    if len(txt) >= 2 and txt[0] == '"' and txt[-1] == '"':
+        try:
+            txt = json.loads(txt)
+        except Exception:
+            txt = txt.strip('"')
+    return str(txt).strip()
+
+
+def _extract_subagents_from_transcript(tp: Path | None, cache: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """Read-only ground-truth active subagent scan from parent transcript.jsonl (mtime+size cached)."""
+    if not tp or not tp.is_file():
+        return [], False
+    try:
+        st = tp.stat()
+        key = str(tp)
+        sig = f"{st.st_size}:{st.st_mtime_ns}"
+        cached = cache.get(key)
+        if isinstance(cached, dict) and cached.get("sig") == sig and isinstance(cached.get("subs"), list):
+            return list(cached["subs"]), False
+
+        active: dict[str, dict[str, Any]] = {}
+        ever_seen: dict[str, dict[str, Any]] = {}
+        queued_spawns: list[tuple[str, str, str]] = []
+        with tp.open("rb") as f:
+            raw_text = f.read().decode("utf-8", errors="ignore")
+        for line in raw_text.splitlines():
+            if not (
+                '"CHECKPOINT"' in line
+                or "invoke_subagent" in line
+                or "Created the following subagent:" in line
+                or "send_message" in line
+                or "manage_subagents" in line
+                or ("sender=" in line and "[Message]" in line)
+            ):
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            t = obj.get("type")
+            c = str(obj.get("content") or "")
+            ts = _parse_iso_timestamp(obj.get("created_at"))
+            if t == "CHECKPOINT" and "# Subagents" in c:
+                sec = c.split("# Subagents", 1)[1]
+                for stop_hdr in ("# Conversation Logs", "# Running Background Tasks"):
+                    if stop_hdr in sec:
+                        sec = sec.split(stop_hdr, 1)[0]
+                for m_blk in re.finditer(r"\{[\s\S]*?\"running\"\s*:\s*(?:true|false)\s*\}", sec):
+                    blk = m_blk.group(0)
+                    m_cid = re.search(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{32,48})"', blk)
+                    m_run = re.search(r'"running"\s*:\s*(true|false)', blk)
+                    if not m_cid or not m_run:
+                        continue
+                    sid = m_cid.group(1)
+                    m_type = re.search(r'"typeName"\s*:\s*"([^"]*)"', blk)
+                    m_role = re.search(r'"role"\s*:\s*"([^"]*)"', blk)
+                    meta = {
+                        "conversationId": sid,
+                        "typeName": m_type.group(1) if m_type else "",
+                        "role": m_role.group(1) if m_role else "",
+                        "modelArg": "",
+                        "startedAt": ts,
+                        "updatedAt": ts,
+                    }
+                    ever_seen[sid] = dict(meta)
+                    if m_run.group(1) == "true":
+                        active[sid] = dict(meta)
+                    else:
+                        active.pop(sid, None)
+            elif t == "PLANNER_RESPONSE":
+                for tc in (obj.get("tool_calls") or []):
+                    if not isinstance(tc, dict):
+                        continue
+                    tname = str(tc.get("name") or "")
+                    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                    if tname == "invoke_subagent":
+                        queued_spawns.append((
+                            _clean_sub_arg(args.get("TypeName")),
+                            _clean_sub_arg(args.get("Role"))[:24],
+                            _clean_sub_arg(args.get("Model"))[:64],
+                        ))
+                    elif tname == "send_message":
+                        recip = _clean_sub_arg(args.get("Recipient"))
+                        if recip in ever_seen:
+                            revived = dict(ever_seen[recip])
+                            revived["startedAt"] = ts or revived.get("startedAt", 0.0)
+                            revived["updatedAt"] = ts or revived.get("updatedAt", 0.0)
+                            active[recip] = revived
+                    elif tname == "manage_subagents":
+                        act = _clean_sub_arg(args.get("Action"))
+                        if act == "kill_all":
+                            active.clear()
+                        elif act == "kill":
+                            raw_ids = args.get("ConversationIds")
+                            if isinstance(raw_ids, list):
+                                for tid in raw_ids:
+                                    active.pop(_clean_sub_arg(tid), None)
+                            elif isinstance(raw_ids, str):
+                                for tid in re.findall(r"[0-9a-fA-F-]{32,48}", raw_ids):
+                                    active.pop(tid, None)
+            elif t == "GENERIC" and "Created the following subagent:" in c:
+                m_cr = _SUB_CREATED_RE.search(c)
+                if m_cr:
+                    sid = m_cr.group(1)
+                    sp_type, sp_role, sp_model = queued_spawns.pop(0) if queued_spawns else ("", "", "")
+                    if sp_model.lower() == "inherit":
+                        sp_model = ""
+                    meta = {
+                        "conversationId": sid,
+                        "typeName": sp_type,
+                        "role": sp_role,
+                        "modelArg": sp_model,
+                        "startedAt": ts,
+                        "updatedAt": ts,
+                    }
+                    ever_seen[sid] = dict(meta)
+                    active[sid] = dict(meta)
+            elif t == "SYSTEM_MESSAGE" and "[Message]" in c and "sender=" in c:
+                for m_sd in _SUB_SENDER_RE.findall(c):
+                    active.pop(m_sd, None)
+
+        subs = sorted(active.values(), key=lambda x: float(x.get("startedAt") or 0.0))
+        cache[key] = {"sig": sig, "subs": subs}
+        return list(subs), True
+    except Exception:
+        return [], False
+
+
+def _fallback_sub_model(type_name: str, model_arg: str, fallback_model: str) -> str:
+    arg = (model_arg or "").strip()
+    low = arg.lower()
+    if low == "flash_lite":
+        return "gemini-hydrogen"
+    if low == "flash":
+        return "gemini-helium"
+    if low == "pro":
+        return "gemini-carbon"
+    if arg and low != "inherit":
+        return arg
+    t_low = (type_name or "").strip().lower()
+    if t_low in {"image-generator", "research"}:
+        return "gemini-hydrogen"
+    if t_low == "browser":
+        return "gemini-helium"
+    return fallback_model
+
+
+def _inspect_child_subagent(
+    sid: str,
+    type_name: str,
+    model_arg: str,
+    fallback_model: str,
+    cache: dict[str, Any],
+) -> tuple[str, str, str, float, bool]:
+    """Read child subagent's own transcript.jsonl for exact live model, state, actionLabel & mtime."""
+    fb_model = _fallback_sub_model(type_name, model_arg, fallback_model)
+    tp = _find_latest_transcript("", sid)
+    is_img_gen = (type_name or "").strip().lower() == "image-generator"
+    if not tp or not tp.is_file():
+        return fb_model, ("drawing" if is_img_gen else "working"), ("绘图中" if is_img_gen else "启动中"), 0.0, False
+    try:
+        st = tp.stat()
+        ckey = f"child:{sid}"
+        sig = f"{st.st_size}:{st.st_mtime_ns}"
+        cached = cache.get(ckey)
+        if isinstance(cached, dict) and cached.get("sig") == sig:
+            return (
+                str(cached.get("model") or fb_model),
+                str(cached.get("state") or "working"),
+                str(cached.get("label") or "工作中"),
+                float(st.st_mtime),
+                False,
+            )
+
+        size = st.st_size
+        with tp.open("rb") as f:
+            if size > 65536:
+                f.seek(size - 65536)
+            chunk = f.read().decode("utf-8", errors="ignore")
+        child_model = ""
+        child_state = "drawing" if is_img_gen else "working"
+        child_label = "绘图中" if is_img_gen else "工作中"
+        for line in reversed(chunk.splitlines()):
+            if '"PLANNER_RESPONSE"' not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("type") != "PLANNER_RESPONSE":
+                continue
+            if not child_model and obj.get("model"):
+                child_model = str(obj["model"])
+            calls = obj.get("tool_calls") or []
+            if calls and isinstance(calls[0], dict):
+                tn = str(calls[0].get("name") or "")
+                if tn in _SUB_TOOL_MAP:
+                    child_state, child_label = _SUB_TOOL_MAP[tn]
+            if child_model:
+                break
+        final_model = child_model or fb_model
+        cache[ckey] = {"sig": sig, "model": final_model, "state": child_state, "label": child_label}
+        return final_model, child_state, child_label, float(st.st_mtime), True
+    except Exception:
+        return fb_model, "working", "工作中", 0.0, False
+
+
+def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """Read-only ground-truth scan of running background tasks from transcript.jsonl (mtime+size cached)."""
+    if not tp or not tp.is_file():
+        return [], False
+    try:
+        st = tp.stat()
+        key = str(tp)
+        sig = f"{st.st_size}:{st.st_mtime_ns}"
+        cached = cache.get(key)
+        if isinstance(cached, dict) and cached.get("sig") == sig and isinstance(cached.get("tasks"), list):
+            return list(cached["tasks"]), False
+
+        active: dict[str, dict[str, Any]] = {}
+        step_meta: dict[int, list[tuple[str, str, bool]]] = {}
+        with tp.open("rb") as f:
+            raw_text = f.read().decode("utf-8", errors="ignore")
+        for line in raw_text.splitlines():
+            if not (
+                '"CHECKPOINT"' in line
+                or '"PLANNER_RESPONSE"' in line
+                or "background task" in line
+                or "Task id " in line
+                or "cancelled." in line
+            ):
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            t = obj.get("type")
+            c = str(obj.get("content") or "")
+            si = obj.get("step_index")
+            if t == "CHECKPOINT" and "# Running Background Tasks" in c:
+                # Re-seed active tasks that survived context compaction
+                sec = c.split("# Running Background Tasks", 1)[1]
+                for stop_hdr in ("# Subagents", "# Conversation Logs"):
+                    if stop_hdr in sec:
+                        sec = sec.split(stop_hdr, 1)[0]
+                for m_blk in re.finditer(r"\{[^{}]*\"taskId\"[^{}]*\}", sec):
+                    try:
+                        bobj = json.loads(m_blk.group(0))
+                        tid = str(bobj.get("taskId") or "").strip()
+                        if tid:
+                            active[tid] = {
+                                "taskId": tid,
+                                "shortId": tid.split("task-")[-1],
+                                "toolName": str(bobj.get("toolName") or "run_command"),
+                                "summary": _clean_bg_summary(bobj.get("toolSummary") or bobj.get("toolName")),
+                                "isDaemon": bool(bobj.get("isDaemon")),
+                                "createdAt": _parse_iso_timestamp(bobj.get("startTime")),
+                            }
+                    except Exception:
+                        continue
+            elif t == "PLANNER_RESPONSE" and isinstance(si, int):
+                calls = obj.get("tool_calls") or []
+                metas: list[tuple[str, str, bool]] = []
+                for tc in calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    tname = str(tc.get("name") or "")
+                    if tname in {"run_command", "schedule", "run_workflow"}:
+                        args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                        raw_sum = args.get("toolSummary") or args.get("Description") or args.get("Prompt") or tname
+                        raw_daemon = args.get("IsDaemon")
+                        is_d = raw_daemon is True or str(raw_daemon).strip().lower() == "true"
+                        metas.append((tname, _clean_bg_summary(raw_sum, tname), is_d))
+                if metas:
+                    step_meta[si] = metas
+            elif t == "GENERIC":
+                c_strip = c.lstrip()
+                if obj.get("status") == "RUNNING" and "Tool is running as a background task with task id:" in c_strip:
+                    m_st = _BG_TASK_START_RE.search(c_strip)
+                    if m_st:
+                        tid = m_st.group(1)
+                        tname, summary, is_d = "run_command", "后台任务", False
+                        if isinstance(si, int):
+                            for back in range(1, 7):
+                                if (si - back) in step_meta and step_meta[si - back]:
+                                    tname, summary, is_d = step_meta[si - back].pop(0)
+                                    break
+                        active[tid] = {
+                            "taskId": tid,
+                            "shortId": tid.split("task-")[-1],
+                            "toolName": tname,
+                            "summary": summary,
+                            "isDaemon": is_d,
+                            "createdAt": _parse_iso_timestamp(obj.get("created_at")),
+                        }
+                if "You have 0 background task(s) currently running" in c_strip and "Command output:" not in c_strip:
+                    active.clear()
+                if c_strip.startswith('Task "') or "\nTask \"" in c_strip:
+                    for tid in _BG_TASK_CANCEL_RE.findall(c_strip):
+                        active.pop(tid, None)
+            if t == "SYSTEM_MESSAGE" and "[Message]" in c:
+                for tid in _BG_TASK_END_RE.findall(c):
+                    active.pop(tid, None)
+
+        tasks = sorted(active.values(), key=lambda x: float(x.get("createdAt") or 0.0))
+        cache[key] = {"sig": sig, "tasks": tasks}
+        return list(tasks), True
+    except Exception:
+        return [], False
+
+
+def _merge_bg_tasks(tp_tasks: list[dict[str, Any]], entry: dict[str, Any], now: float) -> list[dict[str, Any]]:
+    by_id: dict[str, dict[str, Any]] = {str(t.get("taskId") or ""): dict(t) for t in tp_tasks if t.get("taskId")}
+    raw_hook_bg = entry.get("bgTasks")
+    if isinstance(raw_hook_bg, dict):
+        for tid, item in raw_hook_bg.items():
+            if not (tid and isinstance(item, dict)):
+                continue
+            started = float(item.get("startedAt") or 0.0)
+            if tid not in by_id and 0.0 <= (now - started) <= 5.0:
+                by_id[tid] = {
+                    "taskId": str(tid),
+                    "shortId": str(tid).split("task-")[-1],
+                    "toolName": str(item.get("toolName") or "run_command"),
+                    "summary": _clean_bg_summary(item.get("summary")),
+                    "isDaemon": bool(item.get("isDaemon")),
+                    "createdAt": started,
+                }
+    return sorted(by_id.values(), key=lambda x: float(x.get("createdAt") or 0.0))
+
+
+def _extract_selected_model_from_transcript(tp: Path | None, cache: dict[str, Any]) -> tuple[str, int, bool]:
+    """Read the latest explicit `Model Selection` change and its step_index from USER_INPUT entries (mtime+size cached)."""
+    if not tp or not tp.is_file():
+        return "", -1, False
+    try:
+        st = tp.stat()
+        key = str(tp)
+        sig = f"{st.st_size}:{st.st_mtime_ns}"
+        cached = cache.get(key)
+        if isinstance(cached, dict) and cached.get("sig") == sig and "step" in cached:
+            return str(cached.get("model") or ""), int(cached.get("step") if cached.get("step") is not None else -1), False
+
+        model = ""
+        step_idx = -1
+        with tp.open("rb") as f:
+            raw_text = f.read().decode("utf-8", errors="ignore")
+        for line in raw_text.splitlines():
+            if '"USER_INPUT"' not in line or "Model Selection" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(obj, dict) or obj.get("type") != "USER_INPUT":
+                continue
+            content = str(obj.get("content") or "")
+            for block in _MODEL_SETTINGS_BLOCK_RE.findall(content):
+                for match in _MODEL_SELECTION_RE.findall(block):
+                    cand = match.strip()
+                    if cand and "`" not in cand and "/" not in cand and cand.lower() not in {"none", "auto"}:
+                        model = cand
+                        step_idx = int(obj.get("step_index") if obj.get("step_index") is not None else -1)
+        cache[key] = {"sig": sig, "model": model, "step": step_idx}
+        return model, step_idx, True
+    except Exception:
+        return "", -1, False
+
+
+def _detect_transcript_phase(tp: Path | None) -> tuple[bool | None, bool, int]:
+    """Scan tail of transcript.jsonl for exact Plan-Execute phase marker (0-mismatch rules).
+
+    Returns (plan_mode_marker, has_any_plan_system_msg, latest_planner_step).
+    """
+    if not tp or not tp.is_file():
+        return None, False, -1
+    try:
+        size = tp.stat().st_size
+        with tp.open("rb") as f:
+            if size > 131072:
+                f.seek(size - 131072)
+            chunk = f.read().decode("utf-8", errors="ignore")
+        lines = chunk.splitlines()
+        if size > 131072 and lines:
+            lines = lines[1:]
+        plan_mode: bool | None = None
+        has_any_plan_sys = False
+        latest_planner_step = -1
+        for line in lines:
+            if not ('"USER_INPUT"' in line or '"SYSTEM_MESSAGE"' in line or '"GENERIC"' in line or '"PLANNER_RESPONSE"' in line):
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            t = obj.get("type")
+            c = str(obj.get("content") or "")
+            if t == "USER_INPUT":
+                plan_mode = True
+            elif t == "SYSTEM_MESSAGE":
+                if "Plan mode is on" in c or "Plan mode is off" in c:
+                    has_any_plan_sys = True
+                if "[plan review due]" in c or "Plan mode is off" in c:
+                    plan_mode = False
+                elif "Plan mode is on" in c:
+                    plan_mode = True
+            elif t == "GENERIC":
+                cs = c.rstrip()
+                if cs.endswith("Plan mode is off."):
+                    has_any_plan_sys = True
+                    plan_mode = False
+                elif cs.endswith("Plan mode is on."):
+                    has_any_plan_sys = True
+                    plan_mode = True
+            elif t == "PLANNER_RESPONSE":
+                si = obj.get("step_index")
+                if isinstance(si, int) and si > latest_planner_step:
+                    latest_planner_step = si
+        return (plan_mode if has_any_plan_sys else None), has_any_plan_sys, latest_planner_step
+    except Exception:
+        return None, False, -1
+
+
+def _is_valid_concrete_model(name: str) -> bool:
+    low = (name or "").strip().lower()
+    return bool(low and "orchestrator" not in low and low not in {"none", "auto"})
+
+
+def _pick_display_model(
+    selected_model: str,
+    hook_model: str,
+    ctx_model: str,
+    selected_step: int = -1,
+    latest_planner_step: int = -1,
+    hook_event: str = "",
+) -> str:
+    """Prefer the actually executing model (hook/transcript) so Orchestrator Executor switches show immediately.
+
+    Only let transcript `Model Selection` win when no model invocation has occurred after it yet.
+    """
+    sel = (selected_model or "").strip()
+    hm = (hook_model or "").strip()
+    cm = (ctx_model or "").strip()
+
+    if not hm and not cm:
+        return sel
+    if (
+        sel
+        and sel.lower() not in {"none", "auto"}
+        and selected_step > latest_planner_step >= -1
+        and latest_planner_step >= 0
+        and hook_event == "Stop"
+    ):
+        return sel
+    if _is_valid_concrete_model(hm):
+        return hm
+    if _is_valid_concrete_model(cm):
+        return cm
+    if sel and sel.lower() not in {"none", "auto"}:
+        return sel
+    return hm or cm
+
+
+def _resolve_orchestrator_info(
+    ann_pe: bool | None,
+    has_any_plan_sys: bool,
+    plan_mode_marker: bool | None,
+    entry: dict[str, Any],
+    hook_event: str,
+    hook_tool: str,
+    selected_model: str,
+    hook_model: str,
+    active_model: str,
+    lang: str = "en",
+) -> dict[str, Any]:
+    hm_low = (hook_model or "").strip().lower()
+    sel_low = (selected_model or "").strip().lower()
+    explicit_orch_model = ("orchestrator" in hm_low) or ("orchestrator" in sel_low)
+    if ann_pe is False and not explicit_orch_model:
+        # Antigravity's live conversation annotation explicitly confirms Orchestrator is OFF.
+        # Never let historical "Plan mode is on" lines in transcript.jsonl re-enable Commander mode!
+        orch_enabled = False
+    else:
+        orch_enabled = (
+            ann_pe is True
+            or explicit_orch_model
+            or (ann_pe is None and has_any_plan_sys)
+            or bool(entry.get("orchestratorEnabled") and ann_pe is not False)
+        )
+
+    if not orch_enabled:
+        plan_mode = False
+    elif hook_event == "PostToolUse" and hook_tool == "exit_plan_mode":
+        plan_mode = False
+    elif hook_event == "PostToolUse" and hook_tool == "enter_plan_mode":
+        plan_mode = True
+    elif plan_mode_marker is not None:
+        plan_mode = plan_mode_marker
+    elif str(entry.get("orchestratorPhase") or "") in ("commander", "executor"):
+        plan_mode = str(entry.get("orchestratorPhase")) == "commander"
+    else:
+        plan_mode = True
+
+    if orch_enabled:
+        role = "commander" if plan_mode else "executor"
+    else:
+        role = "solo"
+
+    is_zh = lang == "zh"
+    role_label = (
+        ("指挥官 · 规划/评审" if is_zh else "Commander · Plan/Review")
+        if role == "commander"
+        else (("执行者 · 落地执行" if is_zh else "Executor · Execute") if role == "executor" else "")
+    )
+    planner_model = str(entry.get("plannerModel") or (active_model if role == "commander" else ""))
+    executor_model = str(entry.get("executorModel") or (active_model if role == "executor" else ""))
+    return {
+        "enabled": bool(orch_enabled),
+        "role": role,
+        "planMode": bool(role == "commander"),
+        "roleLabel": role_label,
+        "plannerModel": planner_model,
+        "executorModel": executor_model,
+    }
+
+
+def _format_display_model_short(active_model: str, role: str = "solo", lang: str = "en") -> str:
+    short = _short_model_name(active_model)
+    is_zh = lang == "zh"
+    if role == "commander":
+        return f"🎖️ {'指挥官' if is_zh else 'Commander'} · {short}"
+    if role == "executor":
+        return f"⚡ {'执行者' if is_zh else 'Executor'} · {short}"
+    return short
+
+
+def _resolve_persona_id(model_name: str) -> str:
+    lower = (model_name or "").lower()
+    if "opus" in lower:
+        return "opus"
+    if "sonnet" in lower or "claude" in lower:
+        return "sonnet"
+    if "hydrogen" in lower:
+        return "hydrogen"
+    if "helium" in lower:
+        return "helium"
+    if "carbon" in lower or lower == "gemini-pro-orchestrator":
+        return "carbon"
+    return "neon"
+
+
+def _short_model_name(model_name: str) -> str:
+    raw = (model_name or "").strip()
+    if not raw:
+        return "未知模型"
+    lower = raw.lower()
+    if "claude" in lower:
+        if "opus" in lower:
+            return "Claude Opus"
+        if "sonnet" in lower:
+            return "Claude Sonnet"
+        return "Claude"
+    if "gpt" in lower:
+        return raw[:16]
+    if "orchestrator" in lower:
+        if "carbon" in lower or lower == "gemini-pro-orchestrator":
+            return "Orchestrator Carbon"
+        if "neon" in lower:
+            return "Orchestrator Neon"
+        return "Orchestrator"
+    if "carbon" in lower:
+        return "Gemini Carbon"
+    if "neon" in lower:
+        return "Gemini Neon"
+    if "helium" in lower:
+        return "Gemini Helium"
+    if "hydrogen" in lower:
+        return "Gemini Hydrogen"
+    if "gemini" in lower:
+        return "Gemini"
+    return raw[:18]
+
+
+def _compute_hook_state_from_record(state_data: dict[str, Any], now: float) -> dict[str, Any]:
+    data = dict(state_data) if isinstance(state_data, dict) else {}
+    updated_at = float(data.get("updatedAt") or 0.0)
+    age_seconds = max(0.0, now - updated_at) if updated_at > 0 else 9999.0
+    raw_state = str(data.get("state") or "idle")
+    bubble = str(data.get("bubble") or STATE_BUBBLES.get(raw_state, STATE_BUBBLES["idle"]))
+    action_label = str(data.get("actionLabel") or "")
+
+    last_work_state = str(data.get("lastWorkState") or "")
+    last_work_label = str(data.get("lastWorkLabel") or "")
+    last_work_tool = str(data.get("lastWorkTool") or "")
+    last_work_at = float(data.get("lastWorkAt") or 0.0)
+
+    effective_state = raw_state
+    settle_state = ""
+    settle_after = 0.0
+    if updated_at <= 0:
+        effective_state = "idle"
+        bubble = "准备就绪！发一条指令试试看喵~"
+    elif raw_state == "happy" and last_work_state in {"coding", "reading", "running", "exploring", "drawing", "working", "compacting", "summoning", "bg_tasks", "error"} and last_work_at > 0 and (now - last_work_at) <= WORK_LATCH_SECONDS:
+        # Briefly latch a just-completed tool step (0.6s max) without ever masking real thinking!
+        effective_state = last_work_state
+        action_label = last_work_label or action_label
+        bubble = STATE_BUBBLES.get(last_work_state, bubble)
+        if last_work_tool:
+            data["toolName"] = last_work_tool
+        settle_state = "idle"
+        settle_after = round(max(0.15, WORK_LATCH_SECONDS - (now - last_work_at)), 2)
+    elif raw_state in {"handoff_commander", "handoff_executor"} and age_seconds > 2.4:
+        effective_state = "thinking"
+        bubble = STATE_BUBBLES["thinking"]
+        settle_state = ""
+        settle_after = 0.0
+    elif raw_state in {"handoff_commander", "handoff_executor"} and age_seconds <= 2.4:
+        settle_state = "thinking"
+        settle_after = round(max(0.2, 2.4 - age_seconds), 2)
+    elif raw_state in TRANSIENT_STATES and age_seconds > 4.5:
+        effective_state = "idle"
+        bubble = STATE_BUBBLES["idle"]
+    elif raw_state in TRANSIENT_STATES and age_seconds <= 4.5:
+        settle_state = "idle"
+        settle_after = round(max(0.2, 4.5 - age_seconds), 2)
+    if updated_at > 0 and age_seconds > 120.0:
+        effective_state = "sleepy"
+        bubble = STATE_BUBBLES["sleepy"]
+        settle_state = ""
+        settle_after = 0.0
+    elif effective_state == "idle" and updated_at > 0 and age_seconds <= 120.0:
+        settle_state = "sleepy"
+        settle_after = round(max(1.0, 120.0 - age_seconds), 2)
+
+    history = data.get("history")
+    if not isinstance(history, list):
+        history = []
+
+    return {
+        "rawState": raw_state,
+        "effectiveState": effective_state,
+        "bubble": bubble,
+        "actionLabel": action_label,
+        "event": str(data.get("event") or ""),
+        "toolName": str(data.get("toolName") or ""),
+        "modelName": str(data.get("modelName") or ""),
+        "conversationId": str(data.get("conversationId") or ""),
+        "workspaceName": str(data.get("workspaceName") or ""),
+        "transcriptPath": str(data.get("transcriptPath") or ""),
+        "updatedAt": round(updated_at, 3),
+        "ageSeconds": round(age_seconds, 1),
+        "settleState": settle_state,
+        "settleAfterSeconds": settle_after,
+        "toolCount": int(data.get("toolCount") or 0),
+        "history": history[-8:],
+    }
+
+
+def read_hook_state(data_dir: Path, now: float) -> dict[str, Any]:
+    return _compute_hook_state_from_record(load_json(data_dir / "state.json"), now)
+
+
+def _find_latest_transcript(state_tp: str, conv_id: str = "") -> Path | None:
+    if state_tp:
+        p = Path(state_tp).expanduser()
+        if p.is_file() and p.name == "transcript.jsonl":
+            return p
+    brain_root = Path.home() / ".gemini/antigravity/brain"
+    if conv_id:
+        if len(conv_id) >= 32:
+            p = brain_root / conv_id / ".system_generated/logs/transcript.jsonl"
+            if p.is_file():
+                return p
+        return None
+    if not brain_root.is_dir():
+        return None
+    candidates = list(brain_root.glob("*/.system_generated/logs/transcript.jsonl"))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: x.stat().st_mtime, reverse=True)
+    return candidates[0]
+
+
+def _infer_context_limit(model_name: str, config: dict[str, Any]) -> tuple[int, bool]:
+    custom_limits = config.get("contextLimits")
+    lower = (model_name or "").lower()
+    if isinstance(custom_limits, dict):
+        for k, v in custom_limits.items():
+            if str(k).lower() in lower and isinstance(v, (int, float)) and v > 0:
+                return int(v), False
+    for prefix, cap in DEFAULT_CONTEXT_LIMITS.items():
+        if prefix in lower:
+            return cap, True
+    return DEFAULT_CONTEXT_LIMITS["gemini"], True
+
+
+def _parse_iso_timestamp(iso_str: str | None) -> float:
+    if not iso_str:
+        return 0.0
+    try:
+        s = str(iso_str).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return 0.0
+
+
+def read_antigravity_theme() -> dict[str, Any]:
+    """Read-only lookup of Antigravity's active theme mode and palette."""
+    dark_default = {
+        "background": "#0F1020",
+        "primary": "#8B7CFF",
+        "foreground": "#E8EAF6",
+        "accent2": "#F6C177",
+    }
+    light_default = {
+        "background": "#F7F8FF",
+        "primary": "#6D5CE7",
+        "foreground": "#1E2242",
+        "accent2": "#B45309",
+    }
+    cfg_path = Path.home() / ".gemini/config/config.json"
+    cfg = load_json(cfg_path)
+    us = cfg.get("userSettings") if isinstance(cfg.get("userSettings"), dict) else {}
+    raw_mode = str(us.get("themeMode") or "").upper()
+    if raw_mode == "THEME_MODE_DARK":
+        mode = "dark"
+    elif raw_mode == "THEME_MODE_LIGHT":
+        mode = "light"
+    else:
+        mode = "system"
+
+    raw_dark = us.get("pluginThemeDark") if isinstance(us.get("pluginThemeDark"), dict) else {}
+    raw_light = us.get("pluginThemeLight") if isinstance(us.get("pluginThemeLight"), dict) else {}
+
+    dark = {
+        "background": str(raw_dark.get("background") or dark_default["background"]),
+        "primary": str(raw_dark.get("primary") or dark_default["primary"]),
+        "foreground": str(raw_dark.get("foregroundOverride") or dark_default["foreground"]),
+        "accent2": str(raw_dark.get("codeForegroundOverride") or dark_default["accent2"]),
+    }
+    light = {
+        "background": str(raw_light.get("background") or light_default["background"]),
+        "primary": str(raw_light.get("primary") or light_default["primary"]),
+        "foreground": str(raw_light.get("foregroundOverride") or light_default["foreground"]),
+        "accent2": str(raw_light.get("codeForegroundOverride") or light_default["accent2"]),
+    }
+    active_raw = raw_light if mode == "light" else raw_dark
+    return {
+        "mode": mode,
+        "preset": str(active_raw.get("preset") or ""),
+        "dark": dark,
+        "light": light,
+    }
+
+
+def read_context_metrics(hook_state: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    tp = _find_latest_transcript(hook_state.get("transcriptPath", ""), hook_state.get("conversationId", ""))
+    if not tp:
+        return {
+            "available": False,
+            "usedTokens": 0,
+            "limitTokens": 0,
+            "usedRatio": 0.0,
+            "model": hook_state.get("modelName", ""),
+            "source": "unavailable (no transcript.jsonl)",
+            "isReferenceLimit": True,
+            "compactedAt": 0.0,
+            "compactAgeSeconds": None,
+            "checkpointStep": 0,
+            "checkpointStatus": "",
+            "hasStepAfterCheckpoint": False,
+        }
+
+    try:
+        # Read tail (up to 128 KiB) to stay ultra-fast on long sessions
+        size = tp.stat().st_size
+        with tp.open("rb") as f:
+            if size > 131072:
+                f.seek(size - 131072)
+            chunk = f.read().decode("utf-8", errors="ignore")
+        lines = chunk.splitlines()
+        latest_planner_usage: dict[str, Any] | None = None
+        latest_any_usage: dict[str, Any] | None = None
+        latest_non_cp_step = 0
+        latest_cp_step = 0
+        latest_cp_status = ""
+        compacted_at = 0.0
+        now = time.time()
+        for line in reversed(lines):
+            need_non_cp = latest_non_cp_step == 0
+            if '"input_tokens"' not in line and '"CHECKPOINT"' not in line:
+                if not need_non_cp or (
+                    '"PLANNER_RESPONSE"' not in line
+                    and '"GENERIC"' not in line
+                    and '"USER_INPUT"' not in line
+                ):
+                    continue
+            try:
+                obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    continue
+                otype = str(obj.get("type") or "")
+                ostep = int(obj.get("step_index") or 0)
+                if need_non_cp and otype in {"PLANNER_RESPONSE", "GENERIC", "USER_INPUT"} and ostep > 0:
+                    latest_non_cp_step = ostep
+                if latest_cp_step == 0 and otype == "CHECKPOINT":
+                    latest_cp_step = ostep or 1
+                    latest_cp_status = str(obj.get("status") or "").upper()
+                    ts = _parse_iso_timestamp(obj.get("created_at"))
+                    if ts > 0:
+                        compacted_at = ts
+                if "input_tokens" in obj:
+                    if latest_any_usage is None:
+                        latest_any_usage = obj
+                    if latest_planner_usage is None and otype == "PLANNER_RESPONSE":
+                        latest_planner_usage = obj
+                if latest_planner_usage is not None and latest_cp_step > 0 and latest_non_cp_step > 0:
+                    break
+            except Exception:
+                continue
+
+        compact_age = round(max(0.0, now - compacted_at), 1) if compacted_at > 0 else None
+        has_after_cp = bool(latest_cp_step > 0 and latest_non_cp_step > latest_cp_step)
+        latest_usage = latest_planner_usage or latest_any_usage
+        if not latest_usage:
+            return {
+                "available": False,
+                "usedTokens": 0,
+                "limitTokens": 0,
+                "usedRatio": 0.0,
+                "model": hook_state.get("modelName", ""),
+                "source": "transcript.jsonl (no token entries yet)",
+                "isReferenceLimit": True,
+                "compactedAt": round(compacted_at, 3),
+                "compactAgeSeconds": compact_age,
+                "checkpointStep": latest_cp_step,
+                "checkpointStatus": latest_cp_status,
+                "hasStepAfterCheckpoint": has_after_cp,
+            }
+
+        input_tok = int(latest_usage.get("input_tokens") or 0)
+        cache_tok = int(latest_usage.get("cache_read_tokens") or 0)
+        output_tok = int(latest_usage.get("output_tokens") or 0)
+        used = input_tok + cache_tok + output_tok
+        model = str(latest_usage.get("model") or hook_state.get("modelName") or "")
+        limit, is_ref = _infer_context_limit(model, config)
+        ratio = round(min(1.0, used / limit), 4) if limit > 0 else 0.0
+
+        return {
+            "available": True,
+            "usedTokens": used,
+            "inputTokens": input_tok,
+            "cacheReadTokens": cache_tok,
+            "outputTokens": output_tok,
+            "limitTokens": limit,
+            "usedRatio": ratio,
+            "model": model,
+            "updatedAt": str(latest_usage.get("created_at") or ""),
+            "source": "transcript.jsonl (ref limit)" if is_ref else "transcript.jsonl (custom limit)",
+            "isReferenceLimit": is_ref,
+            "compactedAt": round(compacted_at, 3),
+            "compactAgeSeconds": compact_age,
+            "checkpointStep": latest_cp_step,
+            "checkpointStatus": latest_cp_status,
+            "hasStepAfterCheckpoint": has_after_cp,
+        }
+    except Exception as exc:
+        return {
+            "available": False,
+            "usedTokens": 0,
+            "limitTokens": 0,
+            "usedRatio": 0.0,
+            "model": hook_state.get("modelName", ""),
+            "source": f"error: {type(exc).__name__}",
+            "isReferenceLimit": True,
+            "compactedAt": 0.0,
+            "compactAgeSeconds": None,
+            "checkpointStep": 0,
+            "checkpointStatus": "",
+            "hasStepAfterCheckpoint": False,
+        }
+
+
+def _select_group(groups: list[dict[str, Any]], model_name: str) -> dict[str, Any] | None:
+    if not groups:
+        return None
+    lower = (model_name or "").lower()
+    want_3p = any(tok in lower for tok in ("claude", "gpt", "opus", "sonnet"))
+    for g in groups:
+        gname = str(g.get("name") or "").lower()
+        if want_3p and ("claude" in gname or "gpt" in gname):
+            return g
+        if not want_3p and "gemini" in gname:
+            return g
+    return groups[0]
+
+
+def _extract_bucket(bucket: dict[str, Any] | None, now: float) -> dict[str, Any]:
+    if not bucket:
+        return {
+            "available": False,
+            "remainingFraction": 0.0,
+            "remainingPercent": 0,
+            "resetTime": "",
+            "resetInSeconds": None,
+            "resetText": "",
+            "description": "",
+        }
+    frac = float(bucket.get("remaining_fraction") if bucket.get("remaining_fraction") is not None else 0.0)
+    frac = max(0.0, min(1.0, frac))
+    reset_time = str(bucket.get("reset_time") or "")
+    rem_sec, rem_text = parse_iso_seconds(reset_time, now)
+    return {
+        "available": True,
+        "id": str(bucket.get("id") or ""),
+        "name": str(bucket.get("name") or ""),
+        "remainingFraction": round(frac, 4),
+        "remainingPercent": round(frac * 100),
+        "resetTime": reset_time,
+        "resetInSeconds": rem_sec,
+        "resetText": rem_text,
+        "description": str(bucket.get("description") or ""),
+    }
+
+
+def _fetch_agy_usage(agy_bin: str) -> dict[str, Any] | None:
+    if not Path(agy_bin).is_file():
+        return None
+    try:
+        proc = subprocess.run(
+            [agy_bin, "usage", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        parsed = json.loads(proc.stdout)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    return None
+
+
+def read_quota_metrics(
+    data_dir: Path,
+    model_name: str,
+    config: dict[str, Any],
+    now: float,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    # Optional custom quota adapter file
+    custom_file = str(config.get("customQuotaFile") or "").strip()
+    if custom_file:
+        custom_data = load_json(Path(custom_file))
+        if custom_data:
+            return {
+                "available": True,
+                "source": f"customQuotaFile ({Path(custom_file).name})",
+                "groupName": str(custom_data.get("groupName") or "Custom"),
+                "fetchedAt": round(float(custom_data.get("fetchedAt") or now), 3),
+                "fiveHour": _extract_bucket(custom_data.get("fiveHour"), now),
+                "weekly": _extract_bucket(custom_data.get("weekly"), now),
+                "allGroups": [],
+            }
+
+    cache_path = data_dir / "usage_cache.json"
+    cache = load_json(cache_path)
+    fetched_at = float(cache.get("fetchedAt") or 0.0)
+    raw_groups = cache.get("groups")
+
+    ttl = float(config.get("usageCacheTtlSeconds") or USAGE_CACHE_TTL_SEC)
+    need_fetch = force_refresh or not isinstance(raw_groups, list) or (now - fetched_at) >= ttl
+
+    source = "agy usage --json (cached)"
+    if need_fetch:
+        agy_bin = str(config.get("agyBin") or DEFAULT_AGY_BIN)
+        live = _fetch_agy_usage(agy_bin)
+        if live and isinstance(((live.get("command") or {}).get("data") or {}).get("groups"), list):
+            raw_groups = live["command"]["data"]["groups"]
+            fetched_at = now
+            source = "agy usage --json"
+            atomic_write_json(cache_path, {"fetchedAt": round(now, 3), "groups": raw_groups})
+        elif isinstance(raw_groups, list) and raw_groups:
+            source = "agy usage --json (stale cache)"
+        else:
+            return {
+                "available": False,
+                "source": "unavailable (agy usage failed)",
+                "groupName": "",
+                "fetchedAt": 0.0,
+                "fiveHour": _extract_bucket(None, now),
+                "weekly": _extract_bucket(None, now),
+                "allGroups": [],
+            }
+
+    active_group = _select_group(raw_groups, model_name)
+    five_h_bucket = None
+    weekly_bucket = None
+    if active_group:
+        for b in active_group.get("buckets") or []:
+            w = str(b.get("window") or "").lower()
+            if w == "5h":
+                five_h_bucket = b
+            elif w == "weekly":
+                weekly_bucket = b
+
+    all_groups_summary = []
+    for g in raw_groups:
+        buckets_out = {}
+        for b in g.get("buckets") or []:
+            w = str(b.get("window") or "")
+            buckets_out[w] = _extract_bucket(b, now)
+        all_groups_summary.append({"name": str(g.get("name") or ""), "buckets": buckets_out})
+
+    return {
+        "available": True,
+        "source": source,
+        "groupName": str((active_group or {}).get("name") or ""),
+        "fetchedAt": round(fetched_at, 3),
+        "fiveHour": _extract_bucket(five_h_bucket, now),
+        "weekly": _extract_bucket(weekly_bucket, now),
+        "allGroups": all_groups_summary,
+    }
+
+
+def read_pet_manifest(plugin_root: Path) -> dict[str, Any]:
+    path = plugin_root / "assets/pet/manifest.json"
+    data = load_json(path)
+    if not data:
+        return {"mode": "svg", "fps": 10, "spritesheets": {}, "frames": {}}
+    return data
+
+
+def compute_alerts(
+    effective_state: str,
+    context: dict[str, Any],
+    quota: dict[str, Any],
+    lang: str = "en",
+) -> tuple[str, dict[str, Any], str]:
+    is_zh = lang == "zh"
+    five = quota.get("fiveHour") or {}
+    week = quota.get("weekly") or {}
+
+    low_5h = bool(five.get("available") and float(five.get("remainingFraction", 1.0)) < FIVE_HOUR_LOW_THRESHOLD)
+    low_week = bool(week.get("available") and round(float(week.get("remainingFraction", 1.0)) * 100) <= WEEKLY_LOW_THRESHOLD_PCT)
+    quota_low = low_5h or low_week
+
+    ctx_ratio = float(context.get("usedRatio", 0.0)) if context.get("available") else 0.0
+    context_high = bool(context.get("available") and ctx_ratio > 0.80)
+
+    warn_parts = []
+    if low_5h:
+        rst = five.get("resetText") or ("待重置" if is_zh else "reset pending")
+        warn_parts.append(
+            f"5h配额剩{five.get('remainingPercent')}%（{rst}后重置）"
+            if is_zh
+            else f"5h quota {five.get('remainingPercent')}% left (resets in {rst})"
+        )
+    if low_week:
+        rst = week.get("resetText") or ("待重置" if is_zh else "reset pending")
+        warn_parts.append(
+            f"周配额剩{week.get('remainingPercent')}%（{rst}后重置）"
+            if is_zh
+            else f"Weekly quota {week.get('remainingPercent')}% left (resets in {rst})"
+        )
+    quota_msg = ("，" if is_zh else ", ").join(warn_parts)
+
+    ctx_msg = ""
+    if context_high:
+        pct = round(ctx_ratio * 100)
+        ctx_msg = (
+            f"上下文已用 {pct}%，建议 /compact 压缩或新开会话喵"
+            if is_zh
+            else f"Context at {pct}% — consider /compact or a new session"
+        )
+
+    mood = effective_state
+    alert_bubble = ""
+    if effective_state not in ACTIVE_STATES and effective_state not in TRANSIENT_STATES:
+        if quota_low:
+            mood = "quota_warn"
+            alert_bubble = f"注意省点用喵…{quota_msg}" if is_zh else f"Low quota… {quota_msg}"
+        elif context_high:
+            mood = "quota_warn"
+            alert_bubble = ctx_msg
+
+    alerts = {
+        "quotaLow": quota_low,
+        "low5h": low_5h,
+        "lowWeekly": low_week,
+        "contextHigh": context_high,
+        "quotaMessage": quota_msg,
+        "contextMessage": ctx_msg,
+    }
+    return mood, alerts, alert_bubble
+
+
+def build_snapshot(
+    data_dir: Path | None = None,
+    plugin_root: Path | None = None,
+    force_refresh_quota: bool = False,
+    preview_state: str | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    ddir = data_dir or DEFAULT_DATA_DIR
+    proot = plugin_root or PLUGIN_ROOT
+    config = read_adapter_config(ddir)
+    profile = read_profile(ddir)
+    lang = str(profile.get("lang") or "en")
+    is_zh = lang == "zh"
+    bubbles_map = STATE_BUBBLES_I18N[lang]
+    pinned_id = str(profile.get("pinnedConversationId") or "")
+
+    raw_state_file = load_json(ddir / "state.json")
+    raw_sessions = raw_state_file.get("sessions")
+    sessions_map: dict[str, dict[str, Any]] = {}
+    ann_map: dict[str, tuple[bool | None, str, float, bool]] = {}
+    if isinstance(raw_sessions, dict):
+        for k, v in raw_sessions.items():
+            if not (k and isinstance(v, dict)):
+                continue
+            cid_s = str(k)
+            s_tp = _find_latest_transcript(str(v.get("transcriptPath") or ""), cid_s)
+            if _is_subagent_transcript(s_tp):
+                continue
+            if not s_tp and str(v.get("toolName") or "") == "send_message":
+                continue
+            ann_info = _read_annotation_full(cid_s)
+            if ann_info[3] and cid_s != pinned_id:
+                continue
+            ann_map[cid_s] = ann_info
+            sessions_map[cid_s] = v
+    if not sessions_map and raw_state_file.get("conversationId"):
+        cid_top = str(raw_state_file["conversationId"])
+        s_tp = _find_latest_transcript(str(raw_state_file.get("transcriptPath") or ""), cid_top)
+        if not _is_subagent_transcript(s_tp):
+            ann_info = _read_annotation_full(cid_top)
+            ann_map[cid_top] = ann_info
+            sessions_map[cid_top] = raw_state_file
+
+    sorted_items = sorted(
+        sessions_map.items(),
+        key=lambda kv: max(float(kv[1].get("updatedAt") or 0.0), ann_map.get(kv[0], (None, "", 0.0, False))[2]),
+        reverse=True,
+    )
+    kept_items = sorted_items[:4]
+    kept_ids = {k for k, _ in kept_items}
+    if pinned_id and pinned_id in sessions_map and pinned_id not in kept_ids:
+        kept_items.append((pinned_id, sessions_map[pinned_id]))
+
+    if pinned_id and pinned_id in sessions_map:
+        active_conv_id = pinned_id
+        active_raw = sessions_map[pinned_id]
+    elif sorted_items:
+        active_conv_id, active_raw = sorted_items[0]
+        pinned_id = ""
+    else:
+        active_conv_id = str(raw_state_file.get("conversationId") or "")
+        active_raw = raw_state_file
+        pinned_id = ""
+
+    hook_state = _compute_hook_state_from_record(active_raw, now)
+    context = read_context_metrics(hook_state, config)
+
+    # Cached read-only lookup of user's explicit Model Selection & live Orchestrator phase from transcript.jsonl + annotations
+    model_cache_path = ddir / MODEL_CACHE_NAME
+    model_cache = load_json(model_cache_path)
+    model_cache_dirty = False
+    bg_cache_path = ddir / BG_TASKS_CACHE_NAME
+    bg_cache = load_json(bg_cache_path)
+    bg_cache_dirty = False
+    sub_cache_path = ddir / SUBAGENTS_CACHE_NAME
+    sub_cache = load_json(sub_cache_path)
+    sub_cache_dirty = False
+    compact_cache_path = ddir / COMPACT_CACHE_NAME
+    compact_cache = load_json(compact_cache_path)
+    compact_cache_dirty = False
+    active_tp = _find_latest_transcript(hook_state.get("transcriptPath", ""), hook_state.get("conversationId", ""))
+    tp_bg_tasks, bg_d = _extract_bg_tasks_from_transcript(active_tp, bg_cache)
+    if bg_d:
+        bg_cache_dirty = True
+    bg_tasks = _merge_bg_tasks(tp_bg_tasks, active_raw, now)
+    bg_task_count = len(bg_tasks)
+    bg_finite_count = sum(1 for t in bg_tasks if not t.get("isDaemon"))
+    selected_model, selected_step, m_dirty = _extract_selected_model_from_transcript(active_tp, model_cache)
+    if m_dirty:
+        model_cache_dirty = True
+    plan_mode_marker, has_any_plan_sys, latest_planner_step = _detect_transcript_phase(active_tp)
+    active_ann = ann_map.get(active_conv_id)
+    ann_pe, ann_title = (active_ann[0], active_ann[1]) if active_ann is not None else _read_annotation_metadata(active_conv_id)
+
+    # Detect live compaction (NEVER replay compaction AFTER compaction has already finished and moved to next step!)
+    cp_step = int(context.get("checkpointStep") or 0)
+    cp_status = str(context.get("checkpointStatus") or "").upper()
+    has_after = bool(context.get("hasStepAfterCheckpoint"))
+    compact_age = context.get("compactAgeSeconds")
+    compacted_at = float(context.get("compactedAt") or 0.0)
+    compact_seen_at = 0.0
+    if active_conv_id and cp_step > 0:
+        prev_cp = compact_cache.get(active_conv_id) if isinstance(compact_cache.get(active_conv_id), dict) else None
+        prev_step = int(prev_cp.get("step") or 0) if prev_cp else 0
+        if prev_cp is None:
+            if cp_status == "RUNNING" or (not has_after and isinstance(compact_age, (int, float)) and 0.0 <= compact_age <= 30.0):
+                compact_seen_at = now
+            else:
+                compact_seen_at = compacted_at or 0.0
+            compact_cache[active_conv_id] = {"step": cp_step, "seenAt": round(compact_seen_at, 3)}
+            compact_cache_dirty = True
+        elif cp_step > prev_step:
+            compact_seen_at = now if (cp_status == "RUNNING" or not has_after) else 0.0
+            compact_cache[active_conv_id] = {"step": cp_step, "seenAt": round(compact_seen_at, 3)}
+            compact_cache_dirty = True
+        else:
+            compact_seen_at = float(prev_cp.get("seenAt") or 0.0)
+    elif cp_step > 0 and not has_after and isinstance(compact_age, (int, float)) and 0.0 <= compact_age <= 10.0:
+        compact_seen_at = compacted_at or now
+
+    seen_age = (now - compact_seen_at) if compact_seen_at > 0 else None
+    is_live_cp = cp_status == "RUNNING"
+    # Pre-emptively show compacting DURING automatic context compaction (when pre-invocation hits >=94% context cap)
+    ctx_ratio_live = float(context.get("usedRatio") or 0.0) if context.get("available") else 0.0
+    is_auto_compacting_now = (
+        hook_state["effectiveState"] == "thinking"
+        and ctx_ratio_live >= 0.94
+        and hook_state["ageSeconds"] <= 90.0
+    )
+    # Only show brief post-checkpoint beat (<= 2.5s) if NO next step has started yet
+    is_just_landed_cp = (not has_after) and isinstance(seen_age, (int, float)) and 0.0 <= seen_age <= 2.5
+    if (is_live_cp or is_auto_compacting_now or is_just_landed_cp) and hook_state["effectiveState"] != "error":
+        prev_eff = hook_state["effectiveState"]
+        hook_state["effectiveState"] = "compacting"
+        hook_state["actionLabel"] = "压缩上下文" if is_zh else "Compacting"
+        hook_state["bubble"] = bubbles_map["compacting"]
+        if is_live_cp or is_auto_compacting_now:
+            hook_state["settleState"] = ""
+            hook_state["settleAfterSeconds"] = 0.0
+        else:
+            fallback_settle = (
+                prev_eff
+                if prev_eff not in {"compacting", ""}
+                else ("thinking" if hook_state["rawState"] in {"thinking", "compacting"} else ("bg_tasks" if bg_finite_count > 0 else "idle"))
+            )
+            hook_state["settleState"] = fallback_settle
+            hook_state["settleAfterSeconds"] = round(max(0.5, 2.5 - (seen_age or 0.0)), 2)
+
+    # Elevate or keep active Background Task Conductor state when real background tasks are running
+    if bg_task_count > 0:
+        if hook_state["effectiveState"] == "bg_tasks":
+            hook_state["actionLabel"] = f"后台 ×{bg_task_count}" if is_zh else f"BG ×{bg_task_count}"
+            hook_state["bubble"] = f"{bg_task_count} 个后台任务运行中 ⚙️" if is_zh else f"{bg_task_count} background task(s) running ⚙️"
+        elif hook_state["effectiveState"] in {"idle", "sleepy"}:
+            if bg_finite_count > 0:
+                hook_state["effectiveState"] = "bg_tasks"
+                hook_state["actionLabel"] = f"后台 ×{bg_task_count}" if is_zh else f"BG ×{bg_task_count}"
+                hook_state["bubble"] = f"{bg_task_count} 个后台任务运行中 ⚙️" if is_zh else f"{bg_task_count} background task(s) running ⚙️"
+                hook_state["settleState"] = ""
+                hook_state["settleAfterSeconds"] = 0.0
+            elif hook_state["ageSeconds"] <= 120.0:
+                hook_state["effectiveState"] = "bg_tasks"
+                hook_state["actionLabel"] = f"常驻 ×{bg_task_count}" if is_zh else f"Daemon ×{bg_task_count}"
+                hook_state["bubble"] = f"{bg_task_count} 个常驻服务运行中 ⚙️" if is_zh else f"{bg_task_count} daemon service(s) running ⚙️"
+                hook_state["settleState"] = "sleepy"
+                hook_state["settleAfterSeconds"] = round(max(1.0, 120.0 - hook_state["ageSeconds"]), 2)
+        elif hook_state["effectiveState"] == "celebrate" and hook_state["settleState"] == "idle":
+            hook_state["settleState"] = "bg_tasks"
+
+    active_model = _pick_display_model(
+        selected_model,
+        hook_state.get("modelName", ""),
+        context.get("model", ""),
+        selected_step=selected_step,
+        latest_planner_step=latest_planner_step,
+        hook_event=hook_state.get("event", ""),
+    )
+    orch_info = _resolve_orchestrator_info(
+        ann_pe=ann_pe,
+        has_any_plan_sys=has_any_plan_sys,
+        plan_mode_marker=plan_mode_marker,
+        entry=active_raw,
+        hook_event=hook_state.get("event", ""),
+        hook_tool=hook_state.get("toolName", ""),
+        selected_model=selected_model,
+        hook_model=hook_state.get("modelName", ""),
+        active_model=active_model,
+        lang=lang,
+    )
+    ctx_model = str(context.get("model") or "")
+    quota_model = ctx_model if ctx_model and _model_group_type(ctx_model) == _model_group_type(active_model) else active_model
+    active_persona_id = _resolve_persona_id(active_model)
+    quota = read_quota_metrics(ddir, quota_model, config, now, force_refresh=force_refresh_quota)
+    mood, alerts, alert_bubble = compute_alerts(hook_state["effectiveState"], context, quota, lang=lang)
+    theme_info = read_antigravity_theme()
+
+    title_cache_path = ddir / "session_titles.json"
+    title_cache = load_json(title_cache_path)
+    title_cache_dirty = False
+
+    sessions_list = []
+    active_title = ""
+    for cid, entry in kept_items:
+        s_hook = _compute_hook_state_from_record(entry, now)
+        s_ctx = read_context_metrics(s_hook, config)
+        s_tp = _find_latest_transcript(s_hook.get("transcriptPath", ""), cid)
+        if cid == active_conv_id:
+            s_bg_count = bg_task_count
+        else:
+            s_tp_bg, s_bg_d = _extract_bg_tasks_from_transcript(s_tp, bg_cache)
+            if s_bg_d:
+                bg_cache_dirty = True
+            s_bg_count = len(_merge_bg_tasks(s_tp_bg, entry, now))
+        s_sel_model, s_sel_step, sm_dirty = _extract_selected_model_from_transcript(s_tp, model_cache)
+        if sm_dirty:
+            model_cache_dirty = True
+        s_pm_marker, s_has_plan_sys, s_latest_step = _detect_transcript_phase(s_tp)
+        s_ann = ann_map.get(cid)
+        s_ann_pe, s_ann_title = (s_ann[0], s_ann[1]) if s_ann is not None else _read_annotation_metadata(cid)
+        s_model = _pick_display_model(
+            s_sel_model,
+            s_hook.get("modelName", ""),
+            str(s_ctx.get("model") or ""),
+            selected_step=s_sel_step,
+            latest_planner_step=s_latest_step,
+            hook_event=s_hook.get("event", ""),
+        )
+        s_orch = _resolve_orchestrator_info(
+            ann_pe=s_ann_pe,
+            has_any_plan_sys=s_has_plan_sys,
+            plan_mode_marker=s_pm_marker,
+            entry=entry,
+            hook_event=s_hook.get("event", ""),
+            hook_tool=s_hook.get("toolName", ""),
+            selected_model=s_sel_model,
+            hook_model=s_hook.get("modelName", ""),
+            active_model=s_model,
+            lang=lang,
+        )
+        s_title, dirty = _resolve_session_title(cid, entry, s_tp, title_cache, now, ann_title=s_ann_title)
+        if dirty:
+            title_cache_dirty = True
+        if cid == active_conv_id:
+            active_title = s_title
+        sessions_list.append(
+            {
+                "conversationId": cid,
+                "shortId": cid[:4],
+                "title": s_title,
+                "workspaceName": str(entry.get("workspaceName") or ""),
+                "effectiveState": s_hook["effectiveState"],
+                "actionLabel": bubbles_map.get(s_hook["effectiveState"], s_hook["actionLabel"] or ""),
+                "model": s_model,
+                "modelShort": _format_display_model_short(s_model, s_orch["role"], lang=lang),
+                "orchestratorRole": s_orch["role"],
+                "groupType": _model_group_type(s_model),
+                "personaId": _resolve_persona_id(s_model),
+                "usedTokens": s_ctx["usedTokens"],
+                "limitTokens": s_ctx["limitTokens"],
+                "usedRatio": s_ctx["usedRatio"],
+                "usedPercent": round(s_ctx["usedRatio"] * 100) if s_ctx["available"] else 0,
+                "contextAvailable": bool(s_ctx["available"]),
+                "ageSeconds": s_hook["ageSeconds"],
+                "bgTaskCount": s_bg_count,
+                "isActive": cid == active_conv_id,
+                "isPinned": bool(pinned_id and cid == pinned_id),
+            }
+        )
+
+    if model_cache_dirty:
+        atomic_write_json(model_cache_path, model_cache)
+    if bg_cache_dirty:
+        atomic_write_json(bg_cache_path, bg_cache)
+    if title_cache_dirty:
+        atomic_write_json(title_cache_path, title_cache)
+    if compact_cache_dirty:
+        atomic_write_json(compact_cache_path, compact_cache)
+
+    bubble = bubbles_map.get(hook_state["effectiveState"], hook_state["bubble"])
+    if alert_bubble and mood == "quota_warn":
+        bubble = alert_bubble
+
+    # Collect 1:1 ground-truth concurrent subagents (parent transcript + child transcript model + hook reconciliation)
+    raw_subs = raw_state_file.get("subagents")
+    raw_subs_dict: dict[str, Any] = raw_subs if isinstance(raw_subs, dict) else {}
+    tp_subs, sc_dirty = _extract_subagents_from_transcript(active_tp, sub_cache)
+    if sc_dirty:
+        sub_cache_dirty = True
+
+    merged_subs: dict[str, dict[str, Any]] = {}
+    for item in tp_subs:
+        sid = str(item.get("conversationId") or "")
+        if not sid:
+            continue
+        hook_ent = raw_subs_dict.get(sid) if isinstance(raw_subs_dict.get(sid), dict) else {}
+        s_started = float(item.get("startedAt") or 0.0)
+        if hook_ent.get("active") is False and float(hook_ent.get("endedAt") or 0.0) >= s_started:
+            continue
+        merged_subs[sid] = dict(item)
+
+    for sid, hook_ent in raw_subs_dict.items():
+        if not (sid and isinstance(hook_ent, dict) and hook_ent.get("active") is True):
+            continue
+        s_root = str(hook_ent.get("rootConversationId") or "")
+        if active_conv_id and s_root and s_root != active_conv_id:
+            continue
+        started = float(hook_ent.get("startedAt") or 0.0)
+        if sid not in merged_subs and 0.0 <= (now - started) <= 5.0:
+            merged_subs[sid] = {
+                "conversationId": str(sid),
+                "typeName": str(hook_ent.get("typeName") or ""),
+                "role": str(hook_ent.get("role") or ""),
+                "modelArg": str(hook_ent.get("modelArg") or hook_ent.get("modelName") or ""),
+                "startedAt": started,
+                "updatedAt": float(hook_ent.get("updatedAt") or started),
+            }
+
+    sub_candidates: list[dict[str, Any]] = []
+    for sid, sentry in merged_subs.items():
+        s_type = str(sentry.get("typeName") or "")
+        s_role = str(sentry.get("role") or "")
+        s_marg = str(sentry.get("modelArg") or "")
+        s_model, s_state, s_label, child_mtime, ch_dirty = _inspect_child_subagent(
+            sid, s_type, s_marg, active_model, sub_cache
+        )
+        if ch_dirty:
+            sub_cache_dirty = True
+        s_upd = max(float(sentry.get("updatedAt") or 0.0), child_mtime)
+        age = max(0.0, now - s_upd) if s_upd > 0 else 0.0
+        if s_upd > 0 and age > 600.0:
+            continue
+        short_label = (s_role[:6] if s_role else s_label) if s_label == "工作中" else s_label
+        sub_candidates.append(
+            {
+                "conversationId": str(sid),
+                "shortId": str(sid)[:4],
+                "personaId": _resolve_persona_id(s_model),
+                "state": s_state,
+                "actionLabel": short_label,
+                "model": s_model,
+                "modelShort": _short_model_name(s_model),
+                "startedAt": float(sentry.get("startedAt") or s_upd),
+                "ttlRemainingSeconds": round(max(5.0, 600.0 - age), 1),
+            }
+        )
+
+    if sub_cache_dirty:
+        atomic_write_json(sub_cache_path, sub_cache)
+
+    sub_candidates.sort(key=lambda x: x["startedAt"])
+    newest_sub_started = max((float(x["startedAt"]) for x in sub_candidates), default=0.0)
+    if (
+        newest_sub_started > 0.0
+        and 0.0 <= (now - newest_sub_started) <= 1.2
+        and hook_state["effectiveState"] in {"thinking", "working", "exploring", "idle"}
+    ):
+        hook_state["effectiveState"] = "summoning"
+        hook_state["actionLabel"] = "召唤分身" if is_zh else "Summoning"
+        bubble = bubbles_map["summoning"]
+        mood = "summoning"
+        hook_state["settleState"] = "working"
+        hook_state["settleAfterSeconds"] = 1.2
+
+    active_subagents = sub_candidates[:8]
+    for item in active_subagents:
+        item.pop("startedAt", None)
+
+    festival_info = resolve_festival_state(proot, profile, config, orchestrator_role=orch_info["role"])
+    if hook_state["effectiveState"] == "greet" and festival_info["activeFestival"] != "normal":
+        bubble = festival_info["meta"]["greet"]
+
+    return {
+        "state": hook_state["rawState"],
+        "effectiveState": hook_state["effectiveState"],
+        "mood": mood,
+        "bubble": bubble,
+        "actionLabel": hook_state["actionLabel"],
+        "event": hook_state["event"],
+        "toolName": hook_state["toolName"],
+        "modelName": active_model,
+        "modelShort": _format_display_model_short(active_model, orch_info["role"], lang=lang),
+        "orchestrator": orch_info,
+        "personaId": active_persona_id,
+        "persona": PERSONAS_I18N[lang][active_persona_id],
+        "activeConversationId": active_conv_id,
+        "activeSessionTitle": active_title,
+        "pinnedConversationId": pinned_id,
+        "sessions": sessions_list,
+        "subagents": active_subagents,
+        "subagentCount": len(sub_candidates),
+        "bgTasks": bg_tasks,
+        "bgTaskCount": bg_task_count,
+        "updatedAt": hook_state["updatedAt"],
+        "serverNow": round(now, 3),
+        "ageSeconds": hook_state["ageSeconds"],
+        "settleState": hook_state["settleState"],
+        "settleAfterSeconds": hook_state["settleAfterSeconds"],
+        "toolCount": hook_state["toolCount"],
+        "history": hook_state["history"],
+        "profile": profile,
+        "context": context,
+        "quota": quota,
+        "alerts": alerts,
+        "theme": theme_info,
+        "festival": festival_info,
+        "petManifest": read_pet_manifest(proot),
+        "previewState": preview_state,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Hajimi Starlight real-data telemetry snapshot")
+    parser.add_argument("--data-dir", dest="data_dir", default="")
+    parser.add_argument("--refresh", action="store_true", help="Force refresh agy usage cache")
+    parser.add_argument("--set-bubble", dest="set_bubble", choices=["true", "false"], default="", help="Persist overhead Chinese bubble visibility")
+    parser.add_argument("--set-always-on-top", dest="set_always_on_top", choices=["true", "false"], default="", help="Persist global always-on-top overlay mode")
+    parser.add_argument("--pin-session", dest="pin_session", default=None, help="Pin conversationId to follow, or 'auto' to unpin")
+    parser.add_argument("--set-outfit", dest="set_outfit", default="", help="Persist festival outfit mode (auto/normal/christmas/spring/midautumn/halloween)")
+    parser.add_argument("--set-lang", dest="set_lang", choices=["en", "zh"], default="", help="Persist UI language (en/zh)")
+    parser.add_argument("--interact", dest="interact", default="", help="Record direct pet interaction (pet/pat/poke/tap/feed/play)")
+    args = parser.parse_args()
+    raw = (args.data_dir or os.environ.get("PLUGIN_DATA") or "").strip()
+    ddir = Path(raw) if raw and "${" not in raw else DEFAULT_DATA_DIR
+    if args.set_bubble:
+        set_show_bubble(ddir, args.set_bubble == "true")
+    if args.set_always_on_top:
+        set_always_on_top(ddir, args.set_always_on_top == "true")
+    if args.pin_session is not None:
+        set_pinned_conversation(ddir, args.pin_session)
+    if args.set_outfit:
+        set_outfit_mode(ddir, args.set_outfit)
+    if args.set_lang:
+        set_lang(ddir, args.set_lang)
+    if args.interact:
+        record_interaction(ddir, args.interact)
+    snap = build_snapshot(data_dir=ddir, force_refresh_quota=args.refresh)
+    print(json.dumps(snap, ensure_ascii=False, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()

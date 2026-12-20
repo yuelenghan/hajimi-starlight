@@ -1,0 +1,14 @@
+{
+  "mode": "personas",
+  "defaultPersona": "neon",
+  "spriteWidth": 160,
+  "spriteHeight": 160,
+  "note": "Built-in model-matched personas are embedded in ui/overlay.html and ui/stage.html. Source PNGs live under assets/pet/personas/<persona>/. Set mode to 'custom' to override with custom frames below.",
+  "personas": {
+    "neon": "assets/pet/ (Gemini Neon / Orchestrator Neon — 星图贤者)",
+    "helium": "assets/pet/personas/helium/ (Gemini Helium / Hydrogen — 疾风执行官)",
+    "carbon": "assets/pet/personas/carbon/ (Gemini Carbon / Orchestrator Carbon — 碳晶攻坚手)",
+    "opus": "assets/pet/personas/opus/ (Claude Opus 5.5 — 宗师小克 Claw'd)",
+    "sonnet": "assets/pet/personas/sonnet/ (Claude Sonnet 5.5 — 工匠小克 Claw'd)"
+  }
+}

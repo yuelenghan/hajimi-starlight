@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <!-- Gradient composites at opacity 0.32 over #0F1020 to approximate #0F1020 -> #191B36 -->
+    <linearGradient id="chatBase" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F1020" />
+      <stop offset="55%" stop-color="#1D2044" />
+      <stop offset="100%" stop-color="#2D3264" />
+    </linearGradient>
+    <radialGradient id="wispViolet" cx="18%" cy="18%" r="46%">
+      <stop offset="0%" stop-color="#8B7CFF" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#6D63D8" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#0F1020" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="wispBlue" cx="84%" cy="72%" r="48%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.48" />
+      <stop offset="52%" stop-color="#3E6FA8" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#0F1020" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="wispGold" cx="88%" cy="14%" r="22%">
+      <stop offset="0%" stop-color="#F6C177" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#0F1020" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#chatBase)" />
+  <rect width="1920" height="1080" fill="url(#wispViolet)" />
+  <rect width="1920" height="1080" fill="url(#wispBlue)" />
+  <rect width="1920" height="1080" fill="url(#wispGold)" />
+
+  <!-- Very soft diagonal stardust veil -->
+  <path d="M-120 760 Q480 490 980 510 T2040 240" fill="none" stroke="#8B7CFF" stroke-opacity="0.16" stroke-width="140" />
+  <path d="M-120 820 Q560 560 1120 580 T2040 310" fill="none" stroke="#60A5FA" stroke-opacity="0.11" stroke-width="70" />
+
+  <!-- Sparse constellation dots tucked away from center reading column -->
+  <g stroke="#C7D2FE" stroke-opacity="0.22" stroke-width="1.2" fill="none">
+    <path d="M120 190 L215 135 L295 205 L360 140" />
+    <path d="M1590 830 L1685 780 L1770 845 L1835 765" />
+  </g>
+  <g fill="#E8EAF6" fill-opacity="0.6">
+    <circle cx="120" cy="190" r="2.2" />
+    <circle cx="215" cy="135" r="2.8" fill="#8B7CFF" />
+    <circle cx="295" cy="205" r="2" fill="#60A5FA" />
+    <circle cx="360" cy="140" r="2.6" fill="#F6C177" />
+    <circle cx="1590" cy="830" r="2.2" />
+    <circle cx="1685" cy="780" r="2.6" fill="#60A5FA" />
+    <circle cx="1770" cy="845" r="2.1" fill="#8B7CFF" />
+    <circle cx="1835" cy="765" r="2.6" fill="#F6C177" />
+    <circle cx="95" cy="520" r="1.6" fill-opacity="0.45" />
+    <circle cx="180" cy="860" r="1.8" fill-opacity="0.4" />
+    <circle cx="1820" cy="490" r="1.7" fill-opacity="0.42" />
+    <circle cx="1740" cy="300" r="1.4" fill-opacity="0.38" />
+    <circle cx="480" cy="95" r="1.4" fill-opacity="0.35" />
+    <circle cx="1360" cy="975" r="1.5" fill-opacity="0.36" />
+  </g>
+
+  <!-- Subtle Hajimi cat-ear + honey-gold four-point star watermark in far upper-right corner -->
+  <g transform="translate(1748, 128)" opacity="0.46">
+    <!-- Minimalist cat-ear silhouette arc -->
+    <path d="M-46 28 L-52 -12 C-52.5 -15 -49 -16.5 -46.5 -14 L-26 3 Q0 -6 26 3 L46.5 -14 C49 -16.5 52.5 -15 52 -12 L46 28" fill="none" stroke="#C4B5FD" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+    <!-- Honey-gold four-point star clip -->
+    <path d="M36 -22 L40 -9 L53 -5 L40 -1 L36 12 L32 -1 L19 -5 L32 -9 Z" fill="#F6C177" />
+    <!-- Tiny companion sparkle -->
+    <path d="M-42 -26 L-40 -20 L-34 -18 L-40 -16 L-42 -10 L-44 -16 L-50 -18 L-44 -20 Z" fill="#60A5FA" />
+  </g>
+</svg>

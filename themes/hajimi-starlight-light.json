@@ -1,0 +1,62 @@
+{
+  "id": "hajimi-starlight-light",
+  "label": "哈基米星夜 (Hajimi Starlight)",
+  "mode": "light",
+  "seeds": {
+    "background": "#F7F8FF",
+    "foreground": "#1E2242",
+    "primary": "#6D5CE7",
+    "primaryForeground": "#FFFFFF",
+    "codeForeground": "#B45309",
+    "sidebar": "#EEF0FFD9",
+    "card": "#FFFFFFD9",
+    "homeGlow": "#8B7CFF26",
+    "border": "#8B7CFF33",
+    "cardBorder": "#8B7CFF45",
+    "link": "#2563EB",
+    "success": "#047857",
+    "warning": "#BE185D",
+    "error": "#BE123C",
+    "sidebarStrong": "#ECEEFEF2",
+    "cardStrong": "#FFFFFFF2",
+    "borderStrong": "#6D5CE752",
+    "cardBorderStrong": "#6D5CE766"
+  },
+  "syntax": {
+    "comment": "#5E658C",
+    "punctuation": "#5B6285",
+    "property": "#1D4ED8",
+    "deleted": "#BE123C",
+    "inserted": "#047857",
+    "tag": "#BE185D",
+    "constant": "#B45309",
+    "number": "#B45309",
+    "string": "#047857",
+    "attrName": "#92400E",
+    "builtin": "#0369A1",
+    "operator": "#4F46E5",
+    "variable": "#1E2242",
+    "attrValue": "#047857",
+    "keyword": "#6D28D9",
+    "function": "#2563EB",
+    "className": "#A16207",
+    "regex": "#BE185D"
+  },
+  "wallpapers": {
+    "home": {
+      "src": "assets/chat-light.webp",
+      "rendering": "auto",
+      "opacity": 0.92
+    },
+    "chat": {
+      "src": "assets/chat-light.webp",
+      "rendering": "auto",
+      "opacity": 0.88
+    },
+    "chatColumn": {
+      "src": "assets/starlight-snow-light.svg",
+      "rendering": "auto",
+      "opacity": 0.70
+    }
+  }
+}

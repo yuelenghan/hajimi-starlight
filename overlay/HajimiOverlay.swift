@@ -1,0 +1,1661 @@
+import Cocoa
+import Foundation
+import WebKit
+
+struct HitRect {
+    let x: CGFloat
+    let y: CGFloat
+    let w: CGFloat
+    let h: CGFloat
+    let kind: String
+}
+
+struct AnchorOffset: Codable {
+    var dxFromRight: Double
+    var dyFromBottom: Double
+    var followActiveOnly: Bool
+    var themeMode: String?
+    var pinnedScreenX: Double?
+    var pinnedScreenY: Double?
+}
+
+final class NonActivatingPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        return frameRect
+    }
+}
+
+final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+    private let pluginRoot: URL
+    private let dataDir: URL
+    private let overlayHtml: URL
+    private let telemetryScript: URL
+    private let anchorFile: URL
+    private let profileFile: URL
+    private let pythonBin: String
+    private let runDragTest: Bool
+    private let runTopmostTest: Bool
+
+    private var window: NonActivatingPanel!
+    private var webView: WKWebView!
+    private var statusItem: NSStatusItem?
+    private var activeOnlyItem: NSMenuItem?
+    private var showBubbleItem: NSMenuItem?
+    private var themeMenuItem: NSMenuItem?
+    private var langMenuItem: NSMenuItem?
+    private var outfitMenuItems: [String: NSMenuItem] = [:]
+    private var currentOutfitMode: String = "auto"
+    private var currentLang: String = "en"
+    private var isCardOpen = false
+    private var isCollapsed = false
+    private var lastEdgeSig: String = ""
+    private let panelSize = NSSize(width: 364, height: 980)
+    private let petBottomPadDelta: CGFloat = 380
+    private var hitRects: [HitRect] = []
+    private var localMouseMonitor: Any?
+    private var globalMouseMonitor: Any?
+    private var dirFD: CInt = -1
+    private var dirWatcher: DispatchSourceFileSystemObject?
+    private var configDirFD: CInt = -1
+    private var configDirWatcher: DispatchSourceFileSystemObject?
+    private var configDebounceWork: DispatchWorkItem?
+    private var annotationsDirFD: CInt = -1
+    private var annotationsDirWatcher: DispatchSourceFileSystemObject?
+    private var annotationsDebounceWork: DispatchWorkItem?
+    private var watchedTranscriptPath: String = ""
+    private var transcriptFD: CInt = -1
+    private var transcriptWatcher: DispatchSourceFileSystemObject?
+    private var transcriptDirFD: CInt = -1
+    private var transcriptDirWatcher: DispatchSourceFileSystemObject?
+    private var lastTranscriptSig: String = ""
+    private var transcriptDebounceWork: DispatchWorkItem?
+    private var debounceWork: DispatchWorkItem?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var appObservers: [NSObjectProtocol] = []
+    private var lastStateSig: String = ""
+    private var lastProfileSig: String = ""
+    private var lastConfigMtime: Date?
+    private var detectedAntigravityTheme: String = "dark"
+
+    private var isPolling = false
+    private var pollQueued = false
+    private var mouseDownActive = false
+    private var isDragging = false
+    private var mouseDownScreen = NSPoint.zero
+    private var mouseDownOrigin = NSPoint.zero
+    private var lastMouseDownKind = ""
+    private var lastActorHoverForward: TimeInterval = 0
+    private var pendingSingleClick: DispatchWorkItem?
+
+    private var userHidden = false
+    private var showBubble = true
+    private var lastAppliedTargetFrame: NSRect?
+    private var dynamicVisualInsets: (left: CGFloat, right: CGFloat, bottom: CGFloat, top: CGFloat)? = nil
+    private var anchor = AnchorOffset(dxFromRight: 22, dyFromBottom: 24, followActiveOnly: true, themeMode: "auto")
+    private var alwaysOnTop: Bool { !anchor.followActiveOnly }
+    private let pollQueue = DispatchQueue(label: "hajimi.telemetry.poll", qos: .utility)
+
+    init(pluginRoot: URL, dataDir: URL, runDragTest: Bool = false, runTopmostTest: Bool = false) {
+        self.pluginRoot = pluginRoot
+        self.dataDir = dataDir
+        self.runDragTest = runDragTest
+        self.runTopmostTest = runTopmostTest
+        self.overlayHtml = pluginRoot.appendingPathComponent("ui/overlay.html")
+        self.telemetryScript = pluginRoot.appendingPathComponent("adapters/telemetry.py")
+        self.anchorFile = dataDir.appendingPathComponent("overlay_anchor.json")
+        self.profileFile = dataDir.appendingPathComponent("pet_profile.json")
+        let envPython = ProcessInfo.processInfo.environment["HAJIMI_PYTHON"]
+        let venvPython = pluginRoot.appendingPathComponent(".venv/bin/python3").path
+        let candidates = [
+            envPython,
+            venvPython,
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+            "/usr/bin/python3",
+        ].compactMap { $0 }
+        self.pythonBin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+            ?? "/usr/bin/python3"
+        super.init()
+        loadAnchor()
+        loadShowBubblePref()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        setupWindow()
+        setupMouseMonitor()
+        setupStatusBar()
+        setupWorkspaceObserver()
+        syncWithAntigravityWindow(force: true)
+
+        if runDragTest {
+            executeAutomatedDragTest()
+            return
+        }
+        if runTopmostTest {
+            executeAutomatedTopmostTest()
+            return
+        }
+
+        startDataDirWatcher()
+        startConfigDirWatcher()
+        startAnnotationsDirWatcher()
+        if window.isVisible {
+            fetchTelemetry(forceRefresh: false)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        debounceWork?.cancel()
+        configDebounceWork?.cancel()
+        dirWatcher?.cancel()
+        configDirWatcher?.cancel()
+        for obs in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        for obs in appObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
+        if let g = globalMouseMonitor { NSEvent.removeMonitor(g) }
+        saveAnchor()
+    }
+
+    private func loadAnchor() {
+        guard let data = try? Data(contentsOf: anchorFile),
+              let decoded = try? JSONDecoder().decode(AnchorOffset.self, from: data) else {
+            return
+        }
+        anchor = decoded
+    }
+
+    private func saveAnchor() {
+        try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(anchor) {
+            try? data.write(to: anchorFile, options: .atomic)
+        }
+    }
+
+    private func tr(_ en: String, _ zh: String) -> String {
+        return currentLang == "zh" ? zh : en
+    }
+
+    private func loadShowBubblePref() {
+        guard let data = try? Data(contentsOf: profileFile),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        if let val = obj["showBubble"] as? Bool {
+            showBubble = val
+        }
+        if let aot = obj["alwaysOnTop"] as? Bool {
+            anchor.followActiveOnly = !aot
+        }
+        if let lg = obj["lang"] as? String {
+            currentLang = (lg.lowercased() == "zh") ? "zh" : "en"
+        }
+    }
+
+    private func applyWindowLevelAndBehavior() {
+        guard let w = window else { return }
+        if alwaysOnTop {
+            w.level = .statusBar
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            statusItem?.button?.toolTip = tr("Hajimi Starlight · Always on top", "哈基米星夜 · 全局置顶中")
+        } else {
+            w.level = .floating
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            statusItem?.button?.toolTip = tr("Hajimi Starlight · Smart companion", "哈基米星夜 · 智能跟随伴侣")
+        }
+    }
+
+    private func pushAlwaysOnTopToWebView() {
+        let jsVal = alwaysOnTop ? "true" : "false"
+        webView.evaluateJavaScript("window.__HAJIMI_SET_ALWAYS_ON_TOP__ && window.__HAJIMI_SET_ALWAYS_ON_TOP__(\(jsVal));", completionHandler: nil)
+    }
+
+    private func persistAlwaysOnTop(_ val: Bool) {
+        let py = self.pythonBin
+        let script = self.telemetryScript.path
+        let ddir = self.dataDir.path
+        let flag = val ? "true" : "false"
+        pollQueue.async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: py)
+            proc.arguments = [script, "--data-dir=\(ddir)", "--set-always-on-top=\(flag)"]
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return }
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !jsonStr.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func setAlwaysOnTop(_ enabled: Bool, persistProfile: Bool = true) {
+        let changed = (enabled != alwaysOnTop)
+        anchor.followActiveOnly = !enabled
+        if enabled {
+            anchor.pinnedScreenX = Double(window.frame.origin.x)
+            anchor.pinnedScreenY = Double(window.frame.origin.y)
+        } else if changed, let target = findAntigravityWindowFrame() {
+            lastAppliedTargetFrame = target
+            anchor.dxFromRight = Double(target.maxX - window.frame.maxX)
+            anchor.dyFromBottom = Double((window.frame.minY + petBottomPadDelta) - target.minY)
+        }
+        activeOnlyItem?.state = enabled ? .on : .off
+        saveAnchor()
+        applyWindowLevelAndBehavior()
+        pushAlwaysOnTopToWebView()
+        if persistProfile && changed {
+            persistAlwaysOnTop(enabled)
+        }
+        syncWithAntigravityWindow(force: true)
+    }
+
+    private func persistShowBubble(_ val: Bool) {
+        let py = self.pythonBin
+        let script = self.telemetryScript.path
+        let ddir = self.dataDir.path
+        let flag = val ? "true" : "false"
+        pollQueue.async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: py)
+            proc.arguments = [script, "--data-dir=\(ddir)", "--set-bubble=\(flag)"]
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return }
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !jsonStr.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func persistOutfitMode(_ mode: String) {
+        let py = self.pythonBin
+        let script = self.telemetryScript.path
+        let ddir = self.dataDir.path
+        let cleaned = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let valid = ["auto", "normal", "commander", "christmas", "spring", "midautumn", "halloween"].contains(cleaned) ? cleaned : "auto"
+        pollQueue.async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: py)
+            proc.arguments = [script, "--data-dir=\(ddir)", "--set-outfit=\(valid)"]
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return }
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !jsonStr.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func persistPinnedSession(_ convId: String) {
+        let py = self.pythonBin
+        let script = self.telemetryScript.path
+        let ddir = self.dataDir.path
+        let target = convId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let argVal = target.isEmpty ? "auto" : target
+        pollQueue.async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: py)
+            proc.arguments = [script, "--data-dir=\(ddir)", "--pin-session=\(argVal)"]
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return }
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !jsonStr.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func persistInteraction(_ action: String) {
+        let py = self.pythonBin
+        let script = self.telemetryScript.path
+        let ddir = self.dataDir.path
+        let cleaned = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let valid = ["pet", "pat", "poke", "tap", "feed", "play"].contains(cleaned) ? cleaned : "pat"
+        pollQueue.async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: py)
+            proc.arguments = [script, "--data-dir=\(ddir)", "--interact=\(valid)"]
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return }
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !jsonStr.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func findAntigravityWindowFrame() -> NSRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        var best: NSRect?
+        var bestArea: CGFloat = 0
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 900
+
+        for w in list {
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            let layer = w[kCGWindowLayer as String] as? Int ?? -1
+            if layer != 0 { continue }
+            if owner != "Antigravity" && owner != "Google Antigravity" { continue }
+            guard let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let x = b["X"] as? Double,
+                  let y = b["Y"] as? Double,
+                  let bw = b["Width"] as? Double,
+                  let bh = b["Height"] as? Double,
+                  bw > 320, bh > 220 else { continue }
+            let area = CGFloat(bw * bh)
+            if area > bestArea {
+                bestArea = area
+                let appKitY = primaryMaxY - CGFloat(y) - CGFloat(bh)
+                best = NSRect(x: CGFloat(x), y: appKitY, width: CGFloat(bw), height: CGFloat(bh))
+            }
+        }
+        return best
+    }
+
+    private func allScreensUnion() -> NSRect {
+        let screens = NSScreen.screens
+        guard let first = screens.first else {
+            return NSRect(x: 0, y: 0, width: 1440, height: 900)
+        }
+        return screens.dropFirst().reduce(first.visibleFrame) { $0.union($1.visibleFrame) }
+    }
+
+    private func isAntigravityFrontmost() -> Bool {
+        let name = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        return name == "Antigravity" || name == "Google Antigravity"
+    }
+
+    private func rectsDiffer(_ a: NSRect?, _ b: NSRect?) -> Bool {
+        guard let r1 = a, let r2 = b else { return a != b }
+        return abs(r1.origin.x - r2.origin.x) > 1.0 ||
+               abs(r1.origin.y - r2.origin.y) > 1.0 ||
+               abs(r1.size.width - r2.size.width) > 1.0 ||
+               abs(r1.size.height - r2.size.height) > 1.0
+    }
+
+    private func petBodyInsets() -> (left: CGFloat, right: CGFloat, bottom: CGFloat, top: CGFloat) {
+        if isCollapsed {
+            // 44x44 .pet-orb centered horizontally at x=182, resting just above padding-bottom (390pt)
+            return (left: 160, right: 204, bottom: 396, top: 440)
+        }
+        if let dyn = dynamicVisualInsets {
+            return dyn
+        }
+        // Visible companion body inside 364x980 panel: 192pt .perch + #petActor + .pet-buddy-btn
+        return (left: 86, right: 278, bottom: 390, top: 544)
+    }
+
+    private func screenForPoint(_ pt: NSPoint) -> NSScreen? {
+        let screens = NSScreen.screens
+        if screens.isEmpty { return NSScreen.main }
+        if let exact = screens.first(where: { $0.frame.contains(pt) }) {
+            return exact
+        }
+        var best: NSScreen = screens[0]
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for s in screens {
+            let f = s.frame
+            let cx = min(max(pt.x, f.minX), f.maxX)
+            let cy = min(max(pt.y, f.minY), f.maxY)
+            let d = hypot(pt.x - cx, pt.y - cy)
+            if d < bestDist {
+                bestDist = d
+                best = s
+            }
+        }
+        return best
+    }
+
+    private func clampWindowOrigin(_ candidate: NSPoint, preferredScreen: NSScreen? = nil) -> NSPoint {
+        let ins = petBodyInsets()
+        let petCenter = NSPoint(x: candidate.x + 182, y: candidate.y + (ins.bottom + ins.top) * 0.5)
+        guard let screen = preferredScreen ?? screenForPoint(petCenter) else {
+            return NSPoint(x: round(candidate.x), y: round(candidate.y))
+        }
+        let sf = screen.frame
+        let vf = screen.visibleFrame
+        let minX = sf.minX + 4 - ins.left
+        let maxX = sf.maxX - 4 - ins.right
+        let minY = sf.minY + 4 - ins.bottom
+        let maxY = vf.maxY - 2 - ins.top
+        let cx = minX <= maxX ? min(max(candidate.x, minX), maxX) : (minX + maxX) * 0.5
+        let cy = minY <= maxY ? min(max(candidate.y, minY), maxY) : (minY + maxY) * 0.5
+        return NSPoint(x: round(cx), y: round(cy))
+    }
+
+    private func syncEdgeLayoutWithWebView(force: Bool = false) {
+        guard let w = window else { return }
+        let ins = petBodyInsets()
+        let petCenter = NSPoint(x: w.frame.minX + 182, y: w.frame.minY + (ins.bottom + ins.top) * 0.5)
+        guard let screen = screenForPoint(petCenter) else { return }
+        let sf = screen.frame
+        let vf = screen.visibleFrame
+        let petTop = w.frame.minY + ins.top
+        let cardBelow = (petTop + 405) > vf.maxY
+        let bubbleBelow = !isCollapsed && ((petTop + 48) > vf.maxY)
+        var shiftX: CGFloat = 0
+        if w.frame.minX + 298 > sf.maxX - 8 {
+            shiftX = (sf.maxX - 8) - (w.frame.minX + 298)
+        } else if w.frame.minX + 66 < sf.minX + 8 {
+            shiftX = (sf.minX + 8) - (w.frame.minX + 66)
+        }
+        let shiftInt = Int(round(shiftX))
+        let sig = "\(cardBelow)|\(bubbleBelow)|\(shiftInt)"
+        if force || sig != lastEdgeSig {
+            lastEdgeSig = sig
+            let cb = cardBelow ? "true" : "false"
+            let bb = bubbleBelow ? "true" : "false"
+            webView.evaluateJavaScript("window.__HAJIMI_SET_EDGE_LAYOUT__ && window.__HAJIMI_SET_EDGE_LAYOUT__(\(cb), \(bb), \(shiftInt));", completionHandler: nil)
+        }
+    }
+
+    private func applyWindowOrigin(_ origin: NSPoint, preferredScreen: NSScreen? = nil) {
+        let clamped = clampWindowOrigin(origin, preferredScreen: preferredScreen)
+        if abs(clamped.x - window.frame.origin.x) > 0.5 || abs(clamped.y - window.frame.origin.y) > 0.5 {
+            window.setFrameOrigin(clamped)
+        }
+        syncEdgeLayoutWithWebView()
+    }
+
+    private func desiredOrigin(targetFrame: NSRect?, size: NSSize) -> NSPoint {
+        let base = targetFrame ?? NSScreen.main?.visibleFrame ?? allScreensUnion()
+        let rawX = base.maxX - size.width - CGFloat(anchor.dxFromRight)
+        let rawY = base.minY + CGFloat(anchor.dyFromBottom) - petBottomPadDelta
+        let prefScreen = screenForPoint(NSPoint(x: rawX + 182, y: rawY + 450))
+        return clampWindowOrigin(NSPoint(x: rawX, y: rawY), preferredScreen: prefScreen)
+    }
+
+    private func setupWindow() {
+        let size = panelSize
+        let target = findAntigravityWindowFrame()
+        lastAppliedTargetFrame = target
+        let origin = desiredOrigin(targetFrame: target, size: size)
+        let rect = NSRect(origin: origin, size: size)
+
+        window = NonActivatingPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        window.isFloatingPanel = true
+        window.becomesKeyOnlyIfNeeded = true
+        window.hidesOnDeactivate = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        applyWindowLevelAndBehavior()
+        window.ignoresMouseEvents = true
+        window.acceptsMouseMovedEvents = true
+        window.isMovableByWindowBackground = false
+
+        let cfg = WKWebViewConfiguration()
+        cfg.userContentController.add(self, name: "hajimi")
+        cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+
+        webView = WKWebView(frame: NSRect(origin: .zero, size: size), configuration: cfg)
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.autoresizingMask = [.width, .height]
+
+        window.contentView = webView
+        webView.loadFileURL(overlayHtml, allowingReadAccessTo: pluginRoot)
+        window.orderFrontRegardless()
+        syncEdgeLayoutWithWebView(force: true)
+    }
+
+    // Native reliable drag state machine (mouse drag + macOS three-finger drag directly on pet)
+    private func hitRectKind(_ mouseScreen: NSPoint) -> String? {
+        let wf = window.frame
+        guard wf.contains(mouseScreen) else { return nil }
+        let localX = mouseScreen.x - wf.origin.x
+        let localY = wf.height - (mouseScreen.y - wf.origin.y)
+        // Strict z-priority so open cards & the 4-point star hub stay clickable over the pet body
+        let priority = ["card", "buddy", "actor", "perch", "orb", "clone"]
+        for wanted in priority {
+            for r in hitRects where r.kind == wanted {
+                if localX >= r.x - 6 && localX <= r.x + r.w + 6 &&
+                   localY >= r.y - 6 && localY <= r.y + r.h + 6 {
+                    return r.kind
+                }
+            }
+        }
+        return nil
+    }
+
+    private func isDraggableKind(_ kind: String) -> Bool {
+        return kind == "actor" || kind == "perch" || kind == "orb" || kind == "clone"
+    }
+
+    private func isPointInHitRects(_ mouseScreen: NSPoint) -> Bool {
+        return hitRectKind(mouseScreen) != nil
+    }
+
+    private func beginDrag(at mouseScreen: NSPoint) {
+        mouseDownActive = true
+        isDragging = false
+        mouseDownScreen = mouseScreen
+        mouseDownOrigin = window.frame.origin
+    }
+
+    private func moveDrag(to mouseScreen: NSPoint) -> Bool {
+        guard mouseDownActive else { return false }
+        let dx = mouseScreen.x - mouseDownScreen.x
+        let dy = mouseScreen.y - mouseDownScreen.y
+        if !isDragging && hypot(dx, dy) > 3.0 {
+            isDragging = true
+            webView.evaluateJavaScript("window.__HAJIMI_SET_DRAGGING__ && window.__HAJIMI_SET_DRAGGING__(true);", completionHandler: nil)
+        }
+        if isDragging {
+            let raw = NSPoint(x: mouseDownOrigin.x + dx, y: mouseDownOrigin.y + dy)
+            let dragScreen = NSScreen.screens.first(where: { $0.frame.contains(mouseScreen) })
+            applyWindowOrigin(raw, preferredScreen: dragScreen)
+            return true
+        }
+        return false
+    }
+
+    private func endDrag() -> Bool {
+        let wasDragging = isDragging
+        mouseDownActive = false
+        isDragging = false
+        if wasDragging {
+            webView.evaluateJavaScript("window.__HAJIMI_SET_DRAGGING__ && window.__HAJIMI_SET_DRAGGING__(false);", completionHandler: nil)
+            updateRelativeAnchorFromWindow()
+        }
+        updateMousePassthrough(at: NSEvent.mouseLocation)
+        return wasDragging
+    }
+
+    private func updateMousePassthrough(at mouseScreen: NSPoint) {
+        guard window.isVisible, !isDragging, !mouseDownActive else { return }
+        let shouldIgnore = !isPointInHitRects(mouseScreen)
+        if window.ignoresMouseEvents != shouldIgnore {
+            window.ignoresMouseEvents = shouldIgnore
+        }
+    }
+
+    private func maybeForwardActorHover(at mouseScreen: NSPoint) {
+        guard window.isVisible, !isDragging, !mouseDownActive else { return }
+        guard hitRectKind(mouseScreen) == "actor" else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastActorHoverForward >= 0.032 else { return }
+        lastActorHoverForward = now
+        let wf = window.frame
+        let lx = mouseScreen.x - wf.origin.x
+        let ly = wf.height - (mouseScreen.y - wf.origin.y)
+        webView.evaluateJavaScript("window.__HAJIMI_ACTOR_HOVER__ && window.__HAJIMI_ACTOR_HOVER__(\(Int(round(lx))), \(Int(round(ly))));", completionHandler: nil)
+    }
+
+    private func setupMouseMonitor() {
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) { [weak self] event in
+            guard let self = self, event.window === self.window else { return event }
+            let loc = NSEvent.mouseLocation
+            switch event.type {
+            case .mouseMoved:
+                if self.mouseDownActive && (NSEvent.pressedMouseButtons & 1) == 0 {
+                    _ = self.endDrag()
+                }
+                self.updateMousePassthrough(at: loc)
+                self.maybeForwardActorHover(at: loc)
+                return event
+            case .rightMouseDown:
+                // Allow right-click on 4-point star (and other hit rects) to open radial wheel in WKWebView
+                return event
+            case .leftMouseDown:
+                guard let kind = self.hitRectKind(loc) else { return event }
+                self.lastMouseDownKind = kind
+                if kind == "card" || kind == "buddy" {
+                    // Quota detail card, quick wheel, and 4-point star hub handle their own clicks
+                    return event
+                }
+                // Double-clicking perch collapses; dragging anywhere on pet / perch / orb / clone moves it directly
+                if kind == "perch" && event.clickCount == 2 {
+                    self.pendingSingleClick?.cancel()
+                    self.pendingSingleClick = nil
+                    self.mouseDownActive = false
+                    self.isDragging = false
+                    self.toggleCollapse()
+                    return nil
+                }
+                if self.isDraggableKind(kind) {
+                    self.beginDrag(at: loc)
+                }
+                return event
+            case .leftMouseDragged:
+                if self.moveDrag(to: loc) {
+                    self.pendingSingleClick?.cancel()
+                    self.pendingSingleClick = nil
+                    return nil
+                }
+                return event
+            case .leftMouseUp:
+                let hadMouseDown = self.mouseDownActive
+                let downKind = self.lastMouseDownKind
+                if self.endDrag() {
+                    return nil
+                }
+                if hadMouseDown && downKind == "orb" && event.clickCount == 1 {
+                    self.toggleCollapse()
+                } else if hadMouseDown && downKind == "perch" && event.clickCount == 1 {
+                    self.pendingSingleClick?.cancel()
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.webView.evaluateJavaScript("window.__HAJIMI_TOGGLE_CARD__ && window.__HAJIMI_TOGGLE_CARD__();", completionHandler: nil)
+                    }
+                    self.pendingSingleClick = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+                }
+                return event
+            default:
+                return event
+            }
+        }
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown, .leftMouseUp]) { [weak self] event in
+            guard let self = self else { return }
+            let loc = NSEvent.mouseLocation
+            switch event.type {
+            case .leftMouseDragged:
+                if self.mouseDownActive {
+                    if self.moveDrag(to: loc) {
+                        self.pendingSingleClick?.cancel()
+                        self.pendingSingleClick = nil
+                    }
+                    return
+                }
+                self.updateMousePassthrough(at: loc)
+            case .leftMouseUp:
+                if self.mouseDownActive {
+                    _ = self.endDrag()
+                    return
+                }
+                self.updateMousePassthrough(at: loc)
+            case .leftMouseDown:
+                if self.window.isVisible && !self.isPointInHitRects(loc) {
+                    self.isCardOpen = false
+                    self.webView.evaluateJavaScript("window.__HAJIMI_CLOSE_OVERLAYS__ && window.__HAJIMI_CLOSE_OVERLAYS__();", completionHandler: nil)
+                } else if self.window.isVisible && self.window.ignoresMouseEvents,
+                          let kind = self.hitRectKind(loc) {
+                    // Immediate grab support if pointer was stationary over pet before mouse / 3-finger drag started
+                    self.window.ignoresMouseEvents = false
+                    self.lastMouseDownKind = kind
+                    if self.isDraggableKind(kind) {
+                        self.beginDrag(at: loc)
+                    }
+                }
+                self.updateMousePassthrough(at: loc)
+            case .mouseMoved:
+                if self.mouseDownActive && (NSEvent.pressedMouseButtons & 1) == 0 {
+                    _ = self.endDrag()
+                }
+                self.updateMousePassthrough(at: loc)
+                self.maybeForwardActorHover(at: loc)
+            default:
+                break
+            }
+        }
+    }
+
+    private func setupStatusBar() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let btn = statusItem?.button {
+            btn.title = "✦"
+            btn.toolTip = alwaysOnTop
+                ? tr("Hajimi Starlight · Always on top", "哈基米星夜 · 全局置顶中")
+                : tr("Hajimi Starlight · Smart companion", "哈基米星夜 · 智能跟随伴侣")
+        }
+        rebuildStatusBarMenu()
+    }
+
+    private func rebuildStatusBarMenu() {
+        let menu = NSMenu()
+        outfitMenuItems.removeAll()
+
+        let toggleItem = NSMenuItem(title: tr("Show / Hide Hajimi", "显示 / 隐藏哈基米"), action: #selector(toggleVisible), keyEquivalent: "h")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        let collapseItem = NSMenuItem(title: tr("Collapse / Expand Star Orb", "收起 / 展开为星光图标"), action: #selector(toggleCollapse), keyEquivalent: "c")
+        collapseItem.target = self
+        menu.addItem(collapseItem)
+
+        let bubbleItem = NSMenuItem(title: tr("Show Overhead Status Bubble", "显示头顶状态提示气泡"), action: #selector(toggleBubbleVisible), keyEquivalent: "")
+        bubbleItem.target = self
+        bubbleItem.state = showBubble ? .on : .off
+        showBubbleItem = bubbleItem
+        menu.addItem(bubbleItem)
+
+        let themeItem = NSMenuItem(title: themeMenuTitle(), action: #selector(cycleThemeMode), keyEquivalent: "")
+        themeItem.target = self
+        themeMenuItem = themeItem
+        menu.addItem(themeItem)
+
+        let langItem = NSMenuItem(
+            title: currentLang == "zh" ? "语言：中文（点击切换为 English）" : "Language: English (Switch to 中文)",
+            action: #selector(toggleLanguage),
+            keyEquivalent: ""
+        )
+        langItem.target = self
+        langMenuItem = langItem
+        menu.addItem(langItem)
+
+        let outfitRoot = NSMenuItem(title: tr("Wardrobe (Commander / Festivals)", "星夜衣橱（统帅/节日）"), action: nil, keyEquivalent: "")
+        let outfitSub = NSMenu()
+        let outfitDefs: [(String, String, String)] = [
+            ("auto", "Auto (Commander & Festivals)", "自动跟随（统帅/节日智能换装）"),
+            ("normal", "✦ Daily Starlight", "✦ 日常常服"),
+            ("commander", "🎖️ Star Commander", "🎖️ 星夜统帅装（指挥官）"),
+            ("christmas", "🎄 Starlight Christmas", "🎄 圣诞星夜装"),
+            ("spring", "🧧 Spring Koi Festival", "🧧 新春锦鲤装"),
+            ("midautumn", "🌕 Moonlight Osmanthus", "🌕 月华桂影装"),
+            ("halloween", "🎃 Starlight Witch", "🎃 星夜魔女装"),
+        ]
+        for (fid, enT, zhT) in outfitDefs {
+            let item = NSMenuItem(title: tr(enT, zhT), action: #selector(selectOutfitMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = fid
+            item.state = (fid == currentOutfitMode) ? .on : .off
+            outfitSub.addItem(item)
+            outfitMenuItems[fid] = item
+        }
+        outfitRoot.submenu = outfitSub
+        menu.addItem(outfitRoot)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let cornerPreset = NSMenuItem(title: tr("Dock: Bottom-Right Safe Corner", "停靠：右下角净空位（防挡队列）"), action: #selector(dockCornerSafe), keyEquivalent: "")
+        cornerPreset.target = self
+        menu.addItem(cornerPreset)
+
+        let composerPreset = NSMenuItem(title: tr("Dock: Above Composer Edge", "停靠：输入框右上沿偏右"), action: #selector(dockComposerEdge), keyEquivalent: "")
+        composerPreset.target = self
+        menu.addItem(composerPreset)
+
+        let activeItem = NSMenuItem(title: tr("📌 Always on Top (Outside Antigravity)", "📌 全局置顶（离开 Antigravity 仍显示）"), action: #selector(toggleAlwaysOnTop), keyEquivalent: "t")
+        activeItem.target = self
+        activeItem.state = alwaysOnTop ? .on : .off
+        activeOnlyItem = activeItem
+        menu.addItem(activeItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let refreshItem = NSMenuItem(title: tr("Refresh Quotas Now", "立即刷新配额"), action: #selector(refreshNow), keyEquivalent: "r")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        let quitItem = NSMenuItem(title: tr("Quit Floating Companion", "退出悬浮挂件"), action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+        statusItem?.menu = menu
+    }
+
+    private func persistLang(_ lang: String) {
+        let py = self.pythonBin
+        let script = self.telemetryScript.path
+        let ddir = self.dataDir.path
+        let clean = (lang == "zh") ? "zh" : "en"
+        pollQueue.async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: py)
+            proc.arguments = [script, "--data-dir=\(ddir)", "--set-lang=\(clean)"]
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return }
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !jsonStr.isEmpty else { return }
+                DispatchQueue.main.async {
+                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    @objc private func toggleLanguage() {
+        currentLang = (currentLang == "zh") ? "en" : "zh"
+        rebuildStatusBarMenu()
+        applyWindowLevelAndBehavior()
+        webView.evaluateJavaScript("window.__HAJIMI_SET_LANG__ && window.__HAJIMI_SET_LANG__('\(currentLang)');", completionHandler: nil)
+        persistLang(currentLang)
+    }
+
+    private func setWebViewPaused(_ paused: Bool) {
+        let jsVal = paused ? "true" : "false"
+        webView.evaluateJavaScript("window.__HAJIMI_SET_PAUSED__ && window.__HAJIMI_SET_PAUSED__(\(jsVal));", completionHandler: nil)
+    }
+
+    @objc private func toggleVisible() {
+        userHidden.toggle()
+        if userHidden {
+            debounceWork?.cancel()
+            setWebViewPaused(true)
+            window.orderOut(nil)
+        } else {
+            syncWithAntigravityWindow(force: true)
+            window.orderFrontRegardless()
+            setWebViewPaused(false)
+            fetchTelemetry(forceRefresh: false)
+        }
+    }
+
+    @objc private func toggleCollapse() {
+        webView.evaluateJavaScript("window.__HAJIMI_TOGGLE_COLLAPSE__ && window.__HAJIMI_TOGGLE_COLLAPSE__();", completionHandler: nil)
+    }
+
+    private func currentThemeMode() -> String {
+        let raw = anchor.themeMode ?? "auto"
+        return (raw == "dark" || raw == "light") ? raw : "auto"
+    }
+
+    private func themeMenuTitle() -> String {
+        switch currentThemeMode() {
+        case "dark": return tr("Appearance: Force Dark (Click to cycle)", "外观：强制深色星夜（点击切换）")
+        case "light": return tr("Appearance: Force Light (Click to cycle)", "外观：强制浅色晨雾（点击切换）")
+        default:
+            let cur = detectedAntigravityTheme == "light" ? tr("Light", "浅色") : tr("Dark", "深色")
+            return tr("Appearance: Follow Antigravity (\(cur))", "外观：跟随 Antigravity 主题（当前：\(cur)）")
+        }
+    }
+
+    private func pushThemeModeToWebView() {
+        let mode = currentThemeMode()
+        webView.evaluateJavaScript("window.__HAJIMI_SET_THEME__ && window.__HAJIMI_SET_THEME__('\(mode)');", completionHandler: nil)
+    }
+
+    @objc private func cycleThemeMode() {
+        let cur = currentThemeMode()
+        let next = cur == "auto" ? "dark" : (cur == "dark" ? "light" : "auto")
+        anchor.themeMode = next
+        themeMenuItem?.title = themeMenuTitle()
+        saveAnchor()
+        pushThemeModeToWebView()
+    }
+
+    private func syncOutfitMenuState(_ mode: String) {
+        currentOutfitMode = mode
+        for (k, item) in outfitMenuItems {
+            item.state = (k == mode) ? .on : .off
+        }
+    }
+
+    @objc private func selectOutfitMode(_ sender: NSMenuItem) {
+        guard let fid = sender.representedObject as? String else { return }
+        syncOutfitMenuState(fid)
+        persistOutfitMode(fid)
+    }
+
+    @objc private func toggleBubbleVisible() {
+        showBubble.toggle()
+        showBubbleItem?.state = showBubble ? .on : .off
+        let jsVal = showBubble ? "true" : "false"
+        webView.evaluateJavaScript("window.__HAJIMI_SET_BUBBLE__ && window.__HAJIMI_SET_BUBBLE__(\(jsVal));", completionHandler: nil)
+        persistShowBubble(showBubble)
+    }
+
+    @objc private func dockCornerSafe() {
+        anchor.dxFromRight = 22
+        anchor.dyFromBottom = 24
+        saveAnchor()
+        syncWithAntigravityWindow(force: true)
+    }
+
+    @objc private func dockComposerEdge() {
+        anchor.dxFromRight = 78
+        anchor.dyFromBottom = 118
+        saveAnchor()
+        syncWithAntigravityWindow(force: true)
+    }
+
+    @objc private func toggleAlwaysOnTop() {
+        setAlwaysOnTop(!alwaysOnTop, persistProfile: true)
+    }
+
+    @objc private func refreshNow() {
+        fetchTelemetry(forceRefresh: true)
+    }
+
+    @objc private func quitApp() {
+        saveAnchor()
+        NSApp.terminate(nil)
+    }
+
+    private func setupWorkspaceObserver() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let wsNames: [NSNotification.Name] = [
+            NSWorkspace.didActivateApplicationNotification,
+            NSWorkspace.didDeactivateApplicationNotification,
+            NSWorkspace.didHideApplicationNotification,
+            NSWorkspace.didUnhideApplicationNotification,
+            NSWorkspace.activeSpaceDidChangeNotification,
+        ]
+        for name in wsNames {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.syncWithAntigravityWindow(force: false)
+            }
+            workspaceObservers.append(obs)
+        }
+        let screenObs = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.syncWithAntigravityWindow(force: true)
+        }
+        appObservers.append(screenObs)
+    }
+
+    private func syncWithAntigravityWindow(force: Bool) {
+        if isDragging || mouseDownActive || userHidden { return }
+        let target = findAntigravityWindowFrame()
+        var becameVisible = false
+
+        if alwaysOnTop {
+            if !window.isVisible {
+                window.orderFrontRegardless()
+                setWebViewPaused(false)
+                becameVisible = true
+            }
+            if force {
+                if let px = anchor.pinnedScreenX, let py = anchor.pinnedScreenY {
+                    applyWindowOrigin(NSPoint(x: px, y: py))
+                } else {
+                    applyWindowOrigin(window.frame.origin)
+                }
+            }
+            if becameVisible && !runDragTest && !runTopmostTest {
+                fetchTelemetry(forceRefresh: false)
+            }
+            return
+        }
+
+        if anchor.followActiveOnly && !runDragTest && !runTopmostTest {
+            let show = (target != nil) && isAntigravityFrontmost()
+            if show && !window.isVisible {
+                window.orderFrontRegardless()
+                setWebViewPaused(false)
+                becameVisible = true
+            } else if !show && window.isVisible {
+                debounceWork?.cancel()
+                setWebViewPaused(true)
+                window.orderOut(nil)
+                return
+            }
+        } else if !window.isVisible {
+            window.orderFrontRegardless()
+            setWebViewPaused(false)
+            becameVisible = true
+        }
+
+        let targetChanged = rectsDiffer(target, lastAppliedTargetFrame)
+        if force || (target != nil && targetChanged) {
+            lastAppliedTargetFrame = target
+            let nextOrigin = desiredOrigin(targetFrame: target, size: window.frame.size)
+            if abs(nextOrigin.x - window.frame.origin.x) > 1.0 || abs(nextOrigin.y - window.frame.origin.y) > 1.0 {
+                window.setFrameOrigin(nextOrigin)
+            }
+            syncEdgeLayoutWithWebView()
+        }
+
+        if becameVisible && !runDragTest && !runTopmostTest {
+            fetchTelemetry(forceRefresh: false)
+        }
+    }
+
+    private func updateRelativeAnchorFromWindow() {
+        let target = findAntigravityWindowFrame()
+        if alwaysOnTop {
+            anchor.pinnedScreenX = Double(window.frame.origin.x)
+            anchor.pinnedScreenY = Double(window.frame.origin.y)
+            if let t = target {
+                lastAppliedTargetFrame = t
+                anchor.dxFromRight = Double(t.maxX - window.frame.maxX)
+                anchor.dyFromBottom = Double((window.frame.minY + petBottomPadDelta) - t.minY)
+            }
+            saveAnchor()
+            return
+        }
+        lastAppliedTargetFrame = target
+        let base = target ?? NSScreen.main?.visibleFrame ?? allScreensUnion()
+        anchor.dxFromRight = Double(base.maxX - window.frame.maxX)
+        anchor.dyFromBottom = Double((window.frame.minY + petBottomPadDelta) - base.minY)
+        saveAnchor()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let type = body["type"] as? String else { return }
+
+        if type == "hitRects", let rawRects = body["rects"] as? [[String: Any]] {
+            var next: [HitRect] = []
+            for r in rawRects {
+                if let x = r["x"] as? Double,
+                   let y = r["y"] as? Double,
+                   let w = r["w"] as? Double,
+                   let h = r["h"] as? Double {
+                    let kind = (r["kind"] as? String) ?? "pet"
+                    next.append(HitRect(x: CGFloat(x), y: CGFloat(y), w: CGFloat(w), h: CGFloat(h), kind: kind))
+                }
+            }
+            self.hitRects = next
+            self.isCardOpen = next.contains { $0.kind == "card" }
+            self.updateMousePassthrough(at: NSEvent.mouseLocation)
+        } else if type == "setShowBubble", let val = body["showBubble"] as? Bool {
+            self.showBubble = val
+            self.showBubbleItem?.state = val ? .on : .off
+            persistShowBubble(val)
+        } else if type == "setLang", let rawLang = body["lang"] as? String {
+            let next = (rawLang.lowercased() == "zh") ? "zh" : "en"
+            if self.currentLang != next {
+                self.currentLang = next
+                self.rebuildStatusBarMenu()
+                self.applyWindowLevelAndBehavior()
+            }
+            persistLang(next)
+        } else if type == "setAlwaysOnTop", let val = body["alwaysOnTop"] as? Bool {
+            setAlwaysOnTop(val, persistProfile: true)
+        } else if type == "pinSession" {
+            let cid = (body["conversationId"] as? String) ?? ""
+            persistPinnedSession(cid)
+        } else if type == "setOutfitMode", let mode = body["outfitMode"] as? String {
+            syncOutfitMenuState(mode)
+            persistOutfitMode(mode)
+        } else if type == "interact", let action = body["action"] as? String {
+            persistInteraction(action)
+        } else if type == "closeOverlays" {
+            self.isCardOpen = false
+            self.webView.evaluateJavaScript("window.__HAJIMI_CLOSE_OVERLAYS__ && window.__HAJIMI_CLOSE_OVERLAYS__();", completionHandler: nil)
+        } else if type == "collapsedChanged" {
+            self.isCollapsed = (body["collapsed"] as? Bool) ?? false
+            self.applyWindowOrigin(self.window.frame.origin)
+        } else if type == "visualInsets",
+                  let l = body["left"] as? Double,
+                  let r = body["right"] as? Double,
+                  let b = body["bottom"] as? Double,
+                  let t = body["top"] as? Double {
+            let nextL = min(max(CGFloat(l), 4), 160)
+            let nextR = min(max(CGFloat(r), 180), 360)
+            let nextB = min(max(CGFloat(b), 380), 460)
+            let nextT = min(max(CGFloat(t), 480), 760)
+            self.dynamicVisualInsets = (left: nextL, right: nextR, bottom: nextB, top: nextT)
+            if !self.isDragging && !self.mouseDownActive {
+                if self.alwaysOnTop {
+                    let px = self.anchor.pinnedScreenX ?? Double(self.window.frame.origin.x)
+                    let py = self.anchor.pinnedScreenY ?? Double(self.window.frame.origin.y)
+                    self.applyWindowOrigin(NSPoint(x: px, y: py))
+                } else {
+                    let target = self.findAntigravityWindowFrame()
+                    let desired = self.desiredOrigin(targetFrame: target, size: self.window.frame.size)
+                    self.applyWindowOrigin(desired)
+                }
+            }
+        } else if type == "cardOpened" {
+            self.isCardOpen = true
+            syncEdgeLayoutWithWebView(force: true)
+            fetchTelemetry(forceRefresh: false)
+        } else if type == "cardClosed" {
+            self.isCardOpen = false
+        } else if type == "refreshQuota" {
+            fetchTelemetry(forceRefresh: true)
+        } else if type == "ready" {
+            self.lastEdgeSig = ""
+            pushThemeModeToWebView()
+            pushAlwaysOnTopToWebView()
+            webView.evaluateJavaScript("window.__HAJIMI_SET_LANG__ && window.__HAJIMI_SET_LANG__('\(currentLang)');", completionHandler: nil)
+            syncEdgeLayoutWithWebView(force: true)
+            fetchTelemetry(forceRefresh: false)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        fetchTelemetry(forceRefresh: false)
+    }
+
+    private func fileMtime(_ url: URL) -> Date? {
+        return (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+    }
+
+    private func fileSig(_ url: URL) -> String {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return "" }
+        let mt = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let sz = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        return "\(mt):\(sz)"
+    }
+
+    private func startDataDirWatcher() {
+        try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        let stateFile = dataDir.appendingPathComponent("state.json")
+        lastStateSig = fileSig(stateFile)
+        lastProfileSig = fileSig(profileFile)
+
+        let fd = open(dataDir.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        dirFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .extend],
+            queue: DispatchQueue.main
+        )
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            let curState = self.fileSig(stateFile)
+            let curProf = self.fileSig(self.profileFile)
+            if curState == self.lastStateSig && curProf == self.lastProfileSig {
+                return
+            }
+            self.lastStateSig = curState
+            self.lastProfileSig = curProf
+            guard self.window.isVisible && !self.userHidden else { return }
+            self.debounceWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.fetchTelemetry(forceRefresh: false)
+            }
+            self.debounceWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: work)
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        dirWatcher = source
+        source.resume()
+    }
+
+    private func startConfigDirWatcher() {
+        let configDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config")
+        let configFile = configDir.appendingPathComponent("config.json")
+        lastConfigMtime = fileMtime(configFile)
+
+        let fd = open(configDir.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        configDirFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .extend],
+            queue: DispatchQueue.main
+        )
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            let cur = self.fileMtime(configFile)
+            if cur == self.lastConfigMtime {
+                return
+            }
+            self.lastConfigMtime = cur
+            guard !self.userHidden else { return }
+            self.configDebounceWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.fetchTelemetry(forceRefresh: false)
+            }
+            self.configDebounceWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: work)
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        configDirWatcher = source
+        source.resume()
+    }
+
+    private func startAnnotationsDirWatcher() {
+        let annDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/annotations")
+        guard FileManager.default.fileExists(atPath: annDir.path) else { return }
+
+        let fd = open(annDir.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        annotationsDirFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .extend],
+            queue: DispatchQueue.main
+        )
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            guard self.window.isVisible && !self.userHidden else { return }
+            self.annotationsDebounceWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.fetchTelemetry(forceRefresh: false)
+            }
+            self.annotationsDebounceWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        annotationsDirWatcher = source
+        source.resume()
+    }
+
+    private func scheduleTranscriptRefresh(tp: URL, rebindIfNeeded: Bool) {
+        guard self.window.isVisible && !self.userHidden else { return }
+        let sig = fileSig(tp)
+        if rebindIfNeeded {
+            rebindTranscriptFileWatcher(tp: tp)
+        }
+        guard !sig.isEmpty, sig != lastTranscriptSig else { return }
+        lastTranscriptSig = sig
+        transcriptDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.fetchTelemetry(forceRefresh: false)
+        }
+        transcriptDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+    }
+
+    private func rebindTranscriptFileWatcher(tp: URL) {
+        transcriptWatcher?.cancel()
+        transcriptWatcher = nil
+        transcriptFD = -1
+        let fd = open(tp.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        transcriptFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .extend, .rename, .delete, .attrib],
+            queue: DispatchQueue.main
+        )
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            let flags = source.data
+            let replaced = flags.contains(.rename) || flags.contains(.delete)
+            self.scheduleTranscriptRefresh(tp: tp, rebindIfNeeded: replaced)
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        transcriptWatcher = source
+        source.resume()
+    }
+
+    private func updateTranscriptWatcher(convId: String) {
+        guard !convId.isEmpty, convId.count >= 32 else { return }
+        let tp = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/brain/\(convId)/.system_generated/logs/transcript.jsonl")
+        guard tp.path != watchedTranscriptPath else { return }
+        let logsDir = tp.deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: logsDir.path) else { return }
+
+        transcriptWatcher?.cancel()
+        transcriptWatcher = nil
+        transcriptFD = -1
+        transcriptDirWatcher?.cancel()
+        transcriptDirWatcher = nil
+        transcriptDirFD = -1
+        watchedTranscriptPath = tp.path
+        lastTranscriptSig = fileSig(tp)
+
+        // Watch parent logs directory so atomic rename/replace of transcript.jsonl never goes stale
+        let dfd = open(logsDir.path, O_EVTONLY)
+        if dfd >= 0 {
+            transcriptDirFD = dfd
+            let dsrc = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: dfd,
+                eventMask: [.write, .extend, .rename, .attrib],
+                queue: DispatchQueue.main
+            )
+            dsrc.setEventHandler { [weak self] in
+                self?.scheduleTranscriptRefresh(tp: tp, rebindIfNeeded: true)
+            }
+            dsrc.setCancelHandler {
+                close(dfd)
+            }
+            transcriptDirWatcher = dsrc
+            dsrc.resume()
+        }
+
+        if FileManager.default.fileExists(atPath: tp.path) {
+            rebindTranscriptFileWatcher(tp: tp)
+        }
+    }
+
+    private func fetchTelemetry(forceRefresh: Bool) {
+        if isPolling {
+            pollQueued = true
+            return
+        }
+        isPolling = true
+        let py = self.pythonBin
+        let script = self.telemetryScript.path
+        let ddir = self.dataDir.path
+        pollQueue.async { [weak self] in
+            defer {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.isPolling = false
+                    if self.pollQueued {
+                        self.pollQueued = false
+                        if self.window.isVisible && !self.userHidden {
+                            self.fetchTelemetry(forceRefresh: false)
+                        }
+                    }
+                }
+            }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: py)
+            var args = [script, "--data-dir=\(ddir)"]
+            if forceRefresh { args.append("--refresh") }
+            proc.arguments = args
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return }
+                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !jsonStr.isEmpty else { return }
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        if let prof = obj["profile"] as? [String: Any],
+                           let sb = prof["showBubble"] as? Bool,
+                           self.showBubble != sb {
+                            self.showBubble = sb
+                            self.showBubbleItem?.state = sb ? .on : .off
+                        }
+                        if let prof = obj["profile"] as? [String: Any],
+                           let aot = prof["alwaysOnTop"] as? Bool,
+                           aot != self.alwaysOnTop {
+                            self.setAlwaysOnTop(aot, persistProfile: false)
+                        }
+                        if let prof = obj["profile"] as? [String: Any],
+                           let lg = prof["lang"] as? String {
+                            let norm = (lg.lowercased() == "zh") ? "zh" : "en"
+                            if norm != self.currentLang {
+                                self.currentLang = norm
+                                self.rebuildStatusBarMenu()
+                                self.applyWindowLevelAndBehavior()
+                            }
+                        }
+                        if let th = obj["theme"] as? [String: Any],
+                           let mode = th["mode"] as? String,
+                           (mode == "dark" || mode == "light"),
+                           mode != self.detectedAntigravityTheme {
+                            self.detectedAntigravityTheme = mode
+                            self.themeMenuItem?.title = self.themeMenuTitle()
+                        }
+                        if let cid = obj["activeConversationId"] as? String {
+                            self.updateTranscriptWatcher(convId: cid)
+                        }
+                        if let fest = obj["festival"] as? [String: Any],
+                           let om = fest["outfitMode"] as? String,
+                           om != self.currentOutfitMode {
+                            self.syncOutfitMenuState(om)
+                        }
+                    }
+                    let js = "window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));"
+                    self.webView.evaluateJavaScript(js, completionHandler: nil)
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    // Automated verification proving full-screen reach, strict 4-edge clamping, persistence, and zero snap-back
+    private func executeAutomatedDragTest() {
+        guard let screen = screenForPoint(NSPoint(x: window.frame.minX + 182, y: window.frame.minY + 450)) else {
+            fputs("DRAG_TEST_FAIL no_screen\n", stderr)
+            exit(1)
+        }
+        let sf = screen.frame
+        let vf = screen.visibleFrame
+        let ins = petBodyInsets()
+        let baseOrigin = window.frame.origin
+        let basePt = NSPoint(x: baseOrigin.x + 182, y: baseOrigin.y + 460)
+
+        func dragDelta(_ dx: CGFloat, _ dy: CGFloat) -> NSPoint {
+            let clampedStart = NSPoint(x: min(max(basePt.x, sf.minX + 10), sf.maxX - 10), y: min(max(basePt.y, sf.minY + 10), sf.maxY - 10))
+            beginDrag(at: clampedStart)
+            let moved = moveDrag(to: NSPoint(x: clampedStart.x + dx, y: clampedStart.y + dy))
+            let ended = endDrag()
+            guard moved && ended else {
+                fputs("DRAG_TEST_FAIL drag_state moved=\(moved) ended=\(ended)\n", stderr)
+                exit(1)
+            }
+            return window.frame.origin
+        }
+
+        // 1. Extreme UP drag (must reach right under menu bar, NOT stop ~400pt below)
+        let upOrig = dragDelta(0, 5000)
+        let petTop = upOrig.y + ins.top
+        let expTop = round(vf.maxY - 2)
+        guard abs(petTop - expTop) <= 1.5 else {
+            fputs("DRAG_TEST_FAIL top petTop=\(petTop) expected=\(expTop)\n", stderr)
+            exit(1)
+        }
+
+        // 2. Extreme RIGHT drag (must clamp strictly inside screen)
+        let rightOrig = dragDelta(5000, 0)
+        let petRight = rightOrig.x + ins.right
+        let expRight = round(sf.maxX - 4)
+        guard abs(petRight - expRight) <= 1.5 else {
+            fputs("DRAG_TEST_FAIL right petRight=\(petRight) expected=\(expRight)\n", stderr)
+            exit(1)
+        }
+
+        // 3. Extreme LEFT drag (must clamp strictly inside screen)
+        let leftOrig = dragDelta(-5000, 0)
+        let petLeft = leftOrig.x + ins.left
+        let expLeft = round(sf.minX + 4)
+        guard abs(petLeft - expLeft) <= 1.5 else {
+            fputs("DRAG_TEST_FAIL left petLeft=\(petLeft) expected=\(expLeft)\n", stderr)
+            exit(1)
+        }
+
+        // 4. Extreme DOWN drag (must clamp strictly inside screen)
+        let downOrig = dragDelta(0, -5000)
+        let petBottom = downOrig.y + ins.bottom
+        let expBottom = round(sf.minY + 4)
+        guard abs(petBottom - expBottom) <= 1.5 else {
+            fputs("DRAG_TEST_FAIL bottom petBottom=\(petBottom) expected=\(expBottom)\n", stderr)
+            exit(1)
+        }
+
+        // 5. Valid custom mid-screen drag + persist + zero snap-back after 0.3s
+        let targetOrigin = clampWindowOrigin(NSPoint(x: sf.midX - 182, y: sf.midY - 450), preferredScreen: screen)
+        beginDrag(at: NSPoint(x: window.frame.minX + 182, y: window.frame.minY + 460))
+        let movedMid = moveDrag(to: NSPoint(x: targetOrigin.x + 182, y: targetOrigin.y + 460))
+        let endedMid = endDrag()
+        guard movedMid && endedMid else {
+            fputs("DRAG_TEST_FAIL mid drag_state\n", stderr)
+            exit(1)
+        }
+        let expected = window.frame.origin
+
+        syncWithAntigravityWindow(force: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self = self else { exit(1) }
+            self.syncWithAntigravityWindow(force: false)
+            let cur = self.window.frame.origin
+            let errX = abs(cur.x - expected.x)
+            let errY = abs(cur.y - expected.y)
+            let savedData = try? Data(contentsOf: self.anchorFile)
+            let hasSaved = savedData != nil
+            if errX <= 1.5 && errY <= 1.5 && hasSaved {
+                // 6. Verify expanded 8-clone + smoke visual insets never cross ANY of the 4 screen edges
+                self.dynamicVisualInsets = (left: 12, right: 352, bottom: 390, top: 604)
+                let cIns = self.petBodyInsets()
+                let cTop = dragDelta(0, 5000).y + cIns.top
+                let cRight = dragDelta(5000, 0).x + cIns.right
+                let cLeft = dragDelta(-5000, 0).x + cIns.left
+                let cBottom = dragDelta(0, -5000).y + cIns.bottom
+                let cTopExp = round(vf.maxY - 2)
+                let cRightExp = round(sf.maxX - 4)
+                let cLeftExp = round(sf.minX + 4)
+                let cBottomExp = round(sf.minY + 4)
+                self.dynamicVisualInsets = nil
+                guard abs(cTop - cTopExp) <= 1.5 && abs(cRight - cRightExp) <= 1.5 &&
+                      abs(cLeft - cLeftExp) <= 1.5 && abs(cBottom - cBottomExp) <= 1.5 else {
+                    fputs("DRAG_TEST_FAIL clone_bounds top=\(cTop)/\(cTopExp) right=\(cRight)/\(cRightExp) left=\(cLeft)/\(cLeftExp) bottom=\(cBottom)/\(cBottomExp)\n", stderr)
+                    exit(1)
+                }
+                // 7. Verify hitRect priority & direct actor drag support
+                let wf = self.window.frame
+                self.hitRects = [
+                    HitRect(x: 118, y: 400, w: 128, h: 128, kind: "actor"),
+                    HitRect(x: 86, y: 520, w: 192, h: 32, kind: "perch"),
+                    HitRect(x: 160, y: 410, w: 80, h: 60, kind: "card"),
+                ]
+                let actorOnlyPt = NSPoint(x: wf.origin.x + 124, y: wf.origin.y + (wf.height - 460))
+                let overlapCardPt = NSPoint(x: wf.origin.x + 180, y: wf.origin.y + (wf.height - 440))
+                let kActor = self.hitRectKind(actorOnlyPt)
+                let kCard = self.hitRectKind(overlapCardPt)
+                guard kActor == "actor", self.isDraggableKind("actor"), kCard == "card", !self.isDraggableKind("card") else {
+                    fputs("DRAG_TEST_FAIL hit_priority kActor=\(String(describing: kActor)) kCard=\(String(describing: kCard))\n", stderr)
+                    exit(1)
+                }
+                print("DRAG_BOUNDS_TEST_OK top=\(Int(petTop))/\(Int(expTop)) right=\(Int(petRight))/\(Int(expRight)) left=\(Int(petLeft))/\(Int(expLeft)) bottom=\(Int(petBottom))/\(Int(expBottom)) mid=(\(Int(cur.x)),\(Int(cur.y))) CLONE_BOUNDS_OK ACTOR_DRAG_OK")
+                exit(0)
+            } else {
+                fputs("DRAG_TEST_FAIL snapback cur=(\(cur.x),\(cur.y)) expected=(\(expected.x),\(expected.y)) saved=\(hasSaved)\n", stderr)
+                exit(1)
+            }
+        }
+    }
+
+    private func executeAutomatedTopmostTest() {
+        guard let screen = screenForPoint(NSPoint(x: window.frame.minX + 182, y: window.frame.minY + 450)) else {
+            fputs("TOPMOST_TEST_FAIL no_screen\n", stderr)
+            exit(1)
+        }
+        // 1. Default unpinned -> .floating
+        setAlwaysOnTop(false, persistProfile: false)
+        guard !alwaysOnTop, window.level == .floating, anchor.followActiveOnly == true else {
+            fputs("TOPMOST_TEST_FAIL init level=\(window.level.rawValue) followActiveOnly=\(anchor.followActiveOnly)\n", stderr)
+            exit(1)
+        }
+
+        // 2. Place window at test position & enable always-on-top -> .statusBar + all Spaces + fullScreenAuxiliary + visible
+        let clampedPt = clampWindowOrigin(NSPoint(x: screen.frame.midX - 182, y: screen.frame.midY - 410), preferredScreen: screen)
+        applyWindowOrigin(clampedPt, preferredScreen: screen)
+        setAlwaysOnTop(true, persistProfile: false)
+        guard alwaysOnTop,
+              window.level == .statusBar,
+              window.collectionBehavior.contains(.canJoinAllSpaces),
+              window.collectionBehavior.contains(.fullScreenAuxiliary),
+              window.isVisible else {
+            fputs("TOPMOST_TEST_FAIL enable level=\(window.level.rawValue) visible=\(window.isVisible)\n", stderr)
+            exit(1)
+        }
+
+        // 3. Re-sync must NOT jump position & anchorFile must persist followActiveOnly=false + pinnedScreenX
+        syncWithAntigravityWindow(force: true)
+        let cur = window.frame.origin
+        guard abs(cur.x - clampedPt.x) <= 1.0 && abs(cur.y - clampedPt.y) <= 1.0 else {
+            fputs("TOPMOST_TEST_FAIL jump cur=(\(cur.x),\(cur.y)) expected=(\(clampedPt.x),\(clampedPt.y))\n", stderr)
+            exit(1)
+        }
+        guard let data = try? Data(contentsOf: anchorFile),
+              let saved = try? JSONDecoder().decode(AnchorOffset.self, from: data),
+              saved.followActiveOnly == false,
+              saved.pinnedScreenX != nil else {
+            fputs("TOPMOST_TEST_FAIL persist\n", stderr)
+            exit(1)
+        }
+
+        // 4. Disable always-on-top -> restores .floating & followActiveOnly=true
+        setAlwaysOnTop(false, persistProfile: false)
+        guard !alwaysOnTop, window.level == .floating, anchor.followActiveOnly == true else {
+            fputs("TOPMOST_TEST_FAIL disable level=\(window.level.rawValue) followActiveOnly=\(anchor.followActiveOnly)\n", stderr)
+            exit(1)
+        }
+
+        print("TOPMOST_TEST_OK levelPinned=\(NSWindow.Level.statusBar.rawValue) levelNormal=\(NSWindow.Level.floating.rawValue) pt=(\(Int(cur.x)),\(Int(cur.y)))")
+        exit(0)
+    }
+}
+
+let args = CommandLine.arguments
+let home = FileManager.default.homeDirectoryForCurrentUser
+let pluginRoot = home.appendingPathComponent(".gemini/config/plugins/hajimi-starlight")
+var dataDir = home.appendingPathComponent(".gemini/antigravity/plugin_data/hajimi-starlight")
+
+for arg in args {
+    if arg.hasPrefix("--data-dir=") {
+        let raw = String(arg.dropFirst("--data-dir=".count)).trimmingCharacters(in: .whitespaces)
+        if !raw.isEmpty { dataDir = URL(fileURLWithPath: raw) }
+    }
+}
+
+if args.contains("--self-test") {
+    let fm = FileManager.default
+    let htmlOk = fm.fileExists(atPath: pluginRoot.appendingPathComponent("ui/overlay.html").path)
+    let pyOk = fm.fileExists(atPath: pluginRoot.appendingPathComponent("adapters/telemetry.py").path)
+    if htmlOk && pyOk {
+        print("OVERLAY_SELF_TEST_OK")
+        exit(0)
+    } else {
+        fputs("OVERLAY_SELF_TEST_FAIL html=\(htmlOk) py=\(pyOk)\n", stderr)
+        exit(1)
+    }
+}
+
+let runDragTest = args.contains("--test-drag")
+let runTopmostTest = args.contains("--test-topmost")
+let app = NSApplication.shared
+let delegate = HajimiOverlayApp(pluginRoot: pluginRoot, dataDir: dataDir, runDragTest: runDragTest, runTopmostTest: runTopmostTest)
+app.delegate = delegate
+app.run()

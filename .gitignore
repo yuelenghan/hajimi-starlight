@@ -1,0 +1,11 @@
+# Runtime & generated artifacts
+.data/
+.venv/
+bin/
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
+
+# UI build dependencies
+ui-src/node_modules/

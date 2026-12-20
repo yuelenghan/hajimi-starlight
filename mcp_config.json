@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "stage": {
+      "command": "python3",
+      "args": [
+        "${PLUGIN_ROOT}/server/hajimi_mcp.py",
+        "--data-dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}
