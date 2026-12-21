@@ -2777,6 +2777,7 @@ export function createPetWidget(
     onInteract?: (action: 'pet' | 'poke', detail: { zone: 'head' | 'cheek' | 'body'; streak: number }) => void;
     loadFestivalPack?: (festivalId: FestivalId) => Promise<FestivalPackMap | null>;
     onFestivalLoaded?: (festivalId: FestivalId, pack: FestivalPackMap | null) => void;
+    loadStripUri?: (personaId: PersonaId, actionKey: string, festivalId: FestivalId) => Promise<string | null>;
     onLayoutChange?: () => void;
   },
 ): PetWidgetHandle {
@@ -2866,7 +2867,7 @@ export function createPetWidget(
       </div>
 
       <!-- Living Pixel-Anime Hajimi Anchor -->
-      <div class="pet-anchor" id="petAnchor" title="Drag the bottom grip bar to move · Double-click grip to collapse">
+      <div class="pet-anchor" id="petAnchor">
         <div class="pet-holo-ring" aria-hidden="true"></div>
         <svg class="fx-meditate-halo" viewBox="0 0 120 120" aria-hidden="true">
           <circle cx="60" cy="60" r="54" fill="none" stroke="#F6C177" stroke-width="1.3" stroke-dasharray="6 5" opacity="0.72" />
@@ -3512,7 +3513,7 @@ export function createPetWidget(
   // 60 FPS Retina Canvas Renderer + Pre-Decoded Optical-Flow Strip Cache
   // =========================================================================
   const imgCache = new Map<string, HTMLImageElement>();
-  const stripCache = new Map<string, { img: HTMLImageElement; cols: number; ready: boolean; failed: boolean }>();
+  const stripCache = new Map<string, { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean }>();
   let clipRaf: number | null = null;
   let fpsRenderedFrames = 0;
   let activeRenderMode = 'img';
@@ -3537,14 +3538,14 @@ export function createPetWidget(
   }
 
   const STRIP_COLS_BY_ACTION: Record<string, number> = {
-    read: 9, sew: 9, draw: 9, coding: 9, think: 9, compact: 9, summon: 9, bg: 9,
-    celebrate: 9, greet: 9, blink: 9, run: 20, spin: 16,
+    read: 24, sew: 24, draw: 18, coding: 24, think: 18, compact: 18, summon: 9, bg: 18,
+    celebrate: 9, greet: 9, blink: 18, run: 20, spin: 16,
   };
 
-  function getStripFor(pid: PersonaId, actionKey: string, forceBase = false): { img: HTMLImageElement; cols: number; ready: boolean; failed: boolean } | null {
-    if (!assetBase) return null;
-    const cols = STRIP_COLS_BY_ACTION[actionKey];
-    if (!cols) return null;
+  function getStripFor(pid: PersonaId, actionKey: string, forceBase = false): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
+    if (!assetBase && !opts?.loadStripUri) return null;
+    const defaultCols = STRIP_COLS_BY_ACTION[actionKey];
+    if (!defaultCols) return null;
     const useFest = !forceBase && currentFestival === 'commander' && (actionKey === 'read' || actionKey === 'sew');
     if (!forceBase && !useFest && currentFestival !== 'normal' && actionKey !== 'spin') return null;
     const key = useFest ? `commander:${pid}:${actionKey}` : `${pid}:${actionKey}`;
@@ -3552,19 +3553,52 @@ export function createPetWidget(
     if (existing) return existing;
     const im = new Image();
     im.decoding = 'async';
-    const entry = { img: im, cols, ready: false, failed: false };
+    const entry = { img: im, cols: defaultCols, cyclic: actionKey === 'run' || actionKey === 'spin', ready: false, failed: false };
+    let triedMcp = false;
+    const finalize = () => {
+      if (im.naturalWidth > 0 && im.naturalHeight > 0) {
+        const detected = Math.max(1, Math.round(im.naturalWidth / im.naturalHeight));
+        entry.cols = detected;
+        entry.cyclic = detected === 24 || actionKey === 'run' || actionKey === 'spin';
+      }
+      entry.ready = true;
+    };
+    const loadViaMcp = () => {
+      if (triedMcp || !opts?.loadStripUri) {
+        entry.failed = true;
+        return;
+      }
+      triedMcp = true;
+      void opts.loadStripUri(pid, actionKey, useFest ? 'commander' : 'normal').then((uri) => {
+        if (uri) {
+          im.src = uri;
+        } else {
+          entry.failed = true;
+        }
+      }).catch(() => {
+        entry.failed = true;
+      });
+    };
     im.onload = () => {
       if (typeof im.decode === 'function') {
-        im.decode().then(() => { entry.ready = true; }).catch(() => { entry.ready = true; });
+        im.decode().then(finalize).catch(finalize);
       } else {
-        entry.ready = true;
+        finalize();
       }
     };
-    im.onerror = () => { entry.failed = true; };
-    im.src = useFest
-      ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=680`
-      : `${assetBase}strips/${pid}/${actionKey}.webp?v=680`;
+    im.onerror = () => loadViaMcp();
     stripCache.set(key, entry);
+    if (assetBase && window.location.protocol === 'file:') {
+      im.src = useFest
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=710`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=710`;
+    } else if (opts?.loadStripUri) {
+      loadViaMcp();
+    } else if (assetBase) {
+      im.src = useFest
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=710`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=710`;
+    }
     return entry;
   }
 
@@ -4101,11 +4135,17 @@ export function createPetWidget(
       }
       const elapsed = now - startTs;
       if (strip && strip.ready && !strip.failed) {
-        const phase = (elapsed % cycleMs) / cycleMs;
-        if (isPingPong) {
+        if (strip.cyclic) {
+          // True 6-keyframe / 24-frame continuous forward cycle at 60 FPS!
+          const cyclicMs = Math.max(720, Math.round(frameMs * 4.5));
+          const phase = (elapsed % cyclicMs) / cyclicMs;
+          drawCanvasStripBlend(strip, phase * strip.cols, true);
+        } else if (isPingPong) {
+          const phase = (elapsed % cycleMs) / cycleMs;
           const u = computeU(phase);
           drawCanvasStripBlend(strip, u * (strip.cols - 1), false);
         } else {
+          const phase = (elapsed % cycleMs) / cycleMs;
           drawCanvasStripBlend(strip, phase * strip.cols, true);
         }
         setRenderMode('strip-60fps', strip.cols);

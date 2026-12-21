@@ -216,5 +216,40 @@ def get_hajimi_festival_pack(festivalId: str) -> types.CallToolResult:
     )
 
 
+@mcp.tool(
+    name="get_hajimi_strip",
+    title="Get Hajimi Animation Strip",
+    description="Return a base64 WebP multi-frame animation strip data URI for sandboxed MCP App WebViews.",
+    meta={"ui": {"visibility": ["app"]}},
+)
+def get_hajimi_strip(personaId: str, actionKey: str, festivalId: str = "normal") -> types.CallToolResult:
+    import base64 as _b64
+    pid = str(personaId or "").strip().lower()
+    act = str(actionKey or "").strip().lower()
+    fid = str(festivalId or "normal").strip().lower()
+    valid_p = {"neon", "carbon", "helium", "hydrogen", "opus", "sonnet"}
+    valid_a = {"coding", "read", "sew", "think", "draw", "compact", "bg", "summon", "celebrate", "greet", "blink", "run", "spin"}
+    if pid not in valid_p or act not in valid_a:
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text="invalid")],
+            structuredContent={"dataUri": None},
+        )
+    if fid == "commander" and act in {"read", "sew"}:
+        sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / "commander" / pid / f"{act}.webp"
+    else:
+        sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / pid / f"{act}.webp"
+    if not sp.is_file():
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text="missing")],
+            structuredContent={"dataUri": None},
+        )
+    raw = sp.read_bytes()
+    uri = "data:image/webp;base64," + _b64.b64encode(raw).decode("ascii")
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=f"ok:{pid}/{act}")],
+        structuredContent={"personaId": pid, "actionKey": act, "dataUri": uri},
+    )
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

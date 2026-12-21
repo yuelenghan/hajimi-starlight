@@ -395,7 +395,8 @@ const stageCss = `
     justify-content: center;
     overflow: visible;
   }
-  .t-stage img {
+  .t-stage img,
+  .t-stage .t-cv {
     width: 68px;
     height: 68px;
     object-fit: contain;
@@ -405,7 +406,16 @@ const stageCss = `
     transform-origin: 50% 92%;
     -webkit-user-drag: none;
   }
-  html[data-theme="light"] .t-stage img {
+  .t-stage .t-cv {
+    position: absolute;
+    left: 2px;
+    bottom: 0;
+    display: none;
+    pointer-events: none;
+  }
+  .t-stage .t-cv.active { display: block; }
+  html[data-theme="light"] .t-stage img,
+  html[data-theme="light"] .t-stage .t-cv {
     filter: brightness(1.09) contrast(0.95) saturate(1.07) drop-shadow(0 4px 8px rgba(86, 92, 148, 0.20));
   }
   .p-chip img, .pc-avatar img {

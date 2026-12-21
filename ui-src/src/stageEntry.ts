@@ -258,7 +258,9 @@ root.innerHTML = `
 `;
 
 const pet = createPetWidget(document.getElementById('petMount')!, {
+  assetBaseUrl: '../assets/pet/',
   lang: currentLang,
+  loadStripUri: (pid, actionKey, fid) => fetchStripUriViaMcp(pid, actionKey, fid),
   onBuddyToggleBubble: (showBubble) => {
     if (!canCallTools) return;
     void app
@@ -385,6 +387,8 @@ let previewPersona: PersonaId | null = null;
 let tempMood: { mood: PetMood; bubble: string; until: number } | null = null;
 let patResetTimer: number | null = null;
 let canCallTools = false;
+let resolveMcpReady: (() => void) | null = null;
+const mcpReadyPromise = new Promise<void>((r) => { resolveMcpReady = r; });
 let pollInFlight = false;
 let selectedOutfitMode: OutfitMode = 'auto';
 
@@ -394,7 +398,110 @@ const chipMap = new Map<PersonaId, HTMLButtonElement>();
 const avatarImgMap = new Map<PersonaId, HTMLImageElement>();
 const tileList: Array<{ el: HTMLButtonElement; persona: PersonaId; mood: PetMood }> = [];
 const tileImgRefs: Array<{ img: HTMLImageElement; persona: PersonaId; spriteKey: string; mood: PetMood }> = [];
-const runTileImgs: Array<{ img: HTMLImageElement; persona: PersonaId; mood: PetMood; frames: string[]; every: number }> = [];
+const runTileImgs: Array<{
+  img: HTMLImageElement;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D | null;
+  persona: PersonaId;
+  mood: PetMood;
+  stripAction: string | null;
+  frameMs: number;
+  frames: string[];
+  every: number;
+}> = [];
+const stageStripCache = new Map<string, { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean }>();
+const mcpStripUriCache = new Map<string, Promise<string | null>>();
+let mcpStripInFlight = 0;
+const mcpStripQueue: Array<() => void> = [];
+
+function fetchStripUriViaMcp(pid: PersonaId, actionKey: string, fid: FestivalId): Promise<string | null> {
+  const key = `${fid}:${pid}:${actionKey}`;
+  const cached = mcpStripUriCache.get(key);
+  if (cached) return cached;
+  const p = new Promise<string | null>((resolve) => {
+    const startAfterReady = () => {
+      const run = () => {
+        if (!canCallTools) {
+          mcpStripUriCache.delete(key);
+          resolve(null);
+          return;
+        }
+        mcpStripInFlight += 1;
+        void app
+          .callServerTool({ name: 'get_hajimi_strip', arguments: { personaId: pid, actionKey, festivalId: fid } })
+          .then((res) => {
+            const sc = res?.structuredContent as { dataUri?: string | null } | undefined;
+            resolve(sc?.dataUri || null);
+          })
+          .catch(() => resolve(null))
+          .finally(() => {
+            mcpStripInFlight = Math.max(0, mcpStripInFlight - 1);
+            const next = mcpStripQueue.shift();
+            if (next) next();
+          });
+      };
+      if (mcpStripInFlight < 6) run();
+      else mcpStripQueue.push(run);
+    };
+    if (canCallTools) {
+      startAfterReady();
+    } else {
+      void Promise.race([
+        mcpReadyPromise,
+        new Promise<void>((r) => window.setTimeout(r, 4000)),
+      ]).then(startAfterReady);
+    }
+  });
+  mcpStripUriCache.set(key, p);
+  return p;
+}
+
+function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
+  const useCmd = activeFestival === 'commander' && (actionKey === 'read' || actionKey === 'sew');
+  if (activeFestival !== 'normal' && !useCmd) return null;
+  const key = useCmd ? `commander:${pid}:${actionKey}` : `${pid}:${actionKey}`;
+  const hit = stageStripCache.get(key);
+  if (hit) return hit;
+  const isFile = window.location.protocol === 'file:';
+  if (!isFile && !canCallTools) return null; // wait until MCP bridge connects before caching
+  const im = new Image();
+  im.decoding = 'async';
+  const entry = { img: im, cols: 18, cyclic: false, ready: false, failed: false };
+  const fin = () => {
+    if (im.naturalWidth > 0 && im.naturalHeight > 0) {
+      const c = Math.max(1, Math.round(im.naturalWidth / im.naturalHeight));
+      entry.cols = c;
+      entry.cyclic = c === 24;
+    }
+    entry.ready = true;
+  };
+  let triedMcp = false;
+  const loadMcp = () => {
+    if (triedMcp || !canCallTools) {
+      entry.failed = true;
+      return;
+    }
+    triedMcp = true;
+    void fetchStripUriViaMcp(pid, actionKey, useCmd ? 'commander' : 'normal').then((uri) => {
+      if (uri) im.src = uri;
+      else entry.failed = true;
+    });
+  };
+  im.onload = () => {
+    if (typeof im.decode === 'function') im.decode().then(fin).catch(fin);
+    else fin();
+  };
+  im.onerror = () => loadMcp();
+  stageStripCache.set(key, entry);
+  if (isFile) {
+    im.src = useCmd
+      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=710`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=710`;
+  } else {
+    loadMcp();
+  }
+  return entry;
+}
 
 function applyStageTheme(theme: 'dark' | 'light', themeInfo?: TelemetrySnapshot['theme']): void {
   currentTheme = theme;
@@ -750,25 +857,29 @@ function buildGallery(): void {
           <div class="t-stage">
             ${fxHtml}
             <img src="${spriteFor(pid, act.spriteKey)}" alt="${esc(pi.name)} ${esc(actLabel)}" decoding="async" draggable="false" />
+            <canvas class="t-cv" width="136" height="136" aria-hidden="true"></canvas>
           </div>
           <span class="t-label">${esc(actLabel)}</span>
           <span class="t-hint">${esc(actHint)}</span>
         `;
 
         const imgEl = tile.querySelector('img') as HTMLImageElement;
+        const cvEl = tile.querySelector('.t-cv') as HTMLCanvasElement;
+        const cvCtx = cvEl.getContext('2d');
         tileImgRefs.push({ img: imgEl, persona: pid, spriteKey: act.spriteKey, mood: act.mood });
         const t = PERSONA_TEMPERAMENT[pid];
         const base = PERSONA_SPRITES[pid] || PERSONA_SPRITES.neon;
         const pack = packForPersona(pid);
         if (act.mood === 'running') {
           const frames = [pack.sew1 || base.sew1, pack.sew2 || base.sew2].filter(Boolean) as string[];
-          if (frames.length > 0) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(1, Math.round(t.sewFrameMs / 75)) });
+          if (frames.length > 0) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: 'sew', frameMs: t.sewFrameMs, frames, every: Math.max(1, Math.round(t.sewFrameMs / 75)) });
         } else if (act.mood === 'reading') {
           const frames = [pack.read1 || base.read1 || pack.read, pack.read2 || base.read2].filter(Boolean) as string[];
-          if (frames.length > 0) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(2, Math.round(t.readFrameMs / 75)) });
+          if (frames.length > 0) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: 'read', frameMs: t.readFrameMs, frames, every: Math.max(2, Math.round(t.readFrameMs / 75)) });
         } else if (act.mood === 'thinking') {
           const fPack = activeFestival !== 'normal' ? activeFestivalPack?.[pid] : null;
           let frames: string[];
+          const useThinkStrip = pid !== 'neon' && activeFestival === 'normal';
           if (pid === 'neon') {
             frames = [(fPack?.think) ? fPack.think : (base.think1 || base.think || pack.wink)];
           } else if (fPack?.think1 && fPack?.think2) {
@@ -778,28 +889,28 @@ function buildGallery(): void {
           } else {
             frames = [base.think1 || pack.think, base.think2].filter(Boolean) as string[];
           }
-          if (frames.length > 0) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(3, Math.round(t.thinkFrameMs / 75)) });
+          if (frames.length > 0) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: useThinkStrip ? 'think' : null, frameMs: t.thinkFrameMs, frames, every: Math.max(3, Math.round(t.thinkFrameMs / 75)) });
         } else if (act.mood === 'coding') {
           const frames = [base.coding1 || pack.laptop, base.coding2].filter(Boolean) as string[];
-          if (frames.length > 1) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(1, Math.round(t.codeMs / 75)) });
+          if (frames.length > 1) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: 'coding', frameMs: t.codeMs, frames, every: Math.max(1, Math.round(t.codeMs / 75)) });
         } else if (act.mood === 'celebrate') {
           const frames = [pack.jump, pack.cheer || pack.greet].filter(Boolean) as string[];
-          if (frames.length > 1) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(3, Math.round(t.celCycleMs / 240)) });
+          if (frames.length > 1) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: 'celebrate', frameMs: Math.round(t.celCycleMs / 2), frames, every: Math.max(3, Math.round(t.celCycleMs / 240)) });
         } else if (act.mood === 'drawing') {
           const frames = [base.draw1, base.draw2].filter(Boolean) as string[];
-          if (frames.length > 1) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(2, Math.round(t.drawMs / 75)) });
+          if (frames.length > 1) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: 'draw', frameMs: t.drawMs, frames, every: Math.max(2, Math.round(t.drawMs / 75)) });
         } else if (act.mood === 'summoning') {
           const frames = [pack.summon1, pack.summon2].filter(Boolean) as string[];
-          if (frames.length > 1) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(2, Math.round(t.summonMs / 75)) });
+          if (frames.length > 1) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: 'summon', frameMs: t.summonMs, frames, every: Math.max(2, Math.round(t.summonMs / 75)) });
         } else if (act.mood === 'compacting') {
           const frames = [pack.compact1, pack.compact2].filter(Boolean) as string[];
-          if (frames.length > 1) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(4, Math.round(t.compactMs / 75)) });
+          if (frames.length > 1) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: 'compact', frameMs: t.compactMs, frames, every: Math.max(4, Math.round(t.compactMs / 75)) });
         } else if (act.mood === 'bg_tasks') {
           const frames = [base.bg1, base.bg2].filter(Boolean) as string[];
-          if (frames.length > 1) runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: Math.max(2, Math.round(t.bgMs / 75)) });
+          if (frames.length > 1) runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: 'bg', frameMs: t.bgMs, frames, every: Math.max(2, Math.round(t.bgMs / 75)) });
         } else if (act.mood === 'handoff_commander' || act.mood === 'handoff_executor') {
           const frames = handoffTurnaroundFrames(pid, act.mood);
-          runTileImgs.push({ img: imgEl, persona: pid, mood: act.mood, frames, every: 7 });
+          runTileImgs.push({ img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood, stripAction: null, frameMs: 260, frames, every: 7 });
         }
 
         tile.addEventListener('click', () => {
@@ -871,7 +982,51 @@ function applyStageLang(): void {
 let runTick = 0;
 let galleryRaf: number | null = null;
 let galleryLastStepAt = 0;
+let galleryStartAt = 0;
 const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+function drawGalleryStrip(
+  ctx: CanvasRenderingContext2D,
+  entry: { img: HTMLImageElement; cols: number; cyclic: boolean },
+  f: number,
+): void {
+  const sw = entry.img.naturalWidth / entry.cols;
+  const sh = entry.img.naturalHeight;
+  const cw = ctx.canvas.width;
+  const ch = ctx.canvas.height;
+  let i0: number, i1: number, frac: number;
+  if (entry.cyclic) {
+    const w = ((f % entry.cols) + entry.cols) % entry.cols;
+    i0 = Math.floor(w) % entry.cols;
+    i1 = (i0 + 1) % entry.cols;
+    frac = w - Math.floor(w);
+  } else {
+    const c = Math.max(0, Math.min(entry.cols - 1, f));
+    i0 = Math.floor(c);
+    i1 = Math.min(entry.cols - 1, i0 + 1);
+    frac = c - i0;
+  }
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if (frac <= 0.5 || i1 === i0) {
+    ctx.globalAlpha = 1;
+    ctx.drawImage(entry.img, i0 * sw, 0, sw, sh, 0, 0, cw, ch);
+    if (frac > 0.01 && i1 !== i0) {
+      ctx.globalAlpha = frac;
+      ctx.drawImage(entry.img, i1 * sw, 0, sw, sh, 0, 0, cw, ch);
+    }
+  } else {
+    ctx.globalAlpha = 1;
+    ctx.drawImage(entry.img, i1 * sw, 0, sw, sh, 0, 0, cw, ch);
+    const inv = 1 - frac;
+    if (inv > 0.01) {
+      ctx.globalAlpha = inv;
+      ctx.drawImage(entry.img, i0 * sw, 0, sw, sh, 0, 0, cw, ch);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
 
 function galleryTickStep(now: number): void {
   if (document.hidden || prefersReduced) {
@@ -881,11 +1036,30 @@ function galleryTickStep(now: number): void {
   if (now - galleryLastStepAt >= 16) {
     galleryLastStepAt = now;
     runTick += 1;
+    const elapsed = now - galleryStartAt;
     for (const item of runTileImgs) {
-      const scaledEvery = Math.max(3, item.every * 4);
-      if (runTick % scaledEvery === 0) {
-        const idx = Math.floor(runTick / scaledEvery) % item.frames.length;
-        item.img.src = item.frames[idx];
+      const strip = item.stripAction ? getStageStrip(item.persona, item.stripAction) : null;
+      if (strip && strip.ready && !strip.failed && item.ctx) {
+        item.canvas.classList.add('active');
+        item.img.style.opacity = '0';
+        if (strip.cyclic) {
+          const cyclicMs = Math.max(720, Math.round(item.frameMs * 4.5));
+          const phase = (elapsed % cyclicMs) / cyclicMs;
+          drawGalleryStrip(item.ctx, strip, phase * strip.cols);
+        } else {
+          const cycleMs = Math.max(360, item.frameMs * 2.4);
+          const phase = (elapsed % cycleMs) / cycleMs;
+          const u = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
+          drawGalleryStrip(item.ctx, strip, u * (strip.cols - 1));
+        }
+      } else {
+        item.canvas.classList.remove('active');
+        item.img.style.opacity = '';
+        const scaledEvery = Math.max(3, item.every * 4);
+        if (runTick % scaledEvery === 0) {
+          const idx = Math.floor(runTick / scaledEvery) % item.frames.length;
+          item.img.src = item.frames[idx];
+        }
       }
     }
   }
@@ -895,6 +1069,7 @@ function galleryTickStep(now: number): void {
 function startGalleryTicker(): void {
   if (prefersReduced || document.hidden || galleryRaf !== null || runTileImgs.length === 0) return;
   galleryLastStepAt = performance.now();
+  galleryStartAt = galleryLastStepAt;
   galleryRaf = requestAnimationFrame(galleryTickStep);
 }
 
@@ -1104,6 +1279,7 @@ async function poll(): Promise<void> {
     }
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
     canCallTools = Boolean(app.getHostCapabilities()?.serverTools);
+    resolveMcpReady?.();
     if (canCallTools) {
       await poll();
       window.addEventListener('focus', () => void poll());
