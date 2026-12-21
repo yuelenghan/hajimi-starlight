@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { PERSONA_SPRITES, SPRITES } from './sprites.generated';
+import { bondTooltip, getBondInfo } from './bondLevels';
 import {
   DEFAULT_LANG,
   FESTIVAL_I18N,
@@ -1249,7 +1250,9 @@ function renderKpisAndHistory(snap: TelemetrySnapshot): void {
   const mMap = MOOD_I18N[currentLang];
 
   modelTag.textContent = snap.modelShort || snap.modelName || snap.quota?.groupName || st.detecting;
-  affEl.textContent = String(snap.profile?.affection ?? 0);
+  const bondInfo = getBondInfo(snap.profile?.affection ?? 0, currentLang);
+  affEl.textContent = `${bondInfo.icon} Lv.${bondInfo.level} · ${bondInfo.title}`;
+  patBtn.title = bondTooltip(bondInfo, currentLang);
 
   const ctx = snap.context;
   const pct = ctx?.available ? Math.round(ctx.usedRatio * 100) : null;

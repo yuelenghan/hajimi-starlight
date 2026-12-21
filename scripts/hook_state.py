@@ -654,6 +654,16 @@ def main() -> None:
             record["sessions"] = sessions
             record["subagents"] = _prune_subagents(known_subs, now)
             atomic_write_json(state_path, record)
+
+            # Passive Bond growth: completing a real coding turn (Stop with >=1 tool call, throttled 60s) grants +1 Bond
+            if event_name == "Stop" and tool_count >= 1:
+                prof_path = data_dir / "pet_profile.json"
+                prof = load_json(prof_path)
+                last_bond_at = float(prof.get("lastTaskBondAt") or 0.0)
+                if (now - last_bond_at) >= 60.0:
+                    prof["affection"] = int(prof.get("affection") or 12) + 1
+                    prof["lastTaskBondAt"] = round(now, 3)
+                    atomic_write_json(prof_path, prof)
     except Exception as exc:
         if os.environ.get("HAJIMI_HOOK_DEBUG", "").strip().lower() in {"1", "true", "yes"}:
             sys.stderr.write(f"[hajimi hook_state] {type(exc).__name__}: {exc}\n")

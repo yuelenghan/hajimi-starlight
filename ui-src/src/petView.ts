@@ -1,6 +1,13 @@
 import { PERSONA_SPRITES, SPRITES } from './sprites.generated';
 import { createPetMeshRenderer, MESH_PROFILES } from './petMeshRenderer';
 import {
+  bondParticlesForLevel,
+  bondTooltip,
+  getBondInfo,
+  levelUpMessage,
+  pickBondTouchLine,
+} from './bondLevels';
+import {
   DEFAULT_LANG,
   FESTIVAL_I18N,
   MOOD_I18N,
@@ -2252,6 +2259,17 @@ export const PET_SHARED_CSS = `
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
     opacity: 0.9;
+  }
+  .hc-affection.tier-4 {
+    background: rgba(96, 165, 250, 0.13);
+    border-color: rgba(147, 197, 253, 0.36);
+  }
+  .hc-affection.tier-5 {
+    background: linear-gradient(90deg, rgba(251, 191, 36, 0.16), rgba(244, 114, 182, 0.14));
+    border-color: rgba(251, 191, 36, 0.48);
+  }
+  .hc-affection.tier-5 .hc-aff-bar i {
+    background: linear-gradient(90deg, #FBBF24, #F472B6, #A78BFA);
   }
 
   .hc-wardrobe {
@@ -4916,11 +4934,14 @@ export function createPetWidget(
   }
 
   function renderAffectionUi(): void {
-    const lv = Math.max(1, Math.floor(localAffection / 25) + 1);
-    const pct = Math.max(4, Math.min(100, Math.round(((localAffection % 25) / 25) * 100)));
-    hcAffLv.textContent = `♡ Lv.${lv}`;
-    hcAffFill.style.width = `${pct}%`;
-    hcAffStats.textContent = UI_STRINGS[currentLang].affectionFmt(localAffection, localPats, localPlays);
+    const info = getBondInfo(localAffection, currentLang);
+    hcAffLv.textContent = `${info.icon} Lv.${info.level} · ${info.title}`;
+    hcAffLv.style.color = currentThemeMode === 'light' ? '' : info.accent;
+    hcAffFill.style.width = `${info.progressPct}%`;
+    hcAffStats.textContent = info.isMax ? 'MAX' : `${info.affection}`;
+    hcAffection.title = bondTooltip(info, currentLang);
+    hcAffection.classList.toggle('tier-4', info.level === 4);
+    hcAffection.classList.toggle('tier-5', info.level >= 5);
   }
 
   function setCardOpen(open: boolean): void {
@@ -5322,15 +5343,15 @@ export function createPetWidget(
     }, ms + 20);
   }
 
-  function brieflyFlashHappyPose(): void {
+  function brieflyFlashHappyPose(useCelebrate = false): void {
     if (paused || collapsed) return;
     const curMood = (lastMood || 'idle') as PetMood;
     if (curMood !== 'idle' && curMood !== 'sleepy' && curMood !== 'happy' && curMood !== 'greet') return;
     const pack = getActiveSprites(currentPersona);
-    const happySrc = pack.cheer || pack.greet || pack.wink;
+    const happySrc = useCelebrate ? (pack.celebrate || pack.cheer || pack.greet || pack.wink) : (pack.cheer || pack.greet || pack.wink);
     if (!happySrc) return;
     if (meshRenderer.supported) {
-      startMeshPoseLoop(happySrc, 'greet');
+      startMeshPoseLoop(happySrc, useCelebrate ? 'celebrate' : 'greet');
     } else {
       setPetFrame(happySrc, true);
     }
@@ -5348,7 +5369,7 @@ export function createPetWidget(
         }
         setFamiliarShape(false, nowMood === 'sleepy' ? 'sleep' : 'normal', false);
       }
-    }, 1400);
+    }, useCelebrate ? 1700 : 1400);
   }
 
   function triggerPetInteraction(kind: 'pet' | 'poke', relX = 0.5, relY = 0.34, leanDir = 1): void {
@@ -5359,27 +5380,43 @@ export function createPetWidget(
     const lines = (TOUCH_LINES_I18N[currentLang][currentPersona] || TOUCH_LINES_I18N[currentLang].neon);
     const isClaude = isClaudePersona(currentPersona);
     const now = Date.now();
+    const prevBond = getBondInfo(localAffection, currentLang);
 
     if (kind === 'poke') {
       triggerMeshTouch(2, rx, ry, 750);
       pokeStreak += 1;
       if (pokeStreakTimer !== null) window.clearTimeout(pokeStreakTimer);
       pokeStreakTimer = window.setTimeout(() => { pokeStreak = 0; }, 1600);
-      const combo = pokeStreak >= 3;
-      petTouchWrap.classList.remove('tap-pop', 'tap-combo', 'pet-purr');
-      void petTouchWrap.offsetWidth;
-      petTouchWrap.classList.add(combo ? 'tap-combo' : 'tap-pop');
-      spawnTouchRipple(rx, ry, combo ? '#F472B6' : (isClaude ? '#F6C177' : '#8B7CFF'));
-      spawnTouchParticles(rx, ry, isClaude ? ['✳', '✨', '♡'] : ['✦', '✨', '♡'], combo ? 5 : 3);
-      playBuddyFx(combo);
-      brieflyFlashHappyPose();
-      const msg = combo
-        ? lines.pokeCombo
-        : (zone === 'head' ? lines.pokeHead : (zone === 'cheek' ? lines.pokeCheek : lines.pokeBody));
-      flashTouchBubble(msg, 2100);
+
       localAffection += 1;
       localPlays += 1;
       localInteractSyncUntil = now + 1800;
+      const nextBond = getBondInfo(localAffection, currentLang);
+      const leveledUp = nextBond.level > prevBond.level;
+      // Lv.3+ unlocks faster 2-click combo reactions!
+      const comboThreshold = nextBond.level >= 3 ? 2 : 3;
+      const combo = pokeStreak >= comboThreshold;
+
+      petTouchWrap.classList.remove('tap-pop', 'tap-combo', 'pet-purr');
+      void petTouchWrap.offsetWidth;
+      petTouchWrap.classList.add((combo || leveledUp) ? 'tap-combo' : 'tap-pop');
+      spawnTouchRipple(rx, ry, leveledUp ? '#FBBF24' : (combo ? '#F472B6' : (isClaude ? '#F6C177' : '#8B7CFF')));
+      if (leveledUp) {
+        spawnTouchParticles(rx, ry, ['🎉', nextBond.icon, isClaude ? '✳' : '✦', '✨', '💖'], 10);
+        playBuddyFx(true);
+        brieflyFlashHappyPose(true);
+        flashTouchBubble(levelUpMessage(nextBond, isClaude, currentLang), 3600);
+      } else {
+        const fx = bondParticlesForLevel(nextBond.level, isClaude, combo);
+        spawnTouchParticles(rx, ry, fx.glyphs, fx.count);
+        playBuddyFx(combo);
+        brieflyFlashHappyPose(combo && nextBond.level >= 5);
+        const baseMsg = combo
+          ? lines.pokeCombo
+          : (zone === 'head' ? lines.pokeHead : (zone === 'cheek' ? lines.pokeCheek : lines.pokeBody));
+        const msg = pickBondTouchLine(currentPersona, nextBond.level, currentLang, baseMsg, combo);
+        flashTouchBubble(msg, 2200);
+      }
       renderAffectionUi();
       if (now - lastPokeSendAt >= 850) {
         lastPokeSendAt = now;
@@ -5388,25 +5425,37 @@ export function createPetWidget(
       return;
     }
 
-    // Petting / stroke response
+    // Explicit pat action (via starlight quick menu / stage pat button)
     triggerMeshTouch(1, rx, ry, 1450);
     strokeStreak += 1;
     if (strokeStreakTimer !== null) window.clearTimeout(strokeStreakTimer);
     strokeStreakTimer = window.setTimeout(() => { strokeStreak = 0; }, 2200);
     const sustained = strokeStreak >= 2;
+
+    localAffection += 2;
+    localPats += 1;
+    localInteractSyncUntil = now + 1800;
+    const nextBond = getBondInfo(localAffection, currentLang);
+    const leveledUp = nextBond.level > prevBond.level;
+
     petTouchWrap.style.setProperty('--pet-lean', `${leanDir >= 0 ? 3.6 : -3.6}deg`);
     petTouchWrap.classList.remove('tap-pop', 'tap-combo', 'pet-purr');
     void petTouchWrap.offsetWidth;
     petTouchWrap.classList.add('pet-purr', 'pet-blush');
     window.setTimeout(() => petTouchWrap.classList.remove('pet-blush'), 900);
-    spawnTouchParticles(rx, ry, sustained ? ['♡', '💕', isClaude ? '✳' : '✦'] : ['♡', isClaude ? '✳' : '✦'], sustained ? 4 : 3);
     setFamiliarShape(true, 'happy', true);
-    brieflyFlashHappyPose();
-    const msg = sustained ? lines.petPurr : (zone === 'head' ? lines.petHead : lines.petBody);
-    flashTouchBubble(msg, 2300);
-    localAffection += 2;
-    localPats += 1;
-    localInteractSyncUntil = now + 1800;
+    if (leveledUp) {
+      spawnTouchParticles(rx, ry, ['🎉', nextBond.icon, isClaude ? '✳' : '✦', '✨', '💖'], 10);
+      brieflyFlashHappyPose(true);
+      flashTouchBubble(levelUpMessage(nextBond, isClaude, currentLang), 3600);
+    } else {
+      const fx = bondParticlesForLevel(nextBond.level, isClaude, sustained);
+      spawnTouchParticles(rx, ry, fx.glyphs, fx.count);
+      brieflyFlashHappyPose(sustained && nextBond.level >= 5);
+      const baseMsg = sustained ? lines.petPurr : (zone === 'head' ? lines.petHead : lines.petBody);
+      const msg = pickBondTouchLine(currentPersona, nextBond.level, currentLang, baseMsg, sustained);
+      flashTouchBubble(msg, 2300);
+    }
     renderAffectionUi();
     if (now - lastPetSendAt >= 900) {
       lastPetSendAt = now;

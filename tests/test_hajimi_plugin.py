@@ -188,6 +188,11 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         self.assertIn("function crispStageKeyframes(cols: number): number[]", stage_entry)
         self.assertIn("const MAX_STAGE_STRIP_CACHE = 120;", stage_entry)
         self.assertNotIn("handleActorStrokeMove", pet_view)
+        self.assertIn("levelUpMessage", pet_view)
+        self.assertIn("pickBondTouchLine", pet_view)
+        bond_src = (REPO_ROOT / "ui-src/src/bondLevels.ts").read_text(encoding="utf-8")
+        for tok in ("BOND_TIERS", "BOND_SECRET_LINES", "Eternal Starlight", "永恒星伴"):
+            self.assertIn(tok, bond_src)
         swift_src = (REPO_ROOT / "overlay/HajimiOverlay.swift").read_text(encoding="utf-8")
         self.assertNotIn("maybeForwardActorHover", swift_src)
         install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
@@ -281,6 +286,23 @@ class TestHookStateAndTelemetryDaemon(unittest.TestCase):
             self.assertIn("11111111-1111-1111-1111-111111111111", state["sessions"])
             self.assertNotIn("22222222-2222-2222-2222-222222222222", state["sessions"])
             self.assertIn("22222222-2222-2222-2222-222222222222", state["subagents"])
+
+            # Stop after completing a tool call grants +1 passive Bond affection (throttled 60s)
+            send({
+                "hookEventName": "Stop",
+                "conversationId": "11111111-1111-1111-1111-111111111111",
+                "modelName": "gemini-neon",
+            })
+            prof1 = shared_io.load_json(Path(td) / "pet_profile.json")
+            self.assertEqual(prof1.get("affection"), 13)
+            # Immediate second Stop within 60s must not double-award
+            send({
+                "hookEventName": "Stop",
+                "conversationId": "11111111-1111-1111-1111-111111111111",
+                "modelName": "gemini-neon",
+            })
+            prof2 = shared_io.load_json(Path(td) / "pet_profile.json")
+            self.assertEqual(prof2.get("affection"), 13)
 
     def test_telemetry_serve_ndjson_daemon_and_i18n_countdown(self) -> None:
         with tempfile.TemporaryDirectory() as td:
