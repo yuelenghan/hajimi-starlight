@@ -3449,14 +3449,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=800`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=800`;
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=810`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=810`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=800`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=800`;
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=810`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=810`;
     }
     return entry;
   }

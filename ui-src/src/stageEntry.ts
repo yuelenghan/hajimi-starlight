@@ -520,8 +520,8 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   stageStripCache.set(key, entry);
   if (isFile) {
     im.src = useCmd
-      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=800`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=800`;
+      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=810`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=810`;
   } else {
     loadMcp();
   }

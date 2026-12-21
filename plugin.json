@@ -1,8 +1,8 @@
 {
   "name": "hajimi-starlight",
   "displayName": "Hajimi Starlight",
-  "version": "8.0.0",
-  "description": "Dual-mode Hajimi Starlight theme + 6 model-matched companions with 78 studio-grade 18-frame Veo 3.1 anime strips, 100% cat-authentic Hajimi actions (starlight task wheel, orb batting, kneading box-packing, curled cat-nap loaf, startled folded-ear puff, maneki-neko greeting), 32x32 WebGL feline Live2D GPU mesh rig (independent ear twitch/fold, S-curve tail swish, purr & petting physics), graceful Claude anime companions, zero-scroll quota card, and full EN/ZH localization.",
+  "version": "8.1.0",
+  "description": "Dual-mode Hajimi Starlight theme + 6 model-matched companions fusing feline traits with Gemini/Antigravity DNA: 78 studio 18-frame Veo 3.1 anime strips (Gemini ✦ star-core cat wheel, Gemini ✦ starlight laptop, floating 512K Gemini ✦ codex, cat kneading 512K memory cube, 4-color Gemini ✦ orb batting, Nano Banana 🍌 painting, curled cat-nap loaf, startled folded-ear puff, maneki-neko greeting), 32x32 WebGL feline Live2D GPU mesh rig, graceful Claude companions, and full EN/ZH localization.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "Open the Hajimi Starlight companion stage",
