@@ -3377,8 +3377,9 @@ export function createPetWidget(
   }
 
   const STRIP_COLS_BY_ACTION: Record<string, number> = {
-    read: 24, sew: 24, draw: 18, coding: 24, think: 18, compact: 18, summon: 9, bg: 18,
-    celebrate: 9, greet: 9, blink: 18, run: 20, spin: 16,
+    idle: 18, sleepy: 18, error: 18,
+    read: 18, sew: 18, draw: 18, coding: 18, think: 18, compact: 18, summon: 18, bg: 18,
+    celebrate: 18, greet: 18, blink: 10, run: 20, spin: 16,
   };
 
   const COMMANDER_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw']);
@@ -3417,7 +3418,7 @@ export function createPetWidget(
       if (im.naturalWidth > 0 && im.naturalHeight > 0) {
         const detected = Math.max(1, Math.round(im.naturalWidth / im.naturalHeight));
         entry.cols = detected;
-        entry.cyclic = detected === 24 || detected === 12 || actionKey === 'run' || actionKey === 'spin';
+        entry.cyclic = detected === 24 || detected === 18 || detected === 12 || actionKey === 'run' || actionKey === 'spin';
       }
       entry.ready = true;
     };
@@ -3448,14 +3449,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=720`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=720`;
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=800`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=800`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=720`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=720`;
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=800`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=800`;
     }
     return entry;
   }
@@ -3525,6 +3526,55 @@ export function createPetWidget(
     return true;
   }
 
+  // Live interactive touch impulse fed into WebGL feline mesh shader
+  let meshTouchX = 0;
+  let meshTouchY = 0;
+  let meshTouchMode = 0; // 0=none, 1=pet, 2=poke
+  let meshTouchStartAt = 0;
+  let meshTouchDurMs = 1200;
+
+  function triggerMeshTouch(mode: 1 | 2, relX: number, relY: number, durMs: number): void {
+    meshTouchX = Math.max(-1, Math.min(1, (relX - 0.5) * 2));
+    meshTouchY = Math.max(-1, Math.min(1, (relY - 0.5) * 2));
+    meshTouchMode = mode;
+    meshTouchStartAt = performance.now();
+    meshTouchDurMs = durMs;
+  }
+
+  function buildMeshDynamic(profileKey: string): {
+    isCatgirl: boolean;
+    touchX: number;
+    touchY: number;
+    touchStrength: number;
+    touchMode: number;
+    earFoldBias: number;
+    tailSpeedMult: number;
+  } {
+    const isCatgirl = !isClaudePersona(currentPersona);
+    const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
+    const now = performance.now();
+    let touchStrength = 0;
+    if (meshTouchMode > 0 && meshTouchStartAt > 0) {
+      const p = (now - meshTouchStartAt) / Math.max(1, meshTouchDurMs);
+      if (p < 1) {
+        touchStrength = Math.pow(1 - p, 1.6);
+      } else {
+        meshTouchMode = 0;
+      }
+    }
+    const earFoldBias = (isCatgirl && profileKey === 'thinking' && tCfg.tier === 'turbo') ? 0.62 : 0.0;
+    const tailSpeedMult = tCfg.tier === 'turbo' ? 1.42 : (tCfg.tier === 'titan' ? 0.72 : 1.0);
+    return {
+      isCatgirl,
+      touchX: meshTouchX,
+      touchY: meshTouchY,
+      touchStrength,
+      touchMode: touchStrength > 0.002 ? meshTouchMode : 0,
+      earFoldBias,
+      tailSpeedMult,
+    };
+  }
+
   function drawMeshFrame(
     img: HTMLImageElement,
     frameIdx: number,
@@ -3534,7 +3584,7 @@ export function createPetWidget(
   ): boolean {
     if (!meshRenderer.supported) return false;
     const profile = MESH_PROFILES[profileKey] || MESH_PROFILES.idle;
-    const ok = meshRenderer.draw(img, frameIdx, totalCols, timeSec, profile);
+    const ok = meshRenderer.draw(img, frameIdx, totalCols, timeSec, profile, buildMeshDynamic(profileKey));
     if (ok) {
       petFlip.classList.remove('use-canvas');
       petFlip.classList.add('use-webgl');
@@ -3982,10 +4032,26 @@ export function createPetWidget(
     const startTs = performance.now();
     const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
     const tierScale = tCfg.tier === 'turbo' ? 0.86 : (tCfg.tier === 'titan' ? 1.22 : 1.0);
-    // Steady, silky GPU-accelerated cel cadence:
-    // - 12-frame Live2D strips (bg, greet, summon, commander/*): all 12 crisp frames in ~960–1150ms
-    // - 6-keyframe hand-drawn strips (coding, sew, read, draw, compact, think): crisp 6 cels in ~760–1080ms
-    // + simultaneous 60 FPS GPU WebGL mesh breathing & hair/cape wind flow (feet & tables 100% ground-pinned!)
+    // Steady, silky GPU-accelerated anime cel cadence:
+    // - 18-frame Veo 3.1 true anime strips: ALL 18 crisp hand-drawn frames (~12-15 FPS broadcast anime!)
+    // - 12-frame Live2D strips (commander/*): all 12 crisp frames in ~960–1150ms
+    // - 6-keyframe hand-drawn strips (legacy 24f): crisp 6 cels in ~760–1080ms
+    // + simultaneous 60 FPS GPU WebGL feline ear/tail/hair/purr mesh deformation (feet & desks 100% ground-pinned!)
+    const strip18Ms = Math.round(
+      (actionKey === 'sleepy' ? 2800
+        : actionKey === 'idle' ? 2500
+          : actionKey === 'think' ? 2350
+            : actionKey === 'read' ? 2100
+              : actionKey === 'draw' ? 2100
+                : actionKey === 'compact' ? 1950
+                  : actionKey === 'error' ? 1750
+                    : actionKey === 'bg' ? 2000
+                      : actionKey === 'greet' ? 1900
+                        : actionKey === 'summon' ? 1850
+                          : actionKey === 'celebrate' ? 1650
+                            : actionKey === 'coding' ? 1650
+                              : actionKey === 'sew' ? 1750 : 1950) * tierScale
+    );
     const strip12Ms = Math.round(
       (actionKey === 'sew' ? 880 : actionKey === 'coding' ? 920 : actionKey === 'bg' ? 1080 : actionKey === 'greet' ? 980 : 1060) * tierScale
     );
@@ -4007,7 +4073,10 @@ export function createPetWidget(
       if (strip && strip.ready && !strip.failed) {
         const keys = crispKeyframesForCols(strip.cols);
         let celIdx: number;
-        if (keys.length >= 12) {
+        if (keys.length >= 15) {
+          const phase = (elapsed % strip18Ms) / strip18Ms;
+          celIdx = keys[Math.floor(phase * keys.length) % keys.length];
+        } else if (keys.length >= 12) {
           const phase = (elapsed % strip12Ms) / strip12Ms;
           celIdx = keys[Math.floor(phase * keys.length) % keys.length];
         } else if (keys.length >= 4) {
@@ -4102,8 +4171,19 @@ export function createPetWidget(
         jumpBlend = 0;
       }
       if (celStrip && celStrip.ready && !celStrip.failed) {
-        drawCanvasStripCel(celStrip, jumpBlend >= 0.45 ? 1 : 0, false);
-        setRenderMode('cel-60fps', 2);
+        const cKeys = crispKeyframesForCols(celStrip.cols);
+        if (cKeys.length >= 12) {
+          const cIdx = cKeys[Math.floor(p * cKeys.length) % cKeys.length];
+          if (drawMeshFrame(celStrip.img, cIdx, celStrip.cols, (now - startTs) / 1000, 'celebrate')) {
+            setRenderMode('webgl-60fps', cKeys.length);
+          } else {
+            drawCanvasStripCel(celStrip, p, true);
+            setRenderMode('cel-60fps', cKeys.length);
+          }
+        } else {
+          drawCanvasStripCel(celStrip, jumpBlend >= 0.45 ? 1 : 0, false);
+          setRenderMode('cel-60fps', 2);
+        }
       } else {
         const drew = drawCanvasSingleImage(jumpBlend >= 0.45 ? jumpFrame : cheerFrame);
         if (drew) {
@@ -4645,7 +4725,9 @@ export function createPetWidget(
       return;
     }
     if (mood === 'thinking') {
-      if (spec.frames.length <= 1) {
+      if (currentFestival === 'normal') {
+        startSmoothClip('think', spec.frames, spec.frameMs || tCfg.thinkFrameMs, true, fb);
+      } else if (spec.frames.length <= 1) {
         startMeshPoseLoop(spec.frames[0] || openIdle, 'thinking');
       } else {
         startSmoothClip('think', spec.frames, spec.frameMs || tCfg.thinkFrameMs, true, fb);
@@ -4673,11 +4755,29 @@ export function createPetWidget(
       return;
     }
     if (mood === 'idle') {
-      if (meshRenderer.supported) {
+      if (currentFestival === 'normal') {
+        startSmoothClip('idle', [openIdle], 180, true, false);
+      } else if (meshRenderer.supported) {
         startMeshPoseLoop(openIdle, 'idle', pack.wink || openIdle);
       } else {
         setPetFrame(openIdle);
         scheduleIdleChoreo(pack);
+      }
+      return;
+    }
+    if (mood === 'sleepy') {
+      if (currentFestival === 'normal') {
+        startSmoothClip('sleepy', [pack.sleep || openIdle], 240, true, false);
+      } else {
+        startMeshPoseLoop(pack.sleep || openIdle, 'sleepy');
+      }
+      return;
+    }
+    if (mood === 'error' || mood === 'surprised' || mood === 'quota_warn') {
+      if (currentFestival === 'normal') {
+        startSmoothClip('error', [pack.error || pack.think || openIdle], 180, true, false);
+      } else {
+        startMeshPoseLoop(pack.error || pack.think || openIdle, mood === 'quota_warn' ? 'quota_warn' : 'error');
       }
       return;
     }
@@ -5186,6 +5286,7 @@ export function createPetWidget(
     const now = Date.now();
 
     if (kind === 'poke') {
+      triggerMeshTouch(2, rx, ry, 750);
       pokeStreak += 1;
       if (pokeStreakTimer !== null) window.clearTimeout(pokeStreakTimer);
       pokeStreakTimer = window.setTimeout(() => { pokeStreak = 0; }, 1600);
@@ -5213,6 +5314,7 @@ export function createPetWidget(
     }
 
     // Petting / stroke response
+    triggerMeshTouch(1, rx, ry, 1450);
     strokeStreak += 1;
     if (strokeStreakTimer !== null) window.clearTimeout(strokeStreakTimer);
     strokeStreakTimer = window.setTimeout(() => { strokeStreak = 0; }, 2200);

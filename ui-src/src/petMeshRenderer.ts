@@ -1,41 +1,122 @@
 /**
- * Lightweight WebGL 2D Subdivided-Mesh Sprite Animator (Three.js PlaneGeometry + ShaderMaterial pipeline).
+ * Lightweight WebGL 2D Subdivided-Mesh Feline Live2D Sprite Animator (32x32 PlaneGeometry + GLSL shader).
  *
- * Renders a crisp sprite or strip sub-frame onto a 24x24 subdivided quad mesh and drives
- * smooth 60–120 FPS vertex deformation (feet/desk ground-pinning, breathing, upper-body sway,
- * and Live2D-style hair/cape wind flow) directly on the GPU with ZERO ghosting and ZERO bundle bloat.
+ * Renders crisp anime cel sprites or multi-frame Veo/Live2D strips onto a 32x32 subdivided quad mesh
+ * and drives silky 60–120 FPS GPU vertex deformation with ZERO ghosting and ZERO bundle bloat:
+ *  - Strict feet / desk / table ground-pinning
+ *  - Feline-authentic regional rigging for the 4 Hajimi catgirls (Neon, Carbon, Helium, Hydrogen):
+ *      * Asynchronous crisp cat-ear flicks + emotion-driven ear posture (airplane ears / alert perk / nap droop)
+ *      * Traveling S-curve cat-tail swish strictly masked away from desks & legs
+ *      * Cozy feline purr ribcage micro-resonance
+ *  - Graceful Kyoto-Animation silk hair/ribbon/dress follow-through wave for both Hajimi & Claude ladies
+ *  - Interactive Live2D petting (抚摸 leaning + happy ear fold + purr) and poke (springy boing) response
  */
 
 export interface MeshMotionProfile {
-  /** Vertical ribcage breathing amplitude (in clip-space units, ~0.004..0.014) */
+  /** Vertical ribcage breathing amplitude (in clip-space units, ~0.004..0.013) */
   breathAmp: number;
-  /** Upper-body gentle sway amplitude (~0.0..0.018) */
+  /** Upper-body sway amplitude (0.0 on work/desk/reading/thinking poses to prevent wobble!) */
   swayAmp: number;
-  /** Outer hair / twin-tail / cape traveling wave amplitude (~0.005..0.018) */
+  /** Outer hair / twin-tail / ribbon / cape dual-harmonic breeze wave (~0.005..0.015) */
   hairWaveAmp: number;
   /** Normalized height from bottom (0=bottom, 1=top) below which vertices stay 100% locked */
   pinBottom: number;
   /** Normalized height from bottom where full deformation weight is reached */
   pinTop: number;
-  /** Cycle speed in radians per second */
+  /** Base breathing/wave cycle speed in radians per second */
   speedRad: number;
+  /** Crisp asynchronous feline cat-ear twitch amplitude (Hajimi catgirls only) */
+  earTwitchAmp?: number;
+  /** Periodic cat-ear twitch speed in rad/s */
+  earTwitchRate?: number;
+  /** Emotional cat-ear angle: >0 airplane ears (飞机耳), <0 alert perked ears, 0 neutral */
+  earFold?: number;
+  /** Traveling S-curve cat-tail swish amplitude (Hajimi catgirls only) */
+  tailAmp?: number;
+  /** Cat-tail swish frequency in rad/s */
+  tailSpeed?: number;
+  /** Tail mask region: 0 = both lower outer sides (standing), 1 = right edge only (desk/seated), -1 = disabled */
+  tailSide?: number;
+  /** Cozy feline chest purr micro-vibration amplitude */
+  purrAmp?: number;
+  /** Subtle vertical anime beat nod (zero horizontal wobble) */
+  headBobAmp?: number;
+}
+
+export interface MeshDynamicState {
+  /** True for the 4 Hajimi catgirls (neon/carbon/helium/hydrogen); false for Claude anime ladies (opus/sonnet) */
+  isCatgirl: boolean;
+  /** Normalized interactive touch X (-1..+1 relative to center) */
+  touchX?: number;
+  /** Normalized interactive touch Y (-1..+1 relative to center) */
+  touchY?: number;
+  /** Decaying touch/petting intensity (0..1) */
+  touchStrength?: number;
+  /** 0 = idle, 1 = pet/stroke (lean + blissful ear fold + purr), 2 = poke/tap (springy bounce + perk) */
+  touchMode?: number;
+  /** Optional additive ear-fold bias (e.g. +0.55 for turbo-model stressed thinking airplane ears) */
+  earFoldBias?: number;
+  /** Optional tail speed multiplier (e.g. 1.55 for turbo models, 0.72 for calm titan models) */
+  tailSpeedMult?: number;
 }
 
 export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
-  idle:       { breathAmp: 0.009, swayAmp: 0.007, hairWaveAmp: 0.010, pinBottom: 0.06, pinTop: 0.48, speedRad: 2.0 },
-  sleepy:     { breathAmp: 0.012, swayAmp: 0.003, hairWaveAmp: 0.005, pinBottom: 0.05, pinTop: 0.42, speedRad: 1.35 },
-  thinking:   { breathAmp: 0.008, swayAmp: 0.009, hairWaveAmp: 0.011, pinBottom: 0.06, pinTop: 0.50, speedRad: 2.2 },
-  reading:    { breathAmp: 0.007, swayAmp: 0.006, hairWaveAmp: 0.010, pinBottom: 0.08, pinTop: 0.52, speedRad: 2.3 },
-  coding:     { breathAmp: 0.005, swayAmp: 0.000, hairWaveAmp: 0.009, pinBottom: 0.48, pinTop: 0.78, speedRad: 3.4 },
-  sew:        { breathAmp: 0.005, swayAmp: 0.000, hairWaveAmp: 0.009, pinBottom: 0.48, pinTop: 0.78, speedRad: 3.2 },
-  draw:       { breathAmp: 0.005, swayAmp: 0.004, hairWaveAmp: 0.010, pinBottom: 0.46, pinTop: 0.78, speedRad: 2.8 },
-  compact:    { breathAmp: 0.007, swayAmp: 0.006, hairWaveAmp: 0.010, pinBottom: 0.34, pinTop: 0.70, speedRad: 2.9 },
-  bg:         { breathAmp: 0.010, swayAmp: 0.012, hairWaveAmp: 0.014, pinBottom: 0.06, pinTop: 0.46, speedRad: 3.1 },
-  greet:      { breathAmp: 0.011, swayAmp: 0.014, hairWaveAmp: 0.015, pinBottom: 0.06, pinTop: 0.45, speedRad: 3.6 },
-  summon:     { breathAmp: 0.011, swayAmp: 0.008, hairWaveAmp: 0.018, pinBottom: 0.06, pinTop: 0.45, speedRad: 3.8 },
-  celebrate:  { breathAmp: 0.010, swayAmp: 0.010, hairWaveAmp: 0.016, pinBottom: 0.06, pinTop: 0.45, speedRad: 4.2 },
-  error:      { breathAmp: 0.008, swayAmp: 0.008, hairWaveAmp: 0.008, pinBottom: 0.06, pinTop: 0.46, speedRad: 4.0 },
-  quota_warn: { breathAmp: 0.009, swayAmp: 0.004, hairWaveAmp: 0.006, pinBottom: 0.06, pinTop: 0.46, speedRad: 1.8 },
+  idle: {
+    breathAmp: 0.0085, swayAmp: 0.0015, hairWaveAmp: 0.0095, pinBottom: 0.06, pinTop: 0.48, speedRad: 2.0,
+    earTwitchAmp: 0.016, earTwitchRate: 1.55, earFold: 0.0, tailAmp: 0.016, tailSpeed: 1.9, tailSide: 0, purrAmp: 0.0015, headBobAmp: 0.002,
+  },
+  sleepy: {
+    breathAmp: 0.0125, swayAmp: 0.000, hairWaveAmp: 0.005, pinBottom: 0.05, pinTop: 0.42, speedRad: 1.35,
+    earTwitchAmp: 0.011, earTwitchRate: 0.85, earFold: 0.35, tailAmp: 0.008, tailSpeed: 0.95, tailSide: 0, purrAmp: 0.0032, headBobAmp: 0.001,
+  },
+  thinking: {
+    breathAmp: 0.0075, swayAmp: 0.000, hairWaveAmp: 0.009, pinBottom: 0.06, pinTop: 0.50, speedRad: 2.1,
+    earTwitchAmp: 0.014, earTwitchRate: 1.9, earFold: 0.12, tailAmp: 0.013, tailSpeed: 2.2, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0015,
+  },
+  reading: {
+    breathAmp: 0.0065, swayAmp: 0.000, hairWaveAmp: 0.0085, pinBottom: 0.08, pinTop: 0.52, speedRad: 2.2,
+    earTwitchAmp: 0.015, earTwitchRate: 2.1, earFold: -0.18, tailAmp: 0.014, tailSpeed: 2.4, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.002,
+  },
+  coding: {
+    breathAmp: 0.0045, swayAmp: 0.000, hairWaveAmp: 0.0085, pinBottom: 0.48, pinTop: 0.78, speedRad: 3.2,
+    earTwitchAmp: 0.015, earTwitchRate: 2.6, earFold: -0.10, tailAmp: 0.016, tailSpeed: 3.3, tailSide: 1, purrAmp: 0.0, headBobAmp: 0.003,
+  },
+  sew: {
+    breathAmp: 0.0045, swayAmp: 0.000, hairWaveAmp: 0.0085, pinBottom: 0.48, pinTop: 0.78, speedRad: 3.0,
+    earTwitchAmp: 0.014, earTwitchRate: 2.4, earFold: -0.08, tailAmp: 0.015, tailSpeed: 3.1, tailSide: 1, purrAmp: 0.0, headBobAmp: 0.0025,
+  },
+  draw: {
+    breathAmp: 0.005, swayAmp: 0.000, hairWaveAmp: 0.0095, pinBottom: 0.46, pinTop: 0.78, speedRad: 2.7,
+    earTwitchAmp: 0.015, earTwitchRate: 2.2, earFold: -0.22, tailAmp: 0.016, tailSpeed: 3.0, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0025,
+  },
+  compact: {
+    breathAmp: 0.0065, swayAmp: 0.000, hairWaveAmp: 0.0095, pinBottom: 0.36, pinTop: 0.72, speedRad: 2.9,
+    earTwitchAmp: 0.017, earTwitchRate: 2.8, earFold: -0.15, tailAmp: 0.017, tailSpeed: 3.6, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0035,
+  },
+  bg: {
+    breathAmp: 0.0085, swayAmp: 0.002, hairWaveAmp: 0.0125, pinBottom: 0.06, pinTop: 0.46, speedRad: 3.0,
+    earTwitchAmp: 0.018, earTwitchRate: 2.9, earFold: -0.35, tailAmp: 0.018, tailSpeed: 3.8, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.003,
+  },
+  greet: {
+    breathAmp: 0.009, swayAmp: 0.0025, hairWaveAmp: 0.013, pinBottom: 0.06, pinTop: 0.45, speedRad: 3.4,
+    earTwitchAmp: 0.019, earTwitchRate: 3.1, earFold: -0.40, tailAmp: 0.020, tailSpeed: 4.4, tailSide: 0, purrAmp: 0.001, headBobAmp: 0.0035,
+  },
+  summon: {
+    breathAmp: 0.0095, swayAmp: 0.000, hairWaveAmp: 0.0165, pinBottom: 0.06, pinTop: 0.45, speedRad: 3.7,
+    earTwitchAmp: 0.020, earTwitchRate: 3.6, earFold: -0.45, tailAmp: 0.020, tailSpeed: 4.8, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0025,
+  },
+  celebrate: {
+    breathAmp: 0.009, swayAmp: 0.002, hairWaveAmp: 0.015, pinBottom: 0.06, pinTop: 0.45, speedRad: 4.0,
+    earTwitchAmp: 0.021, earTwitchRate: 3.8, earFold: -0.45, tailAmp: 0.022, tailSpeed: 5.0, tailSide: 0, purrAmp: 0.0015, headBobAmp: 0.004,
+  },
+  error: {
+    breathAmp: 0.0075, swayAmp: 0.000, hairWaveAmp: 0.009, pinBottom: 0.06, pinTop: 0.46, speedRad: 4.2,
+    earTwitchAmp: 0.016, earTwitchRate: 4.5, earFold: 0.92, tailAmp: 0.011, tailSpeed: 10.5, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.002,
+  },
+  quota_warn: {
+    breathAmp: 0.008, swayAmp: 0.000, hairWaveAmp: 0.006, pinBottom: 0.06, pinTop: 0.46, speedRad: 1.8,
+    earTwitchAmp: 0.012, earTwitchRate: 1.6, earFold: 0.78, tailAmp: 0.009, tailSpeed: 1.4, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.001,
+  },
 };
 
 const VERT_SRC = `
@@ -43,11 +124,24 @@ attribute vec2 aUv;
 varying vec2 vUv;
 
 uniform float uTime;
+uniform float uRawTime;
 uniform float uBreathAmp;
 uniform float uSwayAmp;
 uniform float uHairWaveAmp;
 uniform float uPinBottom;
 uniform float uPinTop;
+uniform float uCatMode;
+uniform float uEarTwitchAmp;
+uniform float uEarTwitchRate;
+uniform float uEarFold;
+uniform float uTailAmp;
+uniform float uTailSpeed;
+uniform float uTailSide;
+uniform float uPurrAmp;
+uniform float uHeadBobAmp;
+uniform vec2 uTouchPos;
+uniform float uTouchStrength;
+uniform float uTouchMode;
 
 float smooth01(float e0, float e1, float x) {
   float t = clamp((x - e0) / max(0.0001, e1 - e0), 0.0, 1.0);
@@ -58,25 +152,83 @@ void main() {
   vUv = aUv;
   // Convert UV (0..1, y=0 top, y=1 bottom) to NDC (-1..1, y=+1 top, y=-1 bottom)
   vec2 pos = vec2(aUv.x * 2.0 - 1.0, 1.0 - aUv.y * 2.0);
-  float heightFromBottom = 1.0 - aUv.y;
+  float h = 1.0 - aUv.y;
 
-  // Ground / furniture pin mask: strictly 0 below uPinBottom (feet & tables stay 100% immovable!)
-  float pin = smooth01(uPinBottom, uPinTop, heightFromBottom);
+  // 1. Ground / furniture pin mask: strictly 0 below uPinBottom (feet & desks stay 100% immovable!)
+  float pin = smooth01(uPinBottom, uPinTop, h);
 
-  // Subtle ribcage breathing with area conservation
+  // 2. Natural anime ribcage breathing with volume conservation + feline purr micro-resonance
   float breath = sin(uTime);
-  pos.y += breath * uBreathAmp * pin;
-  pos.x += (aUv.x - 0.5) * (-breath * uBreathAmp * 0.45) * pin;
+  float chestMask = smooth01(0.28, 0.56, h) * (1.0 - smooth01(0.68, 0.86, h));
+  float petPurrBoost = (uTouchMode > 0.5 && uTouchMode < 1.5) ? (uTouchStrength * 0.0045) : 0.0;
+  float purr = uCatMode * (uPurrAmp + petPurrBoost) * sin(uRawTime * 23.0) * chestMask;
+  pos.y += (breath * uBreathAmp + purr) * pin;
+  pos.x += (aUv.x - 0.5) * (-breath * uBreathAmp * 0.42) * pin;
 
-  // Gentle upper-body sway anchored at feet/waist
-  float sway = sin(uTime * 0.65);
-  pos.x += sway * uSwayAmp * pin * pin;
+  // 3. Subtle vertical anime cadence nod (zero horizontal wobble on desk/reading/thinking poses)
+  float upperHead = smooth01(0.50, 0.86, h);
+  pos.y += sin(uTime * 2.0) * uHeadBobAmp * upperHead * pin;
+  pos.x += sin(uTime * 0.65) * uSwayAmp * pin * pin;
 
-  // Live2D-style outer hair / twin-tail / cape breeze wave (zero center-face distortion!)
-  float edge = smooth01(0.16, 0.46, abs(aUv.x - 0.5));
-  float wave = sin(uTime * 1.15 - aUv.y * 4.5 + sign(aUv.x - 0.5) * 0.6);
-  pos.x += wave * uHairWaveAmp * edge * pin;
-  pos.y += cos(uTime * 1.15 - aUv.y * 4.5) * (uHairWaveAmp * 0.35) * edge * pin;
+  // 4. Dual-harmonic anime hair / twin-tail / ribbon / cape follow-through wave (zero center-face distortion!)
+  float edge = smooth01(0.18, 0.45, abs(aUv.x - 0.5));
+  float sideSign = aUv.x >= 0.5 ? 1.0 : -1.0;
+  float wave1 = sin(uTime * 1.15 - aUv.y * 4.8 + sideSign * 0.65);
+  float wave2 = sin(uTime * 2.30 - aUv.y * 7.6 - sideSign * 0.40) * 0.30;
+  // Slightly extra silk flow on Claude ladies' long hair & dresses; protect cat-ear crown above h=0.84
+  float silkMult = mix(1.22, 1.0, uCatMode);
+  float hairMask = edge * pin * (1.0 - uCatMode * smooth01(0.82, 0.94, h));
+  pos.x += (wave1 + wave2) * uHairWaveAmp * silkMult * hairMask;
+  pos.y += cos(uTime * 1.15 - aUv.y * 4.8) * (uHairWaveAmp * 0.28 * silkMult) * hairMask;
+
+  // 5. FELINE RIG (Hajimi catgirls only): Independent Cat-Ear Crown Twitch + Airplane/Perk Posture
+  if (uCatMode > 0.5) {
+    float earTop = smooth01(0.73, 0.85, h);
+    float earL = earTop * smooth01(0.16, 0.29, aUv.x) * (1.0 - smooth01(0.41, 0.49, aUv.x));
+    float earR = earTop * smooth01(0.51, 0.59, aUv.x) * (1.0 - smooth01(0.71, 0.84, aUv.x));
+
+    // Crisp real-cat asynchronous ear flicks (long calm hold, sudden sharp twitch!)
+    float flickL = pow(max(0.0, sin(uRawTime * uEarTwitchRate)), 16.0);
+    float flickR = pow(max(0.0, sin(uRawTime * uEarTwitchRate * 0.77 + 2.15)), 16.0);
+    pos.x += (-flickL * earL + flickR * earR) * uEarTwitchAmp;
+    pos.y -= (flickL * earL + flickR * earR) * (uEarTwitchAmp * 0.72);
+
+    // Emotional + interactive ear posture (+ = airplane ears / blissful pet fold, - = alert perk)
+    float petFold = (uTouchMode > 0.5 && uTouchMode < 1.5) ? (uTouchStrength * 0.72) : 0.0;
+    float pokePerk = (uTouchMode >= 1.5) ? (-uTouchStrength * 0.55) : 0.0;
+    float effFold = clamp(uEarFold + petFold + pokePerk, -0.85, 1.25);
+    pos.x += (-earL + earR) * (effFold * 0.016);
+    pos.y -= (earL + earR) * (effFold * 0.015);
+
+    // 6. FELINE RIG: Traveling S-Curve Cat-Tail Swish (strictly outside torso & furniture!)
+    if (uTailSide >= -0.5) {
+      float tailVert = smooth01(0.08, 0.20, h) * (1.0 - smooth01(0.46, 0.58, h));
+      float tailHoriz = uTailSide > 0.5
+        ? smooth01(0.67, 0.81, aUv.x)
+        : smooth01(0.23, 0.37, abs(aUv.x - 0.5));
+      float tailMask = tailVert * tailHoriz;
+      float radial = abs(aUv.x - 0.5) * 2.0 + h * 0.85;
+      float tWave = sin(uRawTime * uTailSpeed - radial * 5.0);
+      float tLift = cos(uRawTime * uTailSpeed - radial * 5.0);
+      pos.x += tWave * uTailAmp * tailMask;
+      pos.y += tLift * (uTailAmp * 0.56) * tailMask;
+    }
+  }
+
+  // 7. Interactive Live2D Petting / Poke Response
+  if (uTouchStrength > 0.001) {
+    if (uTouchMode > 0.5 && uTouchMode < 1.5) {
+      // Soft feline nuzzle/lean into the petting stroke
+      float nuzzle = smooth01(0.42, 0.86, h) * pin;
+      pos.x += uTouchPos.x * 0.022 * uTouchStrength * nuzzle;
+      pos.y -= 0.010 * uTouchStrength * nuzzle;
+    } else if (uTouchMode >= 1.5) {
+      // Springy playful poke squash-and-rebound
+      float bounce = sin(uRawTime * 22.0) * 0.022 * uTouchStrength;
+      pos.y += bounce * pin;
+      pos.x -= (aUv.x - 0.5) * bounce * 0.65 * pin;
+    }
+  }
 
   gl_Position = vec4(pos, 0.0, 1.0);
 }
@@ -103,6 +255,7 @@ export interface PetMeshRenderer {
     totalCols: number,
     timeSec: number,
     profile: MeshMotionProfile,
+    dynamic?: MeshDynamicState,
   ) => boolean;
   clear: () => void;
   dispose: () => void;
@@ -151,8 +304,8 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     return { supported: false, draw: () => false, clear: () => {}, dispose: () => {} };
   }
 
-  // Build 24x24 subdivided PlaneGeometry mesh
-  const segs = 24;
+  // Build 32x32 subdivided PlaneGeometry mesh for smooth ear, tail, and hair curvature
+  const segs = 32;
   const verts: number[] = [];
   const indices: number[] = [];
   for (let y = 0; y <= segs; y++) {
@@ -180,11 +333,24 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
 
   const aUvLoc = gl.getAttribLocation(prog, 'aUv');
   const uTimeLoc = gl.getUniformLocation(prog, 'uTime');
+  const uRawTimeLoc = gl.getUniformLocation(prog, 'uRawTime');
   const uBreathLoc = gl.getUniformLocation(prog, 'uBreathAmp');
   const uSwayLoc = gl.getUniformLocation(prog, 'uSwayAmp');
   const uHairLoc = gl.getUniformLocation(prog, 'uHairWaveAmp');
   const uPinBotLoc = gl.getUniformLocation(prog, 'uPinBottom');
   const uPinTopLoc = gl.getUniformLocation(prog, 'uPinTop');
+  const uCatModeLoc = gl.getUniformLocation(prog, 'uCatMode');
+  const uEarTwitchAmpLoc = gl.getUniformLocation(prog, 'uEarTwitchAmp');
+  const uEarTwitchRateLoc = gl.getUniformLocation(prog, 'uEarTwitchRate');
+  const uEarFoldLoc = gl.getUniformLocation(prog, 'uEarFold');
+  const uTailAmpLoc = gl.getUniformLocation(prog, 'uTailAmp');
+  const uTailSpeedLoc = gl.getUniformLocation(prog, 'uTailSpeed');
+  const uTailSideLoc = gl.getUniformLocation(prog, 'uTailSide');
+  const uPurrAmpLoc = gl.getUniformLocation(prog, 'uPurrAmp');
+  const uHeadBobLoc = gl.getUniformLocation(prog, 'uHeadBobAmp');
+  const uTouchPosLoc = gl.getUniformLocation(prog, 'uTouchPos');
+  const uTouchStrLoc = gl.getUniformLocation(prog, 'uTouchStrength');
+  const uTouchModeLoc = gl.getUniformLocation(prog, 'uTouchMode');
   const uTexLoc = gl.getUniformLocation(prog, 'uTex');
   const uOffLoc = gl.getUniformLocation(prog, 'uFrameOffset');
   const uScaleLoc = gl.getUniformLocation(prog, 'uFrameScale');
@@ -204,6 +370,7 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     totalCols: number,
     timeSec: number,
     profile: MeshMotionProfile,
+    dynamic?: MeshDynamicState,
   ): boolean => {
     if (!img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0 || !tex) {
       return false;
@@ -215,15 +382,23 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     if (img.src !== boundImgSrc || img.naturalWidth !== boundImgW || img.naturalHeight !== boundImgH) {
-      boundImgSrc = img.src;
-      boundImgW = img.naturalWidth;
-      boundImgH = img.naturalHeight;
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      try {
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        boundImgSrc = img.src;
+        boundImgW = img.naturalWidth;
+        boundImgH = img.naturalHeight;
+      } catch {
+        // Strict file:// browsers block cross-origin WebGL texImage2D; return false so 2D canvas fallback renders cleanly
+        boundImgSrc = '';
+        boundImgW = 0;
+        boundImgH = 0;
+        return false;
+      }
     }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
@@ -237,13 +412,30 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     const frameScale = (1.0 / cols) - inset * 2.0;
     const frameOffset = (idx / cols) + inset;
 
+    const isCatgirl = dynamic ? (dynamic.isCatgirl ? 1.0 : 0.0) : 1.0;
+    const earFold = (profile.earFold ?? 0.0) + (dynamic?.earFoldBias ?? 0.0);
+    const tailSpeed = (profile.tailSpeed ?? 2.2) * (dynamic?.tailSpeedMult ?? 1.0);
+
     gl.uniform1i(uTexLoc, 0);
     gl.uniform1f(uTimeLoc, timeSec * profile.speedRad);
+    gl.uniform1f(uRawTimeLoc, timeSec);
     gl.uniform1f(uBreathLoc, profile.breathAmp);
     gl.uniform1f(uSwayLoc, profile.swayAmp);
     gl.uniform1f(uHairLoc, profile.hairWaveAmp);
     gl.uniform1f(uPinBotLoc, profile.pinBottom);
     gl.uniform1f(uPinTopLoc, profile.pinTop);
+    gl.uniform1f(uCatModeLoc, isCatgirl);
+    gl.uniform1f(uEarTwitchAmpLoc, profile.earTwitchAmp ?? 0.014);
+    gl.uniform1f(uEarTwitchRateLoc, profile.earTwitchRate ?? 1.8);
+    gl.uniform1f(uEarFoldLoc, earFold);
+    gl.uniform1f(uTailAmpLoc, profile.tailAmp ?? 0.014);
+    gl.uniform1f(uTailSpeedLoc, tailSpeed);
+    gl.uniform1f(uTailSideLoc, profile.tailSide ?? 0.0);
+    gl.uniform1f(uPurrAmpLoc, profile.purrAmp ?? 0.0);
+    gl.uniform1f(uHeadBobLoc, profile.headBobAmp ?? 0.002);
+    gl.uniform2f(uTouchPosLoc, dynamic?.touchX ?? 0.0, dynamic?.touchY ?? 0.0);
+    gl.uniform1f(uTouchStrLoc, dynamic?.touchStrength ?? 0.0);
+    gl.uniform1f(uTouchModeLoc, dynamic?.touchMode ?? 0.0);
     gl.uniform1f(uOffLoc, frameOffset);
     gl.uniform1f(uScaleLoc, frameScale);
 

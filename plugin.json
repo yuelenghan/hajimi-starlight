@@ -1,8 +1,8 @@
 {
   "name": "hajimi-starlight",
   "displayName": "Hajimi Starlight",
-  "version": "7.2.0",
-  "description": "Dual-mode Hajimi Starlight theme + 6 model-matched companions with zero wobble across all animations, static chin-touching Neon thinking pose in Commander & festival outfits, zero-scroll side-by-side quota detail card, clickable quota perch, refresh button, zero-flicker 60 FPS optical-flow rendering, downward-gaze book-flipping, Sailor Moon 360° transformation, visible drag grip, direct tap/pet interactions, and full EN/ZH localization (English default).",
+  "version": "8.0.0",
+  "description": "Dual-mode Hajimi Starlight theme + 6 model-matched companions with 78 studio-grade 18-frame Veo 3.1 anime strips, 100% cat-authentic Hajimi actions (starlight task wheel, orb batting, kneading box-packing, curled cat-nap loaf, startled folded-ear puff, maneki-neko greeting), 32x32 WebGL feline Live2D GPU mesh rig (independent ear twitch/fold, S-curve tail swish, purr & petting physics), graceful Claude anime companions, zero-scroll quota card, and full EN/ZH localization.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "Open the Hajimi Starlight companion stage",

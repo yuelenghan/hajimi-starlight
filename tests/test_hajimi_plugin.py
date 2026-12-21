@@ -174,12 +174,21 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         css_block = pet_view.split("export const PET_SHARED_CSS = `", 1)[1].split("`;", 1)[0]
         self.assertEqual(css_block.count("{"), css_block.count("}"), "PET_SHARED_CSS has unbalanced braces")
 
-        # Crisp cel keyframe filtering (skips all baked-in optical-flow ghost frames) + rock-solid grounded desk/table
+        # Crisp cel keyframe filtering + 32x32 feline Live2D WebGL mesh rig
         self.assertIn("function crispKeyframesForCols(cols: number): number[]", pet_view)
         self.assertIn("if (cols === 24) return [0, 4, 8, 12, 16, 20];", pet_view)
         self.assertNotIn("function applyAnimeSecondaryMotion(", pet_view)
+        mesh_src = (REPO_ROOT / "ui-src/src/petMeshRenderer.ts").read_text(encoding="utf-8")
+        for tok in ("uCatMode", "uEarTwitchAmp", "uEarFold", "uTailAmp", "uTouchStrength", "isCatgirl", "const segs = 32;"):
+            self.assertIn(tok, mesh_src)
         stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
         self.assertIn("function crispStageKeyframes(cols: number): number[]", stage_entry)
+
+        # Verify all 6 personas x 13 core actions exist as 18-frame WebP strips
+        for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
+            for act in ("idle", "think", "coding", "read", "sew", "draw", "compact", "bg", "summon", "celebrate", "greet", "sleepy", "error"):
+                sp = REPO_ROOT / "assets/pet/strips" / pid / f"{act}.webp"
+                self.assertTrue(sp.is_file() and sp.stat().st_size > 40_000, f"missing/tiny strip {pid}/{act}")
 
         # Ensure rebuilt bundles exist and are non-empty
         self.assertGreater((REPO_ROOT / "ui/overlay.html").stat().st_size, 500_000)
@@ -341,6 +350,9 @@ class TestMcpFestivalAndStripTools(unittest.TestCase):
         self.assertTrue(str(res_cmd_bg.structuredContent["dataUri"]).startswith("data:image/webp;base64,"))
         res_cmd_code = hajimi_mcp.get_hajimi_strip("hydrogen", "coding", "commander")
         self.assertTrue(str(res_cmd_code.structuredContent["dataUri"]).startswith("data:image/webp;base64,"))
+        for new_act in ("idle", "sleepy", "error"):
+            res_new = hajimi_mcp.get_hajimi_strip("neon", new_act, "normal")
+            self.assertTrue(str(res_new.structuredContent["dataUri"]).startswith("data:image/webp;base64,"), new_act)
 
         res_bad = hajimi_mcp.get_hajimi_strip("../etc", "read", "normal")
         self.assertIsNone(res_bad.structuredContent["dataUri"])

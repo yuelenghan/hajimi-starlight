@@ -496,7 +496,7 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
     if (im.naturalWidth > 0 && im.naturalHeight > 0) {
       const c = Math.max(1, Math.round(im.naturalWidth / im.naturalHeight));
       entry.cols = c;
-      entry.cyclic = c === 24 || c === 12;
+      entry.cyclic = c === 24 || c === 18 || c === 12;
     }
     entry.ready = true;
   };
@@ -520,8 +520,8 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   stageStripCache.set(key, entry);
   if (isFile) {
     im.src = useCmd
-      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=720`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=720`;
+      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=800`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=800`;
   } else {
     loadMcp();
   }
@@ -940,7 +940,13 @@ function buildGallery(): void {
           tileElemToAnim.set(tile, anim);
           galleryObserver?.observe(tile);
         };
-        if (act.mood === 'running') {
+        if (act.mood === 'idle') {
+          pushAnim('idle', 180, [pack.idle_open || pack.wink || SPRITES.wink], 3);
+        } else if (act.mood === 'sleepy') {
+          pushAnim('sleepy', 240, [pack.sleep || pack.wink || SPRITES.wink], 4);
+        } else if (act.mood === 'error') {
+          pushAnim('error', 180, [pack.error || pack.think || pack.wink || SPRITES.wink], 3);
+        } else if (act.mood === 'running') {
           const frames = [pack.sew1 || base.sew1, pack.sew2 || base.sew2].filter(Boolean) as string[];
           if (frames.length > 0) pushAnim('sew', t.sewFrameMs, frames, Math.max(1, Math.round(t.sewFrameMs / 75)));
         } else if (act.mood === 'reading') {
@@ -949,7 +955,7 @@ function buildGallery(): void {
         } else if (act.mood === 'thinking') {
           const fPack = activeFestival !== 'normal' ? activeFestivalPack?.[pid] : null;
           let frames: string[];
-          const useThinkStrip = pid !== 'neon' && activeFestival === 'normal';
+          const useThinkStrip = activeFestival === 'normal';
           if (pid === 'neon') {
             frames = [(fPack?.think) ? fPack.think : (base.think1 || base.think || pack.wink)];
           } else if (fPack?.think1 && fPack?.think2) {
@@ -1113,7 +1119,19 @@ function galleryTickStep(now: number): void {
       const tCfg = PERSONA_TEMPERAMENT[item.persona] || PERSONA_TEMPERAMENT.neon;
       const tierScale = tCfg.tier === 'turbo' ? 0.86 : (tCfg.tier === 'titan' ? 1.22 : 1.0);
       const keys = crispStageKeyframes(strip.cols);
-      if (keys.length >= 12) {
+      if (keys.length >= 15) {
+        const baseMs = item.stripAction === 'sleepy' ? 2800
+          : item.stripAction === 'idle' ? 2500
+            : item.stripAction === 'think' ? 2350
+              : item.stripAction === 'read' ? 2100
+                : item.stripAction === 'draw' ? 2100
+                  : item.stripAction === 'compact' ? 1950
+                    : item.stripAction === 'coding' ? 1650
+                      : item.stripAction === 'sew' ? 1750 : 1950;
+        const cyclicMs = Math.round(baseMs * tierScale);
+        const phase = (elapsed % cyclicMs) / cyclicMs;
+        drawGalleryStrip(item, strip, phase, true);
+      } else if (keys.length >= 12) {
         const baseMs = item.stripAction === 'sew' ? 880 : item.stripAction === 'coding' ? 920 : item.stripAction === 'bg' ? 1080 : 1020;
         const cyclicMs = Math.round(baseMs * tierScale);
         const phase = (elapsed % cyclicMs) / cyclicMs;
