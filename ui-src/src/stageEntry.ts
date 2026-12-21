@@ -410,6 +410,7 @@ interface GalleryAnimTile {
   frames: string[];
   every: number;
   visible: boolean;
+  lastDrawKey: string;
 }
 const runTileImgs: GalleryAnimTile[] = [];
 const tileElemToAnim = new WeakMap<Element, GalleryAnimTile>();
@@ -623,26 +624,33 @@ function refreshAllGallerySprites(): void {
     const pack = packForPersona(entry.persona);
     const base = PERSONA_SPRITES[entry.persona] || PERSONA_SPRITES.neon;
     const fPack = activeFestival !== 'normal' ? activeFestivalPack?.[entry.persona] : undefined;
+    const openIdle = pack.idle_open || pack.greet || pack.wink || SPRITES.wink;
     if (entry.mood === 'running') {
       const f = (fPack?.sew1 && fPack?.sew2)
         ? [fPack.sew1, fPack.sew2]
-        : ([base.sew1 || base.bg1, base.sew2 || base.bg2].filter(Boolean) as string[]);
-      entry.frames = f.length > 0 ? f : [pack.wink || SPRITES.wink];
+        : (activeFestival !== 'normal' && fPack)
+          ? ([fPack.laptop || fPack.greet || openIdle, fPack.greet || fPack.wink || openIdle].filter(Boolean) as string[])
+          : ([base.sew1 || base.bg1, base.sew2 || base.bg2].filter(Boolean) as string[]);
+      entry.frames = f.length > 0 ? f : [openIdle];
     } else if (entry.mood === 'handoff_commander' || entry.mood === 'handoff_executor') {
       entry.frames = handoffTurnaroundFrames(entry.persona, entry.mood);
     } else if (entry.mood === 'coding') {
       const f = (fPack?.coding1 && fPack?.coding2)
         ? [fPack.coding1, fPack.coding2]
-        : ([base.coding1 || base.laptop, base.coding2].filter(Boolean) as string[]);
-      entry.frames = f.length > 0 ? f : [pack.wink || SPRITES.wink];
+        : (activeFestival !== 'normal' && fPack?.laptop)
+          ? [fPack.laptop]
+          : ([base.coding1 || base.laptop, base.coding2].filter(Boolean) as string[]);
+      entry.frames = f.length > 0 ? f : [openIdle];
     } else if (entry.mood === 'reading') {
       const f = (fPack?.read1 && fPack?.read2)
         ? [fPack.read1, fPack.read2]
-        : ([base.read1 || base.read, base.read2].filter(Boolean) as string[]);
-      entry.frames = f.length > 0 ? f : [pack.wink || SPRITES.wink];
+        : (activeFestival !== 'normal' && fPack?.read)
+          ? [fPack.read]
+          : ([base.read1 || base.read, base.read2].filter(Boolean) as string[]);
+      entry.frames = f.length > 0 ? f : [openIdle];
     } else if (entry.mood === 'thinking') {
       if (entry.persona === 'neon') {
-        const pose = (activeFestival !== 'normal' && fPack?.think) ? fPack.think : (base.think1 || base.think || pack.wink || SPRITES.wink);
+        const pose = (activeFestival !== 'normal' && fPack?.think) ? fPack.think : (base.think1 || base.think || openIdle);
         entry.frames = [pose];
       } else if (activeFestival !== 'normal' && fPack?.think1 && fPack?.think2) {
         entry.frames = [fPack.think1, fPack.think2];
@@ -650,19 +658,24 @@ function refreshAllGallerySprites(): void {
         entry.frames = [fPack.think];
       } else {
         const f = [base.think1 || base.think, base.think2].filter(Boolean) as string[];
-        entry.frames = f.length > 0 ? f : [pack.wink || SPRITES.wink];
+        entry.frames = f.length > 0 ? f : [openIdle];
       }
     } else if (entry.mood === 'bg_tasks') {
-      entry.frames = [base.bg1, base.bg2].filter(Boolean) as string[];
+      entry.frames = (activeFestival !== 'normal' && fPack)
+        ? ([fPack.greet || openIdle, fPack.laptop || fPack.read || fPack.think || openIdle].filter(Boolean) as string[])
+        : ([base.bg1, base.bg2].filter(Boolean) as string[]);
     } else if (entry.mood === 'celebrate') {
       entry.frames = [pack.jump, pack.cheer || pack.greet].filter(Boolean) as string[];
     } else if (entry.mood === 'summoning') {
       entry.frames = [pack.summon1, pack.summon2].filter(Boolean) as string[];
     } else if (entry.mood === 'drawing') {
-      entry.frames = [base.draw1, base.draw2].filter(Boolean) as string[];
+      entry.frames = (activeFestival !== 'normal' && fPack)
+        ? ([fPack.greet || openIdle, fPack.laptop || fPack.read || openIdle].filter(Boolean) as string[])
+        : ([base.draw1, base.draw2].filter(Boolean) as string[]);
     } else if (entry.mood === 'compacting') {
       entry.frames = [pack.compact1, pack.compact2].filter(Boolean) as string[];
     }
+    entry.lastDrawKey = '';
     if (entry.frames.length > 0) entry.img.src = entry.frames[0];
   }
 }
@@ -919,7 +932,7 @@ function buildGallery(): void {
         const pushAnim = (stripAction: string | null, frameMs: number, frames: string[], every: number) => {
           const anim: GalleryAnimTile = {
             el: tile, img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood,
-            stripAction, frameMs, frames, every, visible: !hasIO,
+            stripAction, frameMs, frames, every, visible: !hasIO, lastDrawKey: '',
           };
           runTileImgs.push(anim);
           tileElemToAnim.set(tile, anim);
@@ -1040,47 +1053,44 @@ let galleryLastStepAt = 0;
 let galleryStartAt = 0;
 const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
+function crispStageKeyframes(cols: number): number[] {
+  if (cols === 24) return [0, 4, 8, 12, 16, 20];
+  if (cols === 20) return [0, 5, 10, 15];
+  if (cols === 16) return [0, 4, 8, 12];
+  if (cols === 9 || cols === 10) return [0, cols - 1];
+  return Array.from({ length: Math.max(1, cols) }, (_, i) => i);
+}
+
 function drawGalleryStrip(
-  ctx: CanvasRenderingContext2D,
+  item: GalleryAnimTile,
   entry: { img: HTMLImageElement; cols: number; cyclic: boolean },
-  f: number,
+  norm: number,
+  cyclic: boolean,
 ): void {
+  const ctx = item.ctx;
+  if (!ctx || !entry.img.naturalWidth || !entry.img.naturalHeight) return;
+  const keys = crispStageKeyframes(entry.cols);
+  let idx: number;
+  if (cyclic) {
+    const w = ((norm % 1) + 1) % 1;
+    idx = keys[Math.floor(w * keys.length) % keys.length];
+  } else {
+    const c = Math.max(0, Math.min(1, norm));
+    idx = keys[Math.round(c * (keys.length - 1))];
+  }
+  const key = `${entry.img.src}#${idx}`;
+  if (key === item.lastDrawKey) return;
+  item.lastDrawKey = key;
+
   const sw = entry.img.naturalWidth / entry.cols;
   const sh = entry.img.naturalHeight;
   const cw = ctx.canvas.width;
   const ch = ctx.canvas.height;
-  let i0: number, i1: number, frac: number;
-  if (entry.cyclic) {
-    const w = ((f % entry.cols) + entry.cols) % entry.cols;
-    i0 = Math.floor(w) % entry.cols;
-    i1 = (i0 + 1) % entry.cols;
-    frac = w - Math.floor(w);
-  } else {
-    const c = Math.max(0, Math.min(entry.cols - 1, f));
-    i0 = Math.floor(c);
-    i1 = Math.min(entry.cols - 1, i0 + 1);
-    frac = c - i0;
-  }
   ctx.clearRect(0, 0, cw, ch);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  if (frac <= 0.5 || i1 === i0) {
-    ctx.globalAlpha = 1;
-    ctx.drawImage(entry.img, i0 * sw, 0, sw, sh, 0, 0, cw, ch);
-    if (frac > 0.01 && i1 !== i0) {
-      ctx.globalAlpha = frac;
-      ctx.drawImage(entry.img, i1 * sw, 0, sw, sh, 0, 0, cw, ch);
-    }
-  } else {
-    ctx.globalAlpha = 1;
-    ctx.drawImage(entry.img, i1 * sw, 0, sw, sh, 0, 0, cw, ch);
-    const inv = 1 - frac;
-    if (inv > 0.01) {
-      ctx.globalAlpha = inv;
-      ctx.drawImage(entry.img, i0 * sw, 0, sw, sh, 0, 0, cw, ch);
-    }
-  }
   ctx.globalAlpha = 1;
+  ctx.drawImage(entry.img, idx * sw, 0, sw, sh, 0, 0, cw, ch);
 }
 
 function galleryTickStep(now: number): void {
@@ -1088,43 +1098,44 @@ function galleryTickStep(now: number): void {
     galleryRaf = null;
     return;
   }
-  if (now - galleryLastStepAt >= 16) {
-    galleryLastStepAt = now;
-    runTick += 1;
-    const elapsed = now - galleryStartAt;
-    let visibleCount = 0;
-    for (const item of runTileImgs) {
-      if (!item.visible) continue;
-      visibleCount += 1;
-      const strip = item.stripAction ? getStageStrip(item.persona, item.stripAction) : null;
-      if (strip && strip.ready && !strip.failed && item.ctx) {
-        item.canvas.classList.add('active');
-        item.img.style.opacity = '0';
-        if (strip.cyclic) {
-          const cyclicMs = Math.max(720, Math.round(item.frameMs * 4.5));
-          const phase = (elapsed % cyclicMs) / cyclicMs;
-          drawGalleryStrip(item.ctx, strip, phase * strip.cols);
-        } else {
-          const cycleMs = Math.max(360, item.frameMs * 2.4);
-          const phase = (elapsed % cycleMs) / cycleMs;
-          const u = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
-          drawGalleryStrip(item.ctx, strip, u * (strip.cols - 1));
-        }
+  galleryLastStepAt = now;
+  const elapsed = now - galleryStartAt;
+  let visibleCount = 0;
+  for (const item of runTileImgs) {
+    if (!item.visible) continue;
+    visibleCount += 1;
+    const strip = item.stripAction ? getStageStrip(item.persona, item.stripAction) : null;
+    if (strip && strip.ready && !strip.failed && item.ctx) {
+      item.canvas.classList.add('active');
+      item.img.style.opacity = '0';
+      const tCfg = PERSONA_TEMPERAMENT[item.persona] || PERSONA_TEMPERAMENT.neon;
+      const tierScale = tCfg.tier === 'turbo' ? 0.85 : (tCfg.tier === 'titan' ? 1.24 : 1.0);
+      const keys = crispStageKeyframes(strip.cols);
+      if (keys.length >= 4) {
+        const baseMs = item.stripAction === 'coding' ? 600 : item.stripAction === 'sew' ? 560 : item.stripAction === 'read' ? 840 : item.stripAction === 'draw' ? 780 : item.stripAction === 'compact' ? 760 : item.stripAction === 'think' ? 960 : 760;
+        const cyclicMs = Math.round(baseMs * tierScale);
+        const phase = (elapsed % cyclicMs) / cyclicMs;
+        drawGalleryStrip(item, strip, phase, true);
       } else {
-        item.canvas.classList.remove('active');
-        item.img.style.opacity = '';
-        const scaledEvery = Math.max(3, item.every * 4);
-        if (runTick % scaledEvery === 0) {
-          const idx = Math.floor(runTick / scaledEvery) % item.frames.length;
-          item.img.src = item.frames[idx];
-        }
+        const twoMs = Math.round((item.stripAction === 'sew' ? 480 : item.stripAction === 'bg' ? 740 : 680) * tierScale);
+        const phase = (elapsed % twoMs) / twoMs;
+        drawGalleryStrip(item, strip, phase < 0.5 ? 0 : 1, false);
+      }
+    } else {
+      item.canvas.classList.remove('active');
+      item.img.style.opacity = '';
+      if (item.frames.length > 1) {
+        const stepMs = Math.max(120, item.frameMs);
+        const idx = Math.floor(elapsed / stepMs) % item.frames.length;
+        const nextSrc = item.frames[idx];
+        if (nextSrc && item.img.src !== nextSrc) item.img.src = nextSrc;
       }
     }
-    if (visibleCount === 0) {
-      // No gallery tiles currently in viewport — pause rAF completely until IntersectionObserver wakes it!
-      galleryRaf = null;
-      return;
-    }
+  }
+  if (visibleCount === 0) {
+    // No gallery tiles currently in viewport — pause rAF completely until IntersectionObserver wakes it!
+    galleryRaf = null;
+    return;
   }
   galleryRaf = requestAnimationFrame(galleryTickStep);
 }
@@ -1263,14 +1274,14 @@ document.getElementById('btnPat')!.addEventListener('click', () => {
     bubble: isClaude
       ? (isZh ? '收到啦，能量满格 ✳' : 'Received, full energy ✳')
       : (isZh ? '呼噜呼噜~ 最喜欢摸头啦喵 ♡' : 'Purrr~ headpats are the best nya ♡'),
-    until: performance.now() + 2400,
+    until: performance.now() + 3000,
   };
   if (patResetTimer !== null) window.clearTimeout(patResetTimer);
   patResetTimer = window.setTimeout(() => {
     patResetTimer = null;
     tempMood = null;
     applyStagePreview(false);
-  }, 2450);
+  }, 3050);
   applyStagePreview(false);
   if (!canCallTools) return;
   void app

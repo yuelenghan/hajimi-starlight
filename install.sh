@@ -8,18 +8,34 @@ DATA_DIR="${HOME}/.gemini/antigravity/plugin_data/hajimi-starlight"
 echo "✦ Installing Hajimi Starlight to ${TARGET_DIR} ..."
 mkdir -p "${TARGET_DIR}" "${DATA_DIR}"
 
-# Copy files if installing from a separate clone directory
+# Copy runtime files only if installing from a separate clone directory
+# Excludes dev/doc/source-PNG artifacts (~12 MB saved in installed plugin directory)
 if [[ "$(cd "${SRC_DIR}" && pwd -P)" != "$(cd "${TARGET_DIR}" && pwd -P)" ]]; then
-  rsync -a \
+  rsync -a --delete \
     --exclude='.git' \
     --exclude='.data' \
     --exclude='.venv' \
     --exclude='bin' \
+    --exclude='docs' \
+    --exclude='tests' \
+    --exclude='ui-src' \
+    --exclude='assets/pet/personas' \
+    --exclude='assets/pet/*.png' \
+    --exclude='assets/pet/strips/neon/think.webp' \
+    --exclude='assets/chat-wallpaper.svg' \
     --exclude='__pycache__' \
     --exclude='*.pyc' \
     --exclude='.DS_Store' \
-    --exclude='ui-src/node_modules' \
     "${SRC_DIR}/" "${TARGET_DIR}/"
+  # Prune previously installed dev/doc/source-PNG artifacts (preserves .venv, .data, bin)
+  rm -rf \
+    "${TARGET_DIR}/docs" \
+    "${TARGET_DIR}/tests" \
+    "${TARGET_DIR}/ui-src" \
+    "${TARGET_DIR}/assets/pet/personas" \
+    "${TARGET_DIR}/assets/pet/strips/neon/think.webp" \
+    "${TARGET_DIR}/assets/chat-wallpaper.svg"
+  rm -f "${TARGET_DIR}/assets/pet/"*.png
 fi
 
 # Resolve Python 3 interpreter

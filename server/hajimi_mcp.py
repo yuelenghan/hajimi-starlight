@@ -351,7 +351,7 @@ def _ensure_overlay_started() -> None:
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
-            [str(bin_path), f"--data-dir={DATA_DIR}", f"--owner-pid={os.getpid()}"],
+            [str(bin_path), f"--plugin-root={PLUGIN_ROOT}", f"--data-dir={DATA_DIR}", f"--owner-pid={os.getpid()}"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

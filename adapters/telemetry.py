@@ -21,14 +21,25 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DATA_DIR = Path.home() / ".gemini/antigravity/plugin_data/hajimi-starlight"
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shared_io import (  # noqa: E402
+    DEFAULT_DATA_DIR,
+    atomic_write_json,
+    detect_transcript_phase as _detect_transcript_phase,
+    fetch_conversation_title_via_ls as _fetch_title_via_ls,
+    is_subagent_transcript as _is_subagent_transcript,
+    load_json,
+    read_annotation_full as _read_annotation_full,
+    read_annotation_metadata as _read_annotation_metadata,
+)
 DEFAULT_AGY_BIN = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
 USAGE_CACHE_TTL_SEC = 45.0
 TRANSIENT_STATES = {"celebrate", "happy", "greet", "surprised", "handoff_commander", "handoff_executor"}
@@ -93,24 +104,6 @@ STATE_BUBBLES_I18N: dict[str, dict[str, str]] = {
     },
 }
 STATE_BUBBLES = STATE_BUBBLES_I18N["en"]
-
-
-def load_json(path: Path) -> dict[str, Any]:
-    try:
-        if path.is_file():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except Exception:
-        pass
-    return {}
-
-
-def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def parse_iso_seconds(iso_str: str | None, now: float, lang: str = "en") -> tuple[float | None, str]:
@@ -255,7 +248,8 @@ def resolve_festival_state(
         outfit_mode = "auto"
 
     def _has_pack(fid: str) -> bool:
-        return (proot / "assets/pet/festivals" / f"{fid}.json").is_file()
+        fest_dir = proot / "assets/pet/festivals"
+        return (fest_dir / f"{fid}.json").is_file() or (fest_dir / f"{fid}.js").is_file()
 
     if orchestrator_role == "commander" and _has_pack("commander"):
         auto_target = "commander"
@@ -389,20 +383,6 @@ def _model_group_type(model_name: str) -> str:
 TITLE_CACHE_TTL_SEC = 45.0
 
 
-def _is_subagent_transcript(tp: Path | None) -> bool:
-    if not tp or not tp.is_file():
-        return False
-    try:
-        with tp.open("rb") as f:
-            first_line = f.readline(4096).decode("utf-8", errors="ignore").strip()
-        if not first_line:
-            return False
-        obj = json.loads(first_line)
-        return obj.get("type") == "SYSTEM_MESSAGE" or obj.get("source") == "SYSTEM"
-    except Exception:
-        return False
-
-
 def _extract_title_from_transcript(tp: Path | None) -> str:
     if not tp or not tp.is_file():
         return ""
@@ -426,70 +406,6 @@ def _extract_title_from_transcript(tp: Path | None) -> str:
     except Exception:
         return ""
     return ""
-
-
-def _fetch_title_via_ls(conv_id: str) -> str:
-    ls_addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
-    csrf = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
-    if not conv_id or not ls_addr or not csrf:
-        return ""
-    url = f"http://{ls_addr}/product.v1.ConversationService/GetConversation"
-    body = json.dumps({"conversationId": conv_id}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "x-antigravity-csrf-token": csrf,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=0.35) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        conv = data.get("conversation") if isinstance(data.get("conversation"), dict) else data
-        raw = str((conv.get("annotations") or {}).get("title") or "").strip()
-        if not raw:
-            raw = str((conv.get("state") or {}).get("summary") or "").strip()
-        return " ".join(raw.split())[:48]
-    except Exception:
-        return ""
-
-
-def _read_annotation_full(conv_id: str) -> tuple[bool | None, str, float, bool]:
-    """Read-only lookup of ~/.gemini/antigravity/annotations/<convId>.pbtxt for plan_execute, title, last_user_view_time & archived."""
-    if not conv_id:
-        return None, "", 0.0, False
-    ann_path = Path.home() / f".gemini/antigravity/annotations/{conv_id}.pbtxt"
-    if not ann_path.is_file():
-        return None, "", 0.0, False
-    try:
-        txt = ann_path.read_text(encoding="utf-8", errors="ignore")
-    except Exception:
-        return None, "", 0.0, False
-    is_pe = "plan_execute:true" in txt
-    title = ""
-    m = re.search(r'title:"((?:[^"\\]|\\.)*)"', txt)
-    if m:
-        raw = m.group(1)
-        try:
-            title = json.loads(f'"{raw}"')
-        except Exception:
-            title = raw.replace('\\"', '"').replace("\\\\", "\\")
-        title = " ".join(title.split())[:48]
-    last_view = 0.0
-    mv = re.search(r"last_user_view_time:\{\s*seconds:(\d+)(?:\s+nanos:(\d+))?", txt)
-    if mv:
-        last_view = float(mv.group(1)) + float(mv.group(2) or 0) * 1e-9
-    is_archived = bool(re.search(r"\barchived:true\b", txt))
-    return is_pe, title, last_view, is_archived
-
-
-def _read_annotation_metadata(conv_id: str) -> tuple[bool | None, str]:
-    """Read-only lookup of ~/.gemini/antigravity/annotations/<convId>.pbtxt for plan_execute & title."""
-    is_pe, title, _, _ = _read_annotation_full(conv_id)
-    return is_pe, title
 
 
 def _resolve_session_title(
@@ -577,19 +493,35 @@ def _clean_bg_summary(raw: Any, fallback: str = "后台任务") -> str:
 
 _SUB_CREATED_RE = re.compile(r"\ACreated At:[^\n]*\nCompleted At:[^\n]*\nCreated the following subagent:\s*\{[\s\S]*?\"conversationId\"\s*:\s*\"([0-9a-fA-F-]{32,48})\"")
 _SUB_SENDER_RE = re.compile(r"\[Message\][^\n]*?sender=([0-9a-fA-F-]{32,48})(?=[\s\]])")
-_SUB_TOOL_MAP: dict[str, tuple[str, str]] = {
-    "read_file": ("reading", "查看文件"),
-    "read_terminal": ("reading", "查看终端输出"),
-    "grep_search": ("reading", "搜索代码"),
-    "find_by_name": ("reading", "查找文件"),
-    "list_dir": ("reading", "查看目录"),
-    "edit_file": ("coding", "写代码"),
-    "write_file": ("coding", "写文件"),
-    "run_command": ("running", "运行任务"),
-    "generate_image": ("drawing", "画图中"),
-    "search_web": ("exploring", "上网搜索"),
-    "search_marketplace": ("exploring", "搜索插件"),
+_SUB_TOOL_MAP_I18N: dict[str, dict[str, tuple[str, str]]] = {
+    "en": {
+        "read_file": ("reading", "Reading"),
+        "read_terminal": ("reading", "Terminal"),
+        "grep_search": ("reading", "Searching"),
+        "find_by_name": ("reading", "Finding"),
+        "list_dir": ("reading", "Listing"),
+        "edit_file": ("coding", "Coding"),
+        "write_file": ("coding", "Writing"),
+        "run_command": ("running", "Running"),
+        "generate_image": ("drawing", "Drawing"),
+        "search_web": ("exploring", "Browsing"),
+        "search_marketplace": ("exploring", "Plugins"),
+    },
+    "zh": {
+        "read_file": ("reading", "查看文件"),
+        "read_terminal": ("reading", "查看终端输出"),
+        "grep_search": ("reading", "搜索代码"),
+        "find_by_name": ("reading", "查找文件"),
+        "list_dir": ("reading", "查看目录"),
+        "edit_file": ("coding", "写代码"),
+        "write_file": ("coding", "写文件"),
+        "run_command": ("running", "运行任务"),
+        "generate_image": ("drawing", "画图中"),
+        "search_web": ("exploring", "上网搜索"),
+        "search_marketplace": ("exploring", "搜索插件"),
+    },
 }
+_SUB_TOOL_MAP = _SUB_TOOL_MAP_I18N["en"]
 
 
 def _clean_sub_arg(raw: Any) -> str:
@@ -749,23 +681,29 @@ def _inspect_child_subagent(
     model_arg: str,
     fallback_model: str,
     cache: dict[str, Any],
+    lang: str = "en",
 ) -> tuple[str, str, str, float, bool]:
     """Read child subagent's own transcript.jsonl for exact live model, state, actionLabel & mtime."""
+    is_zh = lang == "zh"
+    sub_map = _SUB_TOOL_MAP_I18N.get(lang, _SUB_TOOL_MAP)
+    lbl_draw = "绘图中" if is_zh else "Drawing"
+    lbl_start = "启动中" if is_zh else "Starting"
+    lbl_work = "工作中" if is_zh else "Working"
     fb_model = _fallback_sub_model(type_name, model_arg, fallback_model)
     tp = _find_latest_transcript("", sid)
     is_img_gen = (type_name or "").strip().lower() == "image-generator"
     if not tp or not tp.is_file():
-        return fb_model, ("drawing" if is_img_gen else "working"), ("绘图中" if is_img_gen else "启动中"), 0.0, False
+        return fb_model, ("drawing" if is_img_gen else "working"), (lbl_draw if is_img_gen else lbl_start), 0.0, False
     try:
         st = tp.stat()
         ckey = f"child:{sid}"
-        sig = f"{st.st_size}:{st.st_mtime_ns}"
+        sig = f"{st.st_size}:{st.st_mtime_ns}:{lang}"
         cached = cache.get(ckey)
         if isinstance(cached, dict) and cached.get("sig") == sig:
             return (
                 str(cached.get("model") or fb_model),
                 str(cached.get("state") or "working"),
-                str(cached.get("label") or "工作中"),
+                str(cached.get("label") or lbl_work),
                 float(st.st_mtime),
                 False,
             )
@@ -777,7 +715,7 @@ def _inspect_child_subagent(
             chunk = f.read().decode("utf-8", errors="ignore")
         child_model = ""
         child_state = "drawing" if is_img_gen else "working"
-        child_label = "绘图中" if is_img_gen else "工作中"
+        child_label = lbl_draw if is_img_gen else lbl_work
         for line in reversed(chunk.splitlines()):
             if '"PLANNER_RESPONSE"' not in line:
                 continue
@@ -792,15 +730,15 @@ def _inspect_child_subagent(
             calls = obj.get("tool_calls") or []
             if calls and isinstance(calls[0], dict):
                 tn = str(calls[0].get("name") or "")
-                if tn in _SUB_TOOL_MAP:
-                    child_state, child_label = _SUB_TOOL_MAP[tn]
+                if tn in sub_map:
+                    child_state, child_label = sub_map[tn]
             if child_model:
                 break
         final_model = child_model or fb_model
         cache[ckey] = {"sig": sig, "model": final_model, "state": child_state, "label": child_label}
         return final_model, child_state, child_label, float(st.st_mtime), True
     except Exception:
-        return fb_model, "working", "工作中", 0.0, False
+        return fb_model, "working", lbl_work, 0.0, False
 
 
 def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
@@ -967,62 +905,6 @@ def _extract_selected_model_from_transcript(tp: Path | None, cache: dict[str, An
         return "", -1, False
 
 
-def _detect_transcript_phase(tp: Path | None) -> tuple[bool | None, bool, int]:
-    """Scan tail of transcript.jsonl for exact Plan-Execute phase marker (0-mismatch rules).
-
-    Returns (plan_mode_marker, has_any_plan_system_msg, latest_planner_step).
-    """
-    if not tp or not tp.is_file():
-        return None, False, -1
-    try:
-        size = tp.stat().st_size
-        with tp.open("rb") as f:
-            if size > 131072:
-                f.seek(size - 131072)
-            chunk = f.read().decode("utf-8", errors="ignore")
-        lines = chunk.splitlines()
-        if size > 131072 and lines:
-            lines = lines[1:]
-        plan_mode: bool | None = None
-        has_any_plan_sys = False
-        latest_planner_step = -1
-        for line in lines:
-            if not ('"USER_INPUT"' in line or '"SYSTEM_MESSAGE"' in line or '"GENERIC"' in line or '"PLANNER_RESPONSE"' in line):
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(obj, dict):
-                continue
-            t = obj.get("type")
-            c = str(obj.get("content") or "")
-            if t == "USER_INPUT":
-                plan_mode = True
-            elif t == "SYSTEM_MESSAGE":
-                if "Plan mode is on" in c or "Plan mode is off" in c:
-                    has_any_plan_sys = True
-                if "[plan review due]" in c or "Plan mode is off" in c:
-                    plan_mode = False
-                elif "Plan mode is on" in c:
-                    plan_mode = True
-            elif t == "GENERIC":
-                cs = c.rstrip()
-                if cs.endswith("Plan mode is off."):
-                    has_any_plan_sys = True
-                    plan_mode = False
-                elif cs.endswith("Plan mode is on."):
-                    has_any_plan_sys = True
-                    plan_mode = True
-            elif t == "PLANNER_RESPONSE":
-                si = obj.get("step_index")
-                if isinstance(si, int) and si > latest_planner_step:
-                    latest_planner_step = si
-        return (plan_mode if has_any_plan_sys else None), has_any_plan_sys, latest_planner_step
-    except Exception:
-        return None, False, -1
-
-
 def _is_valid_concrete_model(name: str) -> bool:
     low = (name or "").strip().lower()
     return bool(low and "orchestrator" not in low and low not in {"none", "auto"})
@@ -1092,9 +974,9 @@ def _resolve_orchestrator_info(
 
     if not orch_enabled:
         plan_mode = False
-    elif hook_event == "PostToolUse" and hook_tool == "exit_plan_mode":
+    elif (hook_event == "PostToolUse" and hook_tool == "exit_plan_mode") or str(entry.get("state") or "") == "handoff_executor":
         plan_mode = False
-    elif hook_event == "PostToolUse" and hook_tool == "enter_plan_mode":
+    elif (hook_event == "PostToolUse" and hook_tool == "enter_plan_mode") or str(entry.get("state") or "") == "handoff_commander":
         plan_mode = True
     elif plan_mode_marker is not None:
         plan_mode = plan_mode_marker
@@ -1127,7 +1009,7 @@ def _resolve_orchestrator_info(
 
 
 def _format_display_model_short(active_model: str, role: str = "solo", lang: str = "en") -> str:
-    short = _short_model_name(active_model)
+    short = _short_model_name(active_model, lang=lang)
     is_zh = lang == "zh"
     if role == "commander":
         return f"🎖️ {'指挥官' if is_zh else 'Commander'} · {short}"
@@ -1151,10 +1033,10 @@ def _resolve_persona_id(model_name: str) -> str:
     return "neon"
 
 
-def _short_model_name(model_name: str) -> str:
+def _short_model_name(model_name: str, lang: str = "en") -> str:
     raw = (model_name or "").strip()
     if not raw:
-        return "未知模型"
+        return "未知模型" if lang == "zh" else "Unknown"
     lower = raw.lower()
     if "claude" in lower:
         if "opus" in lower:
@@ -1183,12 +1065,13 @@ def _short_model_name(model_name: str) -> str:
     return raw[:18]
 
 
-def _compute_hook_state_from_record(state_data: dict[str, Any], now: float) -> dict[str, Any]:
+def _compute_hook_state_from_record(state_data: dict[str, Any], now: float, lang: str = "en") -> dict[str, Any]:
     data = dict(state_data) if isinstance(state_data, dict) else {}
+    bubbles = STATE_BUBBLES_I18N.get(lang, STATE_BUBBLES)
     updated_at = float(data.get("updatedAt") or 0.0)
     age_seconds = max(0.0, now - updated_at) if updated_at > 0 else 9999.0
     raw_state = str(data.get("state") or "idle")
-    bubble = str(data.get("bubble") or STATE_BUBBLES.get(raw_state, STATE_BUBBLES["idle"]))
+    bubble = str(data.get("bubble") or bubbles.get(raw_state, bubbles["idle"]))
     action_label = str(data.get("actionLabel") or "")
 
     last_work_state = str(data.get("lastWorkState") or "")
@@ -1201,33 +1084,44 @@ def _compute_hook_state_from_record(state_data: dict[str, Any], now: float) -> d
     settle_after = 0.0
     if updated_at <= 0:
         effective_state = "idle"
-        bubble = "准备就绪！发一条指令试试看喵~"
+        bubble = "准备就绪！发一条指令试试看喵~" if lang == "zh" else "Ready! Send a prompt to begin~"
     elif raw_state == "happy" and last_work_state in {"coding", "reading", "running", "exploring", "drawing", "working", "compacting", "summoning", "bg_tasks", "error"} and last_work_at > 0 and (now - last_work_at) <= WORK_LATCH_SECONDS:
         # Briefly latch a just-completed tool step (0.6s max) without ever masking real thinking!
         effective_state = last_work_state
         action_label = last_work_label or action_label
-        bubble = STATE_BUBBLES.get(last_work_state, bubble)
+        bubble = bubbles.get(last_work_state, bubble)
         if last_work_tool:
             data["toolName"] = last_work_tool
         settle_state = "idle"
         settle_after = round(max(0.15, WORK_LATCH_SECONDS - (now - last_work_at)), 2)
-    elif raw_state in {"handoff_commander", "handoff_executor"} and age_seconds > 2.4:
+    elif raw_state in {"handoff_commander", "handoff_executor"} and age_seconds > 3.2:
         effective_state = "thinking"
-        bubble = STATE_BUBBLES["thinking"]
+        bubble = bubbles["thinking"]
         settle_state = ""
         settle_after = 0.0
-    elif raw_state in {"handoff_commander", "handoff_executor"} and age_seconds <= 2.4:
+    elif raw_state in {"handoff_commander", "handoff_executor"} and age_seconds <= 3.2:
         settle_state = "thinking"
-        settle_after = round(max(0.2, 2.4 - age_seconds), 2)
+        settle_after = round(max(0.2, 3.2 - age_seconds), 2)
     elif raw_state in TRANSIENT_STATES and age_seconds > 4.5:
         effective_state = "idle"
-        bubble = STATE_BUBBLES["idle"]
+        bubble = bubbles["idle"]
     elif raw_state in TRANSIENT_STATES and age_seconds <= 4.5:
         settle_state = "idle"
         settle_after = round(max(0.2, 4.5 - age_seconds), 2)
+    elif str(data.get("event") or "") == "PostToolUse" and raw_state in ACTIVE_STATES and raw_state not in {"error", "bg_tasks", "compacting"}:
+        # Tool already completed; if no next PreToolUse/PreInvocation arrives within 12s, settle accurately to idle
+        if age_seconds > 12.0:
+            effective_state = "idle"
+            bubble = bubbles["idle"]
+        else:
+            settle_state = "idle"
+            settle_after = round(max(0.5, 12.0 - age_seconds), 2)
+    elif raw_state == "thinking" and age_seconds > 90.0:
+        effective_state = "idle"
+        bubble = bubbles["idle"]
     if updated_at > 0 and age_seconds > 120.0:
         effective_state = "sleepy"
-        bubble = STATE_BUBBLES["sleepy"]
+        bubble = bubbles["sleepy"]
         settle_state = ""
         settle_after = 0.0
     elif effective_state == "idle" and updated_at > 0 and age_seconds <= 120.0:
@@ -1311,6 +1205,36 @@ def _parse_iso_timestamp(iso_str: str | None) -> float:
         return 0.0
 
 
+def _hex_luminance(hex_color: str) -> float | None:
+    s = str(hex_color or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) < 6 or not re.fullmatch(r"[0-9a-fA-F]{6,8}", s):
+        return None
+    r = int(s[0:2], 16) / 255.0
+    g = int(s[2:4], 16) / 255.0
+    b = int(s[4:6], 16) / 255.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _antigravity_app_storage_path() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Antigravity/app_storage.json"
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData/Roaming")
+        return Path(appdata) / "Antigravity/app_storage.json"
+    xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(xdg) / "Antigravity/app_storage.json"
+
+
+def _detect_mode_from_app_storage(storage: dict[str, Any]) -> str | None:
+    bg = str(storage.get("hubSurfaceBackgroundColor") or "").strip()
+    lum = _hex_luminance(bg)
+    if lum is not None:
+        return "light" if lum >= 0.45 else "dark"
+    return None
+
+
 def read_antigravity_theme() -> dict[str, Any]:
     """Read-only lookup of Antigravity's active theme mode and palette."""
     dark_default = {
@@ -1328,16 +1252,28 @@ def read_antigravity_theme() -> dict[str, Any]:
     cfg_path = Path.home() / ".gemini/config/config.json"
     cfg = load_json(cfg_path)
     us = cfg.get("userSettings") if isinstance(cfg.get("userSettings"), dict) else {}
+    raw_dark = us.get("pluginThemeDark") if isinstance(us.get("pluginThemeDark"), dict) else {}
+    raw_light = us.get("pluginThemeLight") if isinstance(us.get("pluginThemeLight"), dict) else {}
+
     raw_mode = str(us.get("themeMode") or "").upper()
     if raw_mode == "THEME_MODE_DARK":
         mode = "dark"
     elif raw_mode == "THEME_MODE_LIGHT":
         mode = "light"
     else:
-        mode = "system"
-
-    raw_dark = us.get("pluginThemeDark") if isinstance(us.get("pluginThemeDark"), dict) else {}
-    raw_light = us.get("pluginThemeLight") if isinstance(us.get("pluginThemeLight"), dict) else {}
+        # When themeMode is omitted (Antigravity default dark) or THEME_MODE_SYSTEM,
+        # inspect Antigravity's live Electron surface background in app_storage.json
+        # so the companion always matches Antigravity's actual rendered dark/light mode.
+        app_storage = load_json(_antigravity_app_storage_path())
+        live_mode = _detect_mode_from_app_storage(app_storage)
+        if live_mode in ("dark", "light"):
+            mode = live_mode
+        elif raw_mode == "THEME_MODE_SYSTEM":
+            mode = "system"
+        elif raw_dark and not raw_light:
+            mode = "dark"
+        else:
+            mode = "system"
 
     dark = {
         "background": str(raw_dark.get("background") or dark_default["background"]),
@@ -1389,6 +1325,9 @@ def read_context_metrics(hook_state: dict[str, Any], config: dict[str, Any]) -> 
         latest_planner_usage: dict[str, Any] | None = None
         latest_any_usage: dict[str, Any] | None = None
         latest_non_cp_step = 0
+        latest_entry_type = ""
+        latest_entry_at = 0.0
+        latest_planner_has_tools: bool | None = None
         latest_cp_step = 0
         latest_cp_status = ""
         compacted_at = 0.0
@@ -1410,6 +1349,11 @@ def read_context_metrics(hook_state: dict[str, Any], config: dict[str, Any]) -> 
                 ostep = int(obj.get("step_index") or 0)
                 if need_non_cp and otype in {"PLANNER_RESPONSE", "GENERIC", "USER_INPUT"} and ostep > 0:
                     latest_non_cp_step = ostep
+                    latest_entry_type = otype
+                    latest_entry_at = _parse_iso_timestamp(obj.get("created_at"))
+                    if otype == "PLANNER_RESPONSE":
+                        tc = obj.get("tool_calls")
+                        latest_planner_has_tools = bool(isinstance(tc, list) and len(tc) > 0)
                 if latest_cp_step == 0 and otype == "CHECKPOINT":
                     latest_cp_step = ostep or 1
                     latest_cp_status = str(obj.get("status") or "").upper()
@@ -1470,6 +1414,9 @@ def read_context_metrics(hook_state: dict[str, Any], config: dict[str, Any]) -> 
             "checkpointStep": latest_cp_step,
             "checkpointStatus": latest_cp_status,
             "hasStepAfterCheckpoint": has_after_cp,
+            "latestEntryType": latest_entry_type,
+            "latestEntryAt": round(latest_entry_at, 3),
+            "latestPlannerHasTools": latest_planner_has_tools,
         }
     except Exception as exc:
         return {
@@ -1502,7 +1449,7 @@ def _select_group(groups: list[dict[str, Any]], model_name: str) -> dict[str, An
     return groups[0]
 
 
-def _extract_bucket(bucket: dict[str, Any] | None, now: float) -> dict[str, Any]:
+def _extract_bucket(bucket: dict[str, Any] | None, now: float, lang: str = "en") -> dict[str, Any]:
     if not bucket:
         return {
             "available": False,
@@ -1516,7 +1463,7 @@ def _extract_bucket(bucket: dict[str, Any] | None, now: float) -> dict[str, Any]
     frac = float(bucket.get("remaining_fraction") if bucket.get("remaining_fraction") is not None else 0.0)
     frac = max(0.0, min(1.0, frac))
     reset_time = str(bucket.get("reset_time") or "")
-    rem_sec, rem_text = parse_iso_seconds(reset_time, now)
+    rem_sec, rem_text = parse_iso_seconds(reset_time, now, lang=lang)
     return {
         "available": True,
         "id": str(bucket.get("id") or ""),
@@ -1557,6 +1504,7 @@ def read_quota_metrics(
     config: dict[str, Any],
     now: float,
     force_refresh: bool = False,
+    lang: str = "en",
 ) -> dict[str, Any]:
     # Optional custom quota adapter file
     custom_file = str(config.get("customQuotaFile") or "").strip()
@@ -1568,8 +1516,8 @@ def read_quota_metrics(
                 "source": f"customQuotaFile ({Path(custom_file).name})",
                 "groupName": str(custom_data.get("groupName") or "Custom"),
                 "fetchedAt": round(float(custom_data.get("fetchedAt") or now), 3),
-                "fiveHour": _extract_bucket(custom_data.get("fiveHour"), now),
-                "weekly": _extract_bucket(custom_data.get("weekly"), now),
+                "fiveHour": _extract_bucket(custom_data.get("fiveHour"), now, lang=lang),
+                "weekly": _extract_bucket(custom_data.get("weekly"), now, lang=lang),
                 "allGroups": [],
             }
 
@@ -1619,7 +1567,7 @@ def read_quota_metrics(
         buckets_out = {}
         for b in g.get("buckets") or []:
             w = str(b.get("window") or "")
-            buckets_out[w] = _extract_bucket(b, now)
+            buckets_out[w] = _extract_bucket(b, now, lang=lang)
         all_groups_summary.append({"name": str(g.get("name") or ""), "buckets": buckets_out})
 
     return {
@@ -1627,8 +1575,8 @@ def read_quota_metrics(
         "source": source,
         "groupName": str((active_group or {}).get("name") or ""),
         "fetchedAt": round(fetched_at, 3),
-        "fiveHour": _extract_bucket(five_h_bucket, now),
-        "weekly": _extract_bucket(weekly_bucket, now),
+        "fiveHour": _extract_bucket(five_h_bucket, now, lang=lang),
+        "weekly": _extract_bucket(weekly_bucket, now, lang=lang),
         "allGroups": all_groups_summary,
     }
 
@@ -1769,8 +1717,24 @@ def build_snapshot(
         active_raw = raw_state_file
         pinned_id = ""
 
-    hook_state = _compute_hook_state_from_record(active_raw, now)
+    hook_state = _compute_hook_state_from_record(active_raw, now, lang=lang)
     context = read_context_metrics(hook_state, config)
+
+    # Reconcile stale active state against ground-truth transcript.jsonl:
+    # If the very last transcript entry is a final PLANNER_RESPONSE with zero tool calls
+    # written after the last hook (e.g. Stop hook was skipped/missed), settle accurately to idle.
+    if (
+        hook_state["effectiveState"] in ACTIVE_STATES
+        and hook_state["effectiveState"] not in {"bg_tasks", "compacting", "error", "handoff_commander", "handoff_executor"}
+        and context.get("latestEntryType") == "PLANNER_RESPONSE"
+        and context.get("latestPlannerHasTools") is False
+        and float(context.get("latestEntryAt") or 0.0) >= (hook_state["updatedAt"] - 1.5)
+        and hook_state["ageSeconds"] > 4.0
+    ):
+        hook_state["effectiveState"] = "idle"
+        hook_state["bubble"] = bubbles_map["idle"]
+        hook_state["settleState"] = "sleepy"
+        hook_state["settleAfterSeconds"] = round(max(1.0, 120.0 - hook_state["ageSeconds"]), 2)
 
     # Cached read-only lookup of user's explicit Model Selection & live Orchestrator phase from transcript.jsonl + annotations
     model_cache_path = ddir / MODEL_CACHE_NAME
@@ -1834,8 +1798,8 @@ def build_snapshot(
         and ctx_ratio_live >= 0.94
         and hook_state["ageSeconds"] <= 90.0
     )
-    # Only show brief post-checkpoint beat (<= 2.5s) if NO next step has started yet
-    is_just_landed_cp = (not has_after) and isinstance(seen_age, (int, float)) and 0.0 <= seen_age <= 2.5
+    # Only show brief post-checkpoint beat (<= 3.2s) if NO next step has started yet
+    is_just_landed_cp = (not has_after) and isinstance(seen_age, (int, float)) and 0.0 <= seen_age <= 3.2
     if (is_live_cp or is_auto_compacting_now or is_just_landed_cp) and hook_state["effectiveState"] != "error":
         prev_eff = hook_state["effectiveState"]
         hook_state["effectiveState"] = "compacting"
@@ -1851,7 +1815,7 @@ def build_snapshot(
                 else ("thinking" if hook_state["rawState"] in {"thinking", "compacting"} else ("bg_tasks" if bg_finite_count > 0 else "idle"))
             )
             hook_state["settleState"] = fallback_settle
-            hook_state["settleAfterSeconds"] = round(max(0.5, 2.5 - (seen_age or 0.0)), 2)
+            hook_state["settleAfterSeconds"] = round(max(0.5, 3.2 - (seen_age or 0.0)), 2)
 
     # Elevate or keep active Background Task Conductor state when real background tasks are running
     if bg_task_count > 0:
@@ -1894,10 +1858,14 @@ def build_snapshot(
         active_model=active_model,
         lang=lang,
     )
+    if orch_info["enabled"] and not _is_valid_concrete_model(active_model):
+        role_model = orch_info["plannerModel"] if orch_info["role"] == "commander" else orch_info["executorModel"]
+        if _is_valid_concrete_model(role_model):
+            active_model = role_model
     ctx_model = str(context.get("model") or "")
     quota_model = ctx_model if ctx_model and _model_group_type(ctx_model) == _model_group_type(active_model) else active_model
     active_persona_id = _resolve_persona_id(active_model)
-    quota = read_quota_metrics(ddir, quota_model, config, now, force_refresh=force_refresh_quota)
+    quota = read_quota_metrics(ddir, quota_model, config, now, force_refresh=force_refresh_quota, lang=lang)
     mood, alerts, alert_bubble = compute_alerts(hook_state["effectiveState"], context, quota, lang=lang)
     theme_info = read_antigravity_theme()
 
@@ -1908,7 +1876,7 @@ def build_snapshot(
     sessions_list = []
     active_title = ""
     for cid, entry in kept_items:
-        s_hook = _compute_hook_state_from_record(entry, now)
+        s_hook = _compute_hook_state_from_record(entry, now, lang=lang)
         s_ctx = read_context_metrics(s_hook, config)
         s_tp = _find_latest_transcript(s_hook.get("transcriptPath", ""), cid)
         if cid == active_conv_id:
@@ -2028,7 +1996,7 @@ def build_snapshot(
         s_role = str(sentry.get("role") or "")
         s_marg = str(sentry.get("modelArg") or "")
         s_model, s_state, s_label, child_mtime, ch_dirty = _inspect_child_subagent(
-            sid, s_type, s_marg, active_model, sub_cache
+            sid, s_type, s_marg, active_model, sub_cache, lang=lang
         )
         if ch_dirty:
             sub_cache_dirty = True
@@ -2036,7 +2004,7 @@ def build_snapshot(
         age = max(0.0, now - s_upd) if s_upd > 0 else 0.0
         if s_upd > 0 and age > 600.0:
             continue
-        short_label = (s_role[:6] if s_role else s_label) if s_label == "工作中" else s_label
+        short_label = (s_role[:8] if s_role else s_label) if s_label in ("工作中", "Working") else s_label
         sub_candidates.append(
             {
                 "conversationId": str(sid),
@@ -2058,7 +2026,7 @@ def build_snapshot(
     newest_sub_started = max((float(x["startedAt"]) for x in sub_candidates), default=0.0)
     if (
         newest_sub_started > 0.0
-        and 0.0 <= (now - newest_sub_started) <= 1.2
+        and 0.0 <= (now - newest_sub_started) <= 3.0
         and hook_state["effectiveState"] in {"thinking", "working", "exploring", "idle"}
     ):
         hook_state["effectiveState"] = "summoning"
@@ -2066,7 +2034,7 @@ def build_snapshot(
         bubble = bubbles_map["summoning"]
         mood = "summoning"
         hook_state["settleState"] = "working"
-        hook_state["settleAfterSeconds"] = 1.2
+        hook_state["settleAfterSeconds"] = round(max(0.3, 3.0 - (now - newest_sub_started)), 2)
 
     active_subagents = sub_candidates[:8]
     for item in active_subagents:
@@ -2115,19 +2083,69 @@ def build_snapshot(
     }
 
 
+def handle_serve_request(ddir: Path, req: dict[str, Any]) -> dict[str, Any]:
+    """Handle one persistent NDJSON request and return the resulting snapshot."""
+    cmd = str(req.get("cmd") or "snapshot").strip().lower()
+    force_refresh = False
+    if cmd == "snapshot":
+        force_refresh = bool(req.get("refresh"))
+    elif cmd == "set_bubble":
+        set_show_bubble(ddir, bool(req.get("value")))
+    elif cmd == "set_always_on_top":
+        set_always_on_top(ddir, bool(req.get("value")))
+    elif cmd == "pin_session":
+        set_pinned_conversation(ddir, str(req.get("value") or ""))
+    elif cmd == "set_outfit":
+        set_outfit_mode(ddir, str(req.get("value") or "auto"))
+    elif cmd == "set_lang":
+        set_lang(ddir, str(req.get("value") or "en"))
+    elif cmd == "interact":
+        record_interaction(ddir, str(req.get("value") or "pat"))
+    else:
+        raise ValueError(f"unknown cmd: {cmd}")
+    return build_snapshot(data_dir=ddir, force_refresh_quota=force_refresh)
+
+
+def serve_ndjson_loop(ddir: Path) -> None:
+    """Long-lived NDJSON stdin/stdout telemetry worker to avoid repeated Python cold-starts."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise ValueError("request must be a JSON object")
+            if str(req.get("cmd") or "").strip().lower() == "quit":
+                sys.stdout.write('{"ok":true,"quit":true}\n')
+                sys.stdout.flush()
+                break
+            snap = handle_serve_request(ddir, req)
+            sys.stdout.write(json.dumps(snap, ensure_ascii=False, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+        except Exception as exc:
+            err = {"error": f"{type(exc).__name__}: {exc}"}
+            sys.stdout.write(json.dumps(err, ensure_ascii=False, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Hajimi Starlight real-data telemetry snapshot")
     parser.add_argument("--data-dir", dest="data_dir", default="")
+    parser.add_argument("--serve", action="store_true", help="Run persistent NDJSON stdin/stdout worker loop")
     parser.add_argument("--refresh", action="store_true", help="Force refresh agy usage cache")
-    parser.add_argument("--set-bubble", dest="set_bubble", choices=["true", "false"], default="", help="Persist overhead Chinese bubble visibility")
+    parser.add_argument("--set-bubble", dest="set_bubble", choices=["true", "false"], default="", help="Persist overhead status bubble visibility")
     parser.add_argument("--set-always-on-top", dest="set_always_on_top", choices=["true", "false"], default="", help="Persist global always-on-top overlay mode")
     parser.add_argument("--pin-session", dest="pin_session", default=None, help="Pin conversationId to follow, or 'auto' to unpin")
-    parser.add_argument("--set-outfit", dest="set_outfit", default="", help="Persist festival outfit mode (auto/normal/christmas/spring/midautumn/halloween)")
+    parser.add_argument("--set-outfit", dest="set_outfit", default="", help="Persist festival outfit mode (auto/normal/commander/christmas/spring/midautumn/halloween)")
     parser.add_argument("--set-lang", dest="set_lang", choices=["en", "zh"], default="", help="Persist UI language (en/zh)")
     parser.add_argument("--interact", dest="interact", default="", help="Record direct pet interaction (pet/pat/poke/tap/feed/play)")
     args = parser.parse_args()
     raw = (args.data_dir or os.environ.get("PLUGIN_DATA") or "").strip()
     ddir = Path(raw) if raw and "${" not in raw else DEFAULT_DATA_DIR
+    if args.serve:
+        serve_ndjson_loop(ddir)
+        return
     if args.set_bubble:
         set_show_bubble(ddir, args.set_bubble == "true")
     if args.set_always_on_top:

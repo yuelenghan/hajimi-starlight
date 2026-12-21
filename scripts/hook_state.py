@@ -13,11 +13,20 @@ import os
 import re
 import sys
 import time
-import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-DEFAULT_DATA_DIR = Path.home() / ".gemini/antigravity/plugin_data/hajimi-starlight"
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PLUGIN_ROOT / "adapters"))
+from shared_io import (  # noqa: E402
+    DEFAULT_DATA_DIR,
+    atomic_write_json,
+    detect_transcript_phase,
+    fetch_conversation_title_via_ls as fetch_conversation_title,
+    is_subagent_transcript,
+    load_json,
+    read_annotation_metadata as _read_annotation_plan_execute,
+)
 
 TOOL_LABELS = {
     "read_file": "Reading file",
@@ -60,77 +69,11 @@ def _is_drawing_tool(name: str) -> bool:
     return "image" in low and any(k in low for k in ("generate", "draw", "paint", "edit_image"))
 
 
-def _read_annotation_plan_execute(conv_id: str) -> tuple[bool | None, str]:
-    if not conv_id:
-        return None, ""
-    ann_path = Path.home() / f".gemini/antigravity/annotations/{conv_id}.pbtxt"
-    if not ann_path.is_file():
-        return None, ""
-    try:
-        txt = ann_path.read_text(encoding="utf-8", errors="ignore")
-    except Exception:
-        return None, ""
-    is_pe = "plan_execute:true" in txt
-    title = ""
-    m = re.search(r'title:"((?:[^"\\]|\\.)*)"', txt)
-    if m:
-        raw = m.group(1)
-        try:
-            title = json.loads(f'"{raw}"')
-        except Exception:
-            title = raw.replace('\\"', '"').replace("\\\\", "\\")
-        title = " ".join(title.split())[:48]
-    return is_pe, title
-
-
 def _scan_transcript_plan_mode(tp_str: str) -> bool | None:
     if not tp_str:
         return None
-    tp = Path(tp_str).expanduser()
-    if not tp.is_file():
-        return None
-    try:
-        size = tp.stat().st_size
-        with tp.open("rb") as f:
-            if size > 65536:
-                f.seek(size - 65536)
-            chunk = f.read().decode("utf-8", errors="ignore")
-        lines = chunk.splitlines()
-        if size > 65536 and lines:
-            lines = lines[1:]
-        plan_mode: bool | None = None
-        has_plan_marker = False
-        for line in lines:
-            if not ('"USER_INPUT"' in line or '"SYSTEM_MESSAGE"' in line or '"GENERIC"' in line):
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(obj, dict):
-                continue
-            t = obj.get("type")
-            c = str(obj.get("content") or "")
-            if t == "USER_INPUT":
-                plan_mode = True
-            elif t == "SYSTEM_MESSAGE":
-                if "[plan review due]" in c or "Plan mode is off" in c:
-                    has_plan_marker = True
-                    plan_mode = False
-                elif "Plan mode is on" in c:
-                    has_plan_marker = True
-                    plan_mode = True
-            elif t == "GENERIC":
-                cs = c.rstrip()
-                if cs.endswith("Plan mode is off."):
-                    has_plan_marker = True
-                    plan_mode = False
-                elif cs.endswith("Plan mode is on."):
-                    has_plan_marker = True
-                    plan_mode = True
-        return plan_mode if has_plan_marker else None
-    except Exception:
-        return None
+    plan_mode, _, _ = detect_transcript_phase(Path(tp_str).expanduser(), tail_bytes=65536)
+    return plan_mode
 
 
 def _is_subagent_session(
@@ -152,17 +95,7 @@ def _is_subagent_session(
         p = Path.home() / f".gemini/antigravity/brain/{conv_id}/.system_generated/logs/transcript.jsonl"
         if p.is_file():
             tp = p
-    if tp is None:
-        return False
-    try:
-        with tp.open("rb") as f:
-            first_line = f.readline(4096).decode("utf-8", errors="ignore").strip()
-        if not first_line:
-            return False
-        obj = json.loads(first_line)
-        return obj.get("type") == "SYSTEM_MESSAGE" or obj.get("source") == "SYSTEM"
-    except Exception:
-        return False
+    return is_subagent_transcript(tp)
 
 
 def map_event(payload: dict, prev_work_state: str = "", prev_work_label: str = "") -> tuple[str, str, str, str]:
@@ -171,98 +104,57 @@ def map_event(payload: dict, prev_work_state: str = "", prev_work_label: str = "
     tool_name = str(tool_call.get("name") or "").strip()[:48]
     error_val = payload.get("error")
     term_reason = str(payload.get("terminationReason") or "").strip()
-    label = TOOL_LABELS.get(tool_name, tool_name or "执行操作")
+    label = TOOL_LABELS.get(tool_name, tool_name or "Working")
 
     if event == "SessionStart":
-        return "greet", "新会话开始啦 ✦", "", "打招呼"
+        return "greet", "New session started ✦", "", "Greeting"
     if event == "PreInvocation":
         last_user = str(payload.get("lastUserInput") or "").strip().lower()
         if last_user.startswith("/compact"):
-            return "compacting", "正在压缩上下文 ✦", "", "压缩上下文"
-        return "thinking", "正在思考…", "", "思考中"
+            return "compacting", "Compacting context ✦", "", "Compacting"
+        return "thinking", "Thinking…", "", "Thinking"
     if event == "PreToolUse":
         if "compact" in tool_name.lower():
-            return "compacting", "正在压缩上下文 ✦", tool_name, "压缩上下文"
+            return "compacting", "Compacting context ✦", tool_name, "Compacting"
         if tool_name in THINKING_TOOLS:
-            return "thinking", f"正在{label}…", tool_name, label
+            return "thinking", f"{label}…", tool_name, label
         if tool_name == "ask_question":
-            return "greet", "等你确认中 ✦", tool_name, label
+            return "idle", "Waiting for you ✦", tool_name, label
+        if tool_name == "manage_task":
+            return "bg_tasks", "Managing tasks ⚙️", tool_name, label
         if tool_name in READING_TOOLS or tool_name.startswith("view_"):
-            return "reading", f"正在{label} 📖", tool_name, label
+            return "reading", f"{label} 📖", tool_name, label
         if tool_name in CODING_TOOLS or tool_name.startswith(("multi_replace_", "replace_")):
-            return "coding", f"正在{label} ⌨️", tool_name, label
+            return "coding", f"{label} ⌨️", tool_name, label
         if tool_name == "run_command":
-            return "running", "正在运行任务 ⚙️", tool_name, "运行任务"
+            return "running", "Running task ⚙️", tool_name, "Running task"
         if tool_name in SUMMON_TOOLS:
-            return "summoning", "正在召唤分身 ✦", tool_name, "召唤分身"
+            return "summoning", "Summoning clones ✦", tool_name, "Summoning"
         if _is_drawing_tool(tool_name):
-            return "drawing", "正在画图 🎨", tool_name, "画图中"
+            return "drawing", "Drawing art 🎨", tool_name, "Drawing art"
         if tool_name in EXPLORING_TOOLS or tool_name.startswith("browser"):
-            return "exploring", f"正在{label} 🔭", tool_name, label
-        return "working", f"正在{label} ⚙️", tool_name, label
+            return "exploring", f"{label} 🔭", tool_name, label
+        return "working", f"{label} ⚙️", tool_name, label
     if event == "PostToolUse":
         if error_val:
-            return "error", f"{label}出错了 💦", tool_name, f"{label}出错"
+            return "error", f"{label} failed 💦", tool_name, f"{label} failed"
         # Stay in the active work state mid-burst instead of flashing happy after every quick tool call
         keep_state = prev_work_state or "working"
         keep_label = prev_work_label or label
-        return keep_state, f"正在{keep_label}", tool_name, keep_label
+        return keep_state, keep_label, tool_name, keep_label
     if event == "PostInvocation":
-        return "thinking", "正在思考…", "", "思考中"
+        # PostInvocation fires ~80ms before PreToolUse or Stop; preserve the active work state
+        # instead of injecting a false 3s "thinking" transition right before completion/tool execution.
+        keep_state = prev_work_state or "thinking"
+        keep_label = prev_work_label or "Thinking"
+        return keep_state, keep_label, "", keep_label
     if event == "Stop":
         if term_reason == "ERROR" or error_val:
-            return "error", "执行出错了 💦", "", "出错了"
+            return "error", "Something went wrong 💦", "", "Error"
         if term_reason == "USER_CANCELED":
-            return "surprised", "已手动停止 🐾", "", "已停止"
-        return "celebrate", "任务全部完成 🎉", "", "全部完成"
-    return "idle", "待机休息中~", tool_name, "待机"
-
-
-def load_json(path: Path) -> dict:
-    try:
-        if path.is_file():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-    except Exception:
-        pass
-    return {}
-
-
-def fetch_conversation_title(conv_id: str) -> str:
-    ls_addr = (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
-    csrf = (os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
-    if not conv_id or not ls_addr or not csrf:
-        return ""
-    url = f"http://{ls_addr}/product.v1.ConversationService/GetConversation"
-    body = json.dumps({"conversationId": conv_id}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "x-antigravity-csrf-token": csrf,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=0.35) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        conv = data.get("conversation") if isinstance(data.get("conversation"), dict) else data
-        raw = str((conv.get("annotations") or {}).get("title") or "").strip()
-        if not raw:
-            raw = str((conv.get("state") or {}).get("summary") or "").strip()
-        return " ".join(raw.split())[:48]
-    except Exception:
-        return ""
-
-
-def atomic_write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, path)
+            return "surprised", "Stopped manually 🐾", "", "Stopped"
+        return "celebrate", "All tasks complete 🎉", "", "Complete"
+    return "idle", "Idle~", tool_name, "Idle"
 
 
 @contextmanager
@@ -339,7 +231,7 @@ def _extract_spawned_subagents(payload: dict, parent_id: str, now: float) -> lis
                 "state": "drawing" if is_img_gen else "thinking",
                 "typeName": type_str,
                 "role": role_str,
-                "actionLabel": "绘图中" if is_img_gen else (role_str[:10] or "启动中"),
+                "actionLabel": "Drawing" if is_img_gen else (role_str[:10] or "Starting"),
                 "toolName": "",
                 "modelArg": model_arg,
                 "modelName": model_arg,
@@ -453,7 +345,7 @@ def main() -> None:
                     else:
                         if type_keep.lower() == "image-generator" and s_state not in {"error", "surprised"}:
                             s_state = "drawing"
-                            s_label = "绘图中"
+                            s_label = "Drawing"
                         last_ws = str(prev_sub.get("lastWorkState") or "")
                         last_wl = str(prev_sub.get("lastWorkLabel") or "")
                         if event_name == "PreToolUse":
@@ -512,8 +404,8 @@ def main() -> None:
                 and state != "error"
             ):
                 state = "compacting"
-                action_label = "压缩上下文"
-                bubble = "正在压缩上下文 ✦"
+                action_label = "Compacting"
+                bubble = "Compacting context ✦"
 
             prev_tool_count = prev_sess.get("toolCount", 0)
             tool_count = int(prev_tool_count) if isinstance(prev_tool_count, (int, float)) else 0
@@ -572,14 +464,14 @@ def main() -> None:
                 orch_phase = "executor"
                 orch_enabled = True
                 state = "handoff_executor"
-                bubble = "方案就绪！移交执行者 ⚡"
-                action_label = "移交执行者"
+                bubble = "Handing off to Executor ⚡"
+                action_label = "To Executor"
             elif event_name == "PostToolUse" and raw_tool_name == "enter_plan_mode" and not payload.get("error"):
                 orch_phase = "commander"
                 orch_enabled = True
                 state = "handoff_commander"
-                bubble = "汇报完毕！移交指挥官 🎖️"
-                action_label = "移交指挥官"
+                bubble = "Handing off to Commander 🎖️"
+                action_label = "To Commander"
             elif event_name == "PreInvocation":
                 tp_pm = _scan_transcript_plan_mode(transcript_path)
                 if orch_enabled:
@@ -666,15 +558,15 @@ def main() -> None:
                     bg_tasks_map[tid] = {
                         "taskId": tid,
                         "toolName": raw_tool_name,
-                        "summary": summary or "后台任务",
+                        "summary": summary or "Background task",
                         "isDaemon": bool(t_args.get("IsDaemon")),
                         "startedAt": round(now, 3),
                     }
                     state = "bg_tasks"
-                    action_label = "后台任务"
-                    bubble = f"{len(bg_tasks_map)} 个后台任务运行中 ⚙️"
+                    action_label = "Background task"
+                    bubble = f"{len(bg_tasks_map)} background task(s) running ⚙️"
                     last_work_state = "bg_tasks"
-                    last_work_label = "后台任务"
+                    last_work_label = "Background task"
                     last_work_tool = raw_tool_name
                     last_work_at = now
                 elif raw_tool_name == "manage_task":
@@ -697,7 +589,7 @@ def main() -> None:
                                         tid = str(item.get("taskId") or "").strip()
                                         if not tid:
                                             continue
-                                        s_txt = " ".join(str(item.get("toolSummary") or item.get("toolName") or "后台任务").split())[:42]
+                                        s_txt = " ".join(str(item.get("toolSummary") or item.get("toolName") or "Background task").split())[:42]
                                         rebuilt[tid] = {
                                             "taskId": tid,
                                             "toolName": str(item.get("toolName") or ""),
@@ -762,8 +654,9 @@ def main() -> None:
             record["sessions"] = sessions
             record["subagents"] = _prune_subagents(known_subs, now)
             atomic_write_json(state_path, record)
-    except Exception:
-        pass
+    except Exception as exc:
+        if os.environ.get("HAJIMI_HOOK_DEBUG", "").strip().lower() in {"1", "true", "yes"}:
+            sys.stderr.write(f"[hajimi hook_state] {type(exc).__name__}: {exc}\n")
 
     if event_name == "PreToolUse":
         sys.stdout.write('{"decision":"allow"}\n')

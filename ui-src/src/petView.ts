@@ -331,10 +331,10 @@ const CLAUDE_MOOD_BUBBLES: Partial<Record<PetMood, string>> = {
   sleepy: '空闲打盹中 Zzz',
 };
 
-const MIN_ACTION_MS = 250;
-const COMPACT_HOLD_MS = 1200;
+const MIN_ACTION_MS = 3000;
+const COMPACT_HOLD_MS = 3000;
 const PASSIVE_MOODS = new Set<PetMood>(['idle', 'sleepy', 'quota_warn']);
-const PREEMPTIVE_MOODS = new Set<PetMood>(['thinking', 'coding', 'reading', 'running', 'drawing', 'exploring', 'compacting', 'summoning', 'handoff_commander', 'handoff_executor', 'error', 'surprised']);
+const TRANSIENT_SETTLE_MOODS = new Set<PetMood>(['celebrate', 'greet', 'happy', 'surprised', 'handoff_commander', 'handoff_executor']);
 
 const ACTIVE_RUN_MOODS = new Set<PetMood>(['exploring']);
 const ACTIVE_BUBBLE_MOODS = new Set<PetMood>([
@@ -576,16 +576,7 @@ export const PET_SHARED_CSS = `
     z-index: 12;
   }
   .touch-ripple {
-    position: absolute;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    border: 2px solid rgba(246, 193, 119, 0.92);
-    box-shadow: 0 0 10px rgba(139, 124, 255, 0.8);
-    transform: translate(-50%, -50%) scale(0.3);
-    opacity: 0.95;
-    animation: hjTouchRipple 0.52s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-    pointer-events: none;
+    display: none !important;
   }
   @keyframes hjTouchRipple {
     0%   { transform: translate(-50%, -50%) scale(0.35); opacity: 0.95; }
@@ -654,13 +645,10 @@ export const PET_SHARED_CSS = `
     z-index: 1;
     transition: background 0.35s ease, opacity 0.35s ease;
   }
-  .pet-stage[data-theme="dark"] .pet-anchor::before {
-    background: radial-gradient(circle, color-mix(in srgb, var(--p-accent) 22%, transparent) 0%, color-mix(in srgb, var(--p-accent2) 8%, transparent) 44%, transparent 70%);
-    opacity: 0.78;
-  }
+  .pet-stage[data-theme="dark"] .pet-anchor::before,
   .pet-stage[data-theme="light"] .pet-anchor::before {
-    background: radial-gradient(circle, rgba(255, 255, 255, 0.50) 0%, color-mix(in srgb, var(--p-accent) 12%, transparent) 44%, transparent 70%);
-    opacity: 0.72;
+    background: none;
+    opacity: 0;
   }
 
   .pet-img {
@@ -668,7 +656,7 @@ export const PET_SHARED_CSS = `
     height: 128px;
     object-fit: contain;
     display: block;
-    filter: brightness(0.89) contrast(1.07) saturate(1.06) drop-shadow(0 6px 11px color-mix(in srgb, var(--p-accent) 44%, rgba(4, 5, 16, 0.72)));
+    filter: drop-shadow(0 6px 10px rgba(8, 10, 26, 0.46));
     transition: filter 0.32s ease;
     transform-origin: 50% 92%;
     backface-visibility: hidden;
@@ -683,13 +671,11 @@ export const PET_SHARED_CSS = `
     z-index: 1;
     pointer-events: none;
     opacity: 0;
-    transition: opacity 52ms linear;
   }
   .pet-img-prev.fading {
-    opacity: 0.60;
-    transition: none;
+    opacity: 0;
   }
-  /* 60fps Retina 2x canvas renderer (pre-decoded optical-flow strips + sub-frame blending) */
+  /* Crisp 60fps Retina 2x canvas renderer */
   .pet-canvas {
     width: 128px;
     height: 128px;
@@ -699,11 +685,11 @@ export const PET_SHARED_CSS = `
     pointer-events: none;
     transform-origin: 50% 92%;
     backface-visibility: hidden;
-    filter: drop-shadow(0 6px 10px rgba(8, 10, 26, 0.56));
+    filter: drop-shadow(0 6px 10px rgba(8, 10, 26, 0.46));
     transition: filter 0.32s ease;
   }
   .pet-stage[data-theme="light"] .pet-canvas {
-    filter: brightness(1.09) contrast(0.95) saturate(1.07) drop-shadow(0 5px 9px rgba(86, 92, 148, 0.24));
+    filter: drop-shadow(0 5px 9px rgba(86, 92, 148, 0.22));
   }
   .pet-flip.use-canvas .pet-canvas {
     display: block;
@@ -716,7 +702,7 @@ export const PET_SHARED_CSS = `
     opacity: 0 !important;
     pointer-events: none;
   }
-  /* Orchestrator handoff: 360° in-place spin transformation + starlight flash burst */
+  /* Orchestrator handoff: 360° in-place spin transformation (clean, zero fluorescent backdrop) */
   .pet-actor.is-spinning {
     perspective: 480px;
   }
@@ -724,87 +710,22 @@ export const PET_SHARED_CSS = `
     transform-style: preserve-3d;
   }
   .pet-stage[data-handoff-dir="to-commander"] .pet-flip.spin-glow .pet-img,
-  .pet-stage[data-handoff-dir="to-commander"] .pet-flip.spin-glow .pet-canvas {
-    filter: drop-shadow(0 0 18px rgba(246, 193, 119, 0.92)) brightness(calc(1 + var(--spin-flash, 0) * 0.55));
-  }
+  .pet-stage[data-handoff-dir="to-commander"] .pet-flip.spin-glow .pet-canvas,
   .pet-stage[data-handoff-dir="to-executor"] .pet-flip.spin-glow .pet-img,
   .pet-stage[data-handoff-dir="to-executor"] .pet-flip.spin-glow .pet-canvas {
-    filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.95)) brightness(calc(1 + var(--spin-flash, 0) * 0.55));
+    filter: drop-shadow(0 6px 10px rgba(8, 10, 26, 0.46));
   }
   .fx-handoff-flash {
-    position: absolute;
-    left: 50%;
-    bottom: 24px;
-    width: 112px;
-    height: 112px;
-    border-radius: 50%;
-    transform: translateX(-50%) scale(0.2);
-    opacity: 0;
-    pointer-events: none;
-    z-index: 9;
-    background: radial-gradient(circle, rgba(255, 255, 255, 0.95) 0%, rgba(246, 193, 119, 0.65) 38%, transparent 72%);
-  }
-  .pet-stage[data-handoff-dir="to-executor"] .fx-handoff-flash {
-    background: radial-gradient(circle, rgba(255, 255, 255, 0.95) 0%, rgba(56, 189, 248, 0.68) 38%, transparent 72%);
-  }
-  .fx-handoff-flash.burst {
-    animation: hjHandoffFlash 0.52s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  }
-  @keyframes hjHandoffFlash {
-    0%   { opacity: 0; transform: translateX(-50%) scale(0.25); }
-    24%  { opacity: 0.96; transform: translateX(-50%) scale(1.18); }
-    100% { opacity: 0; transform: translateX(-50%) scale(1.85); }
+    display: none;
   }
   .fx-handoff-aura {
-    position: absolute;
-    left: 50%;
-    bottom: 8px;
-    width: 148px;
-    height: 138px;
-    transform: translateX(-50%);
-    opacity: 0;
-    pointer-events: none;
-    z-index: 1;
-    filter: drop-shadow(0 0 8px rgba(196, 181, 253, 0.65));
-  }
-  .fx-handoff-aura .hf-ribbon {
-    stroke-dasharray: 120 260;
-    stroke-dashoffset: 0;
-    opacity: 0.45;
-  }
-  .pet-stage[data-beat="handoff_commander"] .fx-handoff-aura,
-  .pet-stage[data-beat="handoff_executor"] .fx-handoff-aura {
-    opacity: 1;
-  }
-  .pet-stage[data-beat="handoff_commander"] .fx-handoff-aura .hf-ribbon,
-  .pet-stage[data-beat="handoff_executor"] .fx-handoff-aura .hf-ribbon {
-    animation: hjHandoffAura 1.8s linear infinite;
-    transform-origin: 74px 72px;
-  }
-  .pet-stage[data-beat="handoff_commander"] .fx-handoff-aura .hf-ring {
-    stroke: #F6C177;
-    animation: hjOrbitSpin 3.2s linear infinite;
-    transform-origin: 74px 72px;
-  }
-  .pet-stage[data-beat="handoff_executor"] .fx-handoff-aura .hf-ring {
-    stroke: #38BDF8;
-    animation: hjOrbitSpin 1.8s linear reverse infinite;
-    transform-origin: 74px 72px;
-  }
-  @keyframes hjHandoffAura {
-    from { stroke-dashoffset: 0; opacity: 0.38; }
-    50%  { stroke-dashoffset: -190; opacity: 0.68; }
-    to   { stroke-dashoffset: -380; opacity: 0.38; }
+    display: none;
   }
   .pet-stage[data-theme="light"] .pet-img {
-    filter: brightness(1.09) contrast(0.95) saturate(1.07) drop-shadow(0 5px 9px rgba(86, 92, 148, 0.24));
+    filter: drop-shadow(0 5px 9px rgba(86, 92, 148, 0.22));
   }
   .pet-img.pose-blend {
-    animation: hjPoseBlend 0.14s cubic-bezier(0.22, 1, 0.36, 1) 1;
-  }
-  @keyframes hjPoseBlend {
-    from { opacity: 1; transform: none; }
-    to   { opacity: 1; transform: none; }
+    animation: none;
   }
 
   /* Flanking Starlight Shadow Clones for concurrent subagents */
@@ -829,7 +750,6 @@ export const PET_SHARED_CSS = `
     pointer-events: none;
     backface-visibility: hidden;
     transition: left 0.34s cubic-bezier(0.22, 1, 0.36, 1), right 0.34s cubic-bezier(0.22, 1, 0.36, 1), bottom 0.34s cubic-bezier(0.22, 1, 0.36, 1);
-    animation: hjCloneBob 2.8s ease-in-out 0.42s infinite;
   }
   .pet-clone.entering img {
     animation: hjCloneReveal 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
@@ -875,13 +795,13 @@ export const PET_SHARED_CSS = `
     width: 54px;
     height: 54px;
     object-fit: contain;
-    opacity: 0.90;
-    filter: brightness(0.88) contrast(1.08) drop-shadow(0 0 8px var(--c-glow, rgba(139, 124, 255, 0.65)));
+    opacity: 0.94;
+    filter: drop-shadow(0 4px 6px rgba(8, 10, 26, 0.42));
     transition: filter 0.32s ease;
     -webkit-user-drag: none;
   }
   .pet-stage[data-theme="light"] .pet-clone img {
-    filter: brightness(1.08) contrast(0.96) saturate(1.06) drop-shadow(0 0 6px color-mix(in srgb, var(--c-color, #8B7CFF) 45%, transparent));
+    filter: drop-shadow(0 3px 6px rgba(86, 92, 148, 0.20));
   }
   .pet-clone .c-spark {
     position: absolute;
@@ -1093,7 +1013,6 @@ export const PET_SHARED_CSS = `
     align-items: center;
     pointer-events: none;
     transition: left 0.36s cubic-bezier(0.22, 1, 0.36, 1), bottom 0.36s cubic-bezier(0.22, 1, 0.36, 1);
-    animation: hjOrbFloat 2.4s ease-in-out infinite;
   }
   .bg-drone.bg-entering {
     animation: none;
@@ -1110,7 +1029,7 @@ export const PET_SHARED_CSS = `
   }
   .bg-drone.bg-leaving .bg-drone-core {
     animation: hjBgDoneOut 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-    filter: drop-shadow(0 0 12px rgba(52, 211, 153, 0.92));
+    filter: none;
   }
   .bg-drone.bg-leaving .bg-num {
     color: #6EE7B7;
@@ -1168,7 +1087,7 @@ export const PET_SHARED_CSS = `
     display: flex;
     align-items: center;
     justify-content: center;
-    filter: drop-shadow(0 0 6px var(--d-glow, rgba(56, 189, 248, 0.72)));
+    filter: drop-shadow(0 2px 4px rgba(8, 10, 26, 0.35));
   }
   .bg-drone svg.bg-gear-svg {
     position: absolute;
@@ -1213,31 +1132,11 @@ export const PET_SHARED_CSS = `
     color: #0F172A;
   }
   .pet-holo-ring {
-    position: absolute;
-    left: 50%;
-    bottom: 6px;
-    width: 112px;
-    height: 26px;
-    margin-left: -56px;
-    border-radius: 50%;
-    border: 1.5px dashed rgba(56, 189, 248, 0.72);
-    box-shadow: 0 0 16px rgba(56, 189, 248, 0.28), inset 0 0 10px rgba(246, 193, 119, 0.16);
-    opacity: 0;
-    transform: scale(0.55);
-    pointer-events: none;
-    z-index: 2;
-    transition: opacity 0.32s ease, transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
-  }
-  .pet-stage[data-persona="opus"] .pet-holo-ring,
-  .pet-stage[data-persona="sonnet"] .pet-holo-ring {
-    border-color: rgba(246, 193, 119, 0.76);
-    box-shadow: 0 0 16px rgba(246, 193, 119, 0.26), inset 0 0 10px rgba(253, 164, 175, 0.14);
+    display: none !important;
   }
   .pet-stage[data-beat="bg_tasks"] .pet-holo-ring,
   .pet-stage.has-bg-tasks .pet-holo-ring {
-    opacity: 0.78;
-    transform: scale(1);
-    animation: hjHoloPulse 2.4s ease-in-out infinite;
+    display: none !important;
   }
   @keyframes hjClonePoof {
     0%   { opacity: 0; transform: scale(0.4) translateY(8px); }
@@ -1332,16 +1231,12 @@ export const PET_SHARED_CSS = `
     height: 34px;
     overflow: visible;
     pointer-events: none;
-    filter: drop-shadow(0 0 7px rgba(246, 193, 119, 0.48));
+    filter: drop-shadow(0 2px 4px rgba(8, 10, 26, 0.35));
     transition: filter 0.3s ease, transform 0.36s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.3s ease;
   }
-  .pet-stage[data-persona="opus"] .pet-buddy-svg,
-  .pet-stage[data-persona="sonnet"] .pet-buddy-svg {
-    filter: drop-shadow(0 0 8px rgba(232, 131, 107, 0.55));
-  }
   .bf-body {
-    stroke: #2A2550;
-    stroke-width: 2.15;
+    stroke: rgba(255, 255, 255, 0.42);
+    stroke-width: 1.1;
     stroke-linejoin: round;
     stroke-linecap: round;
   }
@@ -1388,58 +1283,21 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-beat="bg_tasks"] .bf-wrap { animation: hjBuddyType 0.62s ease-in-out infinite; }
 
   .buddy-ring {
-    position: absolute;
-    inset: 0;
-    width: 40px;
-    height: 40px;
-    pointer-events: none;
-    opacity: 0.24;
-    transition: opacity 0.22s ease;
+    display: none !important;
   }
-  .buddy-ring circle {
-    stroke: #F6C177;
-    transition: stroke 0.3s ease;
-  }
-  .pet-buddy-btn:hover .buddy-ring,
-  .pet-buddy-btn.syncing .buddy-ring {
-    opacity: 0.92;
-    animation: hjOrbitSpin 5s linear infinite;
-  }
-  .pet-buddy-btn.is-jelly .buddy-ring { opacity: 0; }
-  .pet-buddy-btn.is-jelly:hover .buddy-ring { opacity: 0.72; }
   .pet-buddy-btn.spinning .bf-wrap {
     animation: hjMagicSpin 0.65s cubic-bezier(0.22, 1, 0.36, 1) 1;
-  }
-  .pet-buddy-btn.bubble-muted .buddy-ring {
-    opacity: 0.12;
   }
   .pet-buddy-btn.bubble-muted .pet-buddy-svg {
     opacity: 0.80;
   }
 
-  /* State-synced magic halo colors */
-  .pet-stage[data-mood="thinking"] .pet-buddy-svg { filter: drop-shadow(0 0 10px rgba(196, 167, 255, 0.85)); }
-  .pet-stage[data-mood="thinking"] .buddy-ring circle { stroke: #C4A7FF; }
-  .pet-stage[data-mood="coding"] .pet-buddy-svg { filter: drop-shadow(0 0 10px rgba(142, 234, 197, 0.82)); }
-  .pet-stage[data-mood="coding"] .buddy-ring circle { stroke: #8EEAC5; }
-  .pet-stage[data-mood="reading"] .pet-buddy-svg { filter: drop-shadow(0 0 10px rgba(96, 165, 250, 0.85)); }
-  .pet-stage[data-mood="reading"] .buddy-ring circle { stroke: #60A5FA; }
-  .pet-stage[data-mood="running"] .pet-buddy-svg,
-  .pet-stage[data-mood="exploring"] .pet-buddy-svg,
-  .pet-stage[data-mood="working"] .pet-buddy-svg { filter: drop-shadow(0 0 11px rgba(246, 193, 119, 0.92)); }
-  .pet-stage[data-mood="running"] .buddy-ring circle { stroke: #F6C177; }
-  .pet-stage[data-mood="celebrate"] .pet-buddy-svg,
-  .pet-stage[data-mood="happy"] .pet-buddy-svg { filter: drop-shadow(0 0 12px rgba(246, 193, 119, 0.95)); }
   .pet-stage[data-mood="error"] .pet-buddy-svg,
   .pet-stage[data-mood="quota_warn"] .pet-buddy-svg {
-    filter: drop-shadow(0 0 11px rgba(251, 113, 133, 0.9));
     animation: hjWarnPulse 1.6s ease-in-out infinite;
   }
-  .pet-stage[data-mood="error"] .buddy-ring circle,
-  .pet-stage[data-mood="quota_warn"] .buddy-ring circle { stroke: #FB7185; }
   .pet-stage[data-mood="sleepy"] .pet-buddy-btn { opacity: 0.78; }
   .pet-stage[data-mood="sleepy"] .bf-wrap { animation-duration: 5.2s; }
-  .pet-stage[data-mood="sleepy"] .pet-buddy-svg { filter: drop-shadow(0 0 5px rgba(148, 156, 194, 0.45)); }
 
   /* Starlight burst sparks & shy Easter-egg heart */
   .buddy-sparks { position: absolute; inset: 0; pointer-events: none; }
@@ -1525,18 +1383,7 @@ export const PET_SHARED_CSS = `
   .fx-sweat  { left: calc(50% + 32px); bottom: 104px; color: #7DD3FC; font-size: 13px; }
   /* Ninja Shadow Clone Summoning FX: floor magic seal + flanking anime smoke puffs + sparks */
   .fx-seal-floor {
-    position: absolute;
-    left: 50%;
-    bottom: 4px;
-    width: 108px;
-    height: 28px;
-    margin-left: -54px;
-    border-radius: 50%;
-    border: 1.5px solid color-mix(in srgb, var(--p-accent2) 82%, #38BDF8);
-    box-shadow: 0 0 14px color-mix(in srgb, var(--p-accent) 62%, transparent), inset 0 0 10px color-mix(in srgb, var(--p-accent2) 34%, transparent);
-    opacity: 0;
-    backface-visibility: hidden;
-    pointer-events: none;
+    display: none !important;
   }
   .fx-poof {
     position: absolute;
@@ -1634,21 +1481,15 @@ export const PET_SHARED_CSS = `
   .fx-streak-4 { left: calc(50% + 24px); height: 32px; background: linear-gradient(180deg, #FEE2E2, #EA4335, transparent); }
   .fx-streak-5 { left: calc(50% + 44px); height: 20px; background: linear-gradient(180deg, #EDE9FE, #8B7CFF, transparent); }
 
-  /* Mood-specific & visual-beat animations (temperament + speed scaled via CSS vars!) */
-  .pet-stage[data-beat="idle-wink"] .pet-img, .pet-stage[data-beat="idle-wink"] .pet-canvas { animation: hjBreath var(--idle-dur, 3.4s) ease-in-out infinite; }
   .pet-stage[data-beat="idle-cheer"] .pet-actor { animation: hjGentleHop calc(var(--idle-dur, 3.4s) * 0.34) ease-in-out infinite; }
   .pet-stage[data-beat="idle-cheer"] .fx-star-1 { animation: hjSparkUp calc(var(--idle-dur, 3.4s) * 0.42) ease-out infinite; }
   .pet-stage[data-beat="idle-read"] .fx-star-1 { animation: hjSparkUp var(--read-dur, 1.45s) ease-out infinite; }
 
-  .pet-stage[data-beat="greet"] .pet-img, .pet-stage[data-beat="greet"] .pet-canvas { animation: hjGreetSway calc(var(--idle-dur, 3.4s) * 0.5) ease-in-out infinite; }
   .pet-stage[data-beat="greet"] .fx-star-1 { animation: hjSparkUp calc(var(--idle-dur, 3.4s) * 0.55) ease-out infinite; }
   .pet-stage[data-beat="happy"] .pet-actor { animation: hjGentleHop calc(var(--bg-dur, 0.9s) * 1.2) ease-in-out 1; }
   .pet-stage[data-beat="happy"] .fx-star-1 { animation: hjSparkUp calc(var(--bg-dur, 0.9s) * 1.35) ease-out infinite; }
   /* Working shares steady grounded-table crank animation with running (zero flicker!) */
 
-  .pet-stage[data-beat="coding"] .pet-img, .pet-stage[data-beat="coding"] .pet-canvas { animation: hjCodingFocus var(--code-beat, 1.4s) ease-in-out infinite; }
-  .pet-stage[data-temperament="turbo"][data-beat="coding"] .pet-img, .pet-stage[data-temperament="turbo"][data-beat="coding"] .pet-canvas { animation: hjCodingOverdrive var(--code-beat, 0.5s) ease-in-out infinite; }
-  .pet-stage[data-temperament="titan"][data-beat="coding"] .pet-img, .pet-stage[data-temperament="titan"][data-beat="coding"] .pet-canvas { animation: hjCodingSteady var(--code-beat, 1.9s) ease-in-out infinite; }
   .pet-stage[data-beat="coding"] .fx-code-1 { animation: hjSparkUp var(--code-beat, 1.4s) ease-out infinite; }
   .pet-stage[data-beat="coding"] .fx-code-2 { animation: hjSparkUp var(--code-beat, 1.4s) ease-out calc(var(--code-beat, 1.4s) * 0.42) infinite; }
 
@@ -1670,27 +1511,23 @@ export const PET_SHARED_CSS = `
     100% { opacity: 0; transform: translate(var(--dx1, 14px), var(--dy1, -10px)) scale(1.65); }
   }
 
-  /* Thinking: turbo = painful overheating brain struggle | sage = calm • • ? | titan = serene deep meditation */
-  .pet-stage[data-beat="thinking"] .pet-img, .pet-stage[data-beat="thinking"] .pet-canvas { animation: hjThinkSway var(--think-dur, 2.8s) ease-in-out infinite; }
+  /* Thinking: turbo = overheating brain struggle | sage = calm • • ? | titan = serene deep meditation */
   .pet-stage[data-beat="thinking"] .fx-q { animation: hjFloatBob 1.7s ease-in-out infinite; opacity: 1; }
   .pet-stage[data-beat="thinking"] .fx-think-dot-1 { animation: hjThinkDot 1.7s ease-in-out 0.1s infinite; }
   .pet-stage[data-beat="thinking"] .fx-think-dot-2 { animation: hjThinkDot 1.7s ease-in-out 0.32s infinite; }
 
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .pet-img, .pet-stage[data-temperament="turbo"][data-beat="thinking"] .pet-canvas { animation: hjThinkStruggle var(--think-dur, 1.5s) ease-in-out infinite; }
   .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-think-dot-1,
   .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-think-dot-2 { opacity: 0 !important; animation: none; }
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-q { color: #FB7185; text-shadow: 0 0 8px rgba(251, 113, 133, 0.72); animation: hjThinkQStress 0.95s ease-in-out infinite; }
+  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-q { color: #FB7185; animation: hjThinkQStress 0.95s ease-in-out infinite; }
   .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-tangle { opacity: 1; animation: hjTangleSpin 1.45s linear infinite; }
   .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-brain-steam-1 { animation: hjBrainSteam 1.25s ease-out infinite; }
   .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-brain-steam-2 { animation: hjBrainSteam 1.25s ease-out 0.55s infinite; }
   .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-sweat { opacity: 1; animation: hjSweatDrop 1.30s ease-in infinite; }
 
-  .pet-stage[data-temperament="titan"][data-beat="thinking"] .pet-img, .pet-stage[data-temperament="titan"][data-beat="thinking"] .pet-canvas { animation: hjThinkDeep var(--think-dur, 4.6s) ease-in-out infinite; }
-  .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-meditate-halo { opacity: 0.92; animation: hjMeditateSpin 14s linear infinite; }
   .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-deep-mote-1 { animation: hjDeepMote 3.2s ease-in-out infinite; }
   .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-deep-mote-2 { animation: hjDeepMote 3.6s ease-in-out 1.4s infinite; }
-  .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-q { color: #F6C177; text-shadow: 0 0 10px rgba(246, 193, 119, 0.78); animation: hjFloatBob 3.4s ease-in-out infinite; }
-  .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-think-dot { background: #F6C177; box-shadow: 0 0 8px rgba(246, 193, 119, 0.85); }
+  .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-q { color: #F6C177; animation: hjFloatBob 3.4s ease-in-out infinite; }
+  .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-think-dot { background: #F6C177; }
   .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-think-dot-1 { animation: hjThinkDot 3.4s ease-in-out 0.2s infinite; }
   .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-think-dot-2 { animation: hjThinkDot 3.4s ease-in-out 0.85s infinite; }
 
@@ -1720,17 +1557,7 @@ export const PET_SHARED_CSS = `
   .fx-brain-steam-1 { left: calc(50% - 14px); }
   .fx-brain-steam-2 { left: calc(50% + 8px); width: 7.5px; height: 7.5px; }
   .fx-meditate-halo {
-    position: absolute;
-    left: 50%;
-    bottom: 14px;
-    width: 118px;
-    height: 118px;
-    margin-left: -59px;
-    opacity: 0;
-    pointer-events: none;
-    z-index: 1;
-    transition: opacity 0.45s ease;
-    filter: drop-shadow(0 0 12px rgba(246, 193, 119, 0.35));
+    display: none !important;
   }
   .fx-deep-mote {
     position: absolute;
@@ -1757,12 +1584,6 @@ export const PET_SHARED_CSS = `
   .fx-think-dot-2 { left: calc(50% + 27px); bottom: 102px; width: 5.5px; height: 5.5px; }
 
   /* Reading: real Flow hand-drawn page-flip sprite pair (read1/read2), temperament-paced */
-  .pet-stage[data-beat="reading"] .pet-img, .pet-stage[data-beat="reading"] .pet-canvas,
-  .pet-stage[data-beat="idle-read"] .pet-img, .pet-stage[data-beat="idle-read"] .pet-canvas { animation: hjReadFocus var(--read-dur, 1.25s) ease-in-out infinite; }
-  .pet-stage[data-temperament="turbo"][data-beat="reading"] .pet-img, .pet-stage[data-temperament="turbo"][data-beat="reading"] .pet-canvas,
-  .pet-stage[data-temperament="turbo"][data-beat="idle-read"] .pet-img, .pet-stage[data-temperament="turbo"][data-beat="idle-read"] .pet-canvas { animation: hjReadFrantic var(--read-dur, 0.42s) ease-in-out infinite; }
-  .pet-stage[data-temperament="titan"][data-beat="reading"] .pet-img, .pet-stage[data-temperament="titan"][data-beat="reading"] .pet-canvas,
-  .pet-stage[data-temperament="titan"][data-beat="idle-read"] .pet-img, .pet-stage[data-temperament="titan"][data-beat="idle-read"] .pet-canvas { animation: hjReadDeep var(--read-dur, 2.25s) ease-in-out infinite; }
   .pet-stage[data-beat="reading"] .fx-star-1 { animation: hjSparkUp var(--read-dur, 1.25s) ease-out infinite; }
 
   /* Running Task: real Flow hand-drawn vintage hand-crank sewing machine (sew1/sew2) + gentle steam/sparks */
@@ -1808,12 +1629,8 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-beat="working"] .fx-crank-puff-2 { animation: hjCrankPuff calc(var(--task-beat, 0.88s) * 1.4) ease-out calc(var(--task-beat, 0.88s) * 0.65) infinite; }
   .pet-stage[data-beat="running"] .fx-crank-spark,
   .pet-stage[data-beat="working"] .fx-crank-spark { animation: hjSparkUp calc(var(--task-beat, 0.88s) * 1.1) ease-out infinite; }
-  .pet-stage[data-beat="running"] .pet-img, .pet-stage[data-beat="running"] .pet-canvas { animation: hjCrankPulse var(--task-beat, 0.88s) ease-in-out infinite; }
-  .pet-stage[data-temperament="turbo"][data-beat="running"] .pet-img, .pet-stage[data-temperament="turbo"][data-beat="running"] .pet-canvas { animation: hjCrankFrantic var(--task-beat, 0.40s) ease-in-out infinite; }
-  .pet-stage[data-temperament="titan"][data-beat="running"] .pet-img, .pet-stage[data-temperament="titan"][data-beat="running"] .pet-canvas { animation: hjCrankSteady var(--task-beat, 1.40s) ease-in-out infinite; }
-  .pet-stage[data-beat="working"] .pet-img, .pet-stage[data-beat="working"] .pet-canvas { animation: hjCrankPulse calc(var(--task-beat, 0.88s) * 1.15) ease-in-out infinite; }
 
-  /* Celebrate jump is now driven by phase-locked 60fps rAF startCelebrateJump (crouch -> push-off -> tucked jump -> land)! */
+  /* Celebrate jump is driven by phase-locked 60fps rAF startCelebrateJump (crouch -> push-off -> tucked jump -> land) */
   .pet-stage[data-beat="celebrate"] .fx-star-1 { animation: hjSparkUp 1.15s ease-out infinite; }
   .pet-stage[data-beat="celebrate"] .fx-star-2 { animation: hjSparkUp 1.25s ease-out 0.35s infinite; }
   .pet-stage[data-beat="celebrate"] .fx-streak-1 { animation: hjStreakUp 0.95s ease-out 0.04s infinite; }
@@ -1822,38 +1639,24 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-beat="celebrate"] .fx-streak-4 { animation: hjStreakUp 0.95s ease-out 0.22s infinite; }
   .pet-stage[data-beat="celebrate"] .fx-streak-5 { animation: hjStreakUp 0.95s ease-out 0.12s infinite; }
 
-  .pet-stage[data-beat="error"] .pet-actor { animation: hjStartleOnce 0.42s ease-out 1, hjWorriedShiver var(--err-dur, 2.4s) ease-in-out 0.42s infinite; }
-  .pet-stage[data-temperament="titan"][data-beat="error"] .pet-actor { animation: hjTitanFrown var(--err-dur, 3.4s) ease-in-out infinite; }
   .pet-stage[data-beat="error"] .fx-sweat { animation: hjSweatDrop calc(var(--err-dur, 2.4s) * 0.58) ease-in infinite; opacity: 1; }
-  .pet-stage[data-beat="quota_warn"] .pet-img, .pet-stage[data-beat="quota_warn"] .pet-canvas { animation: hjSighBreath var(--idle-dur, 3.6s) ease-in-out infinite; }
   .pet-stage[data-beat="quota_warn"] .fx-sweat { animation: hjSweatDrop calc(var(--err-dur, 2.4s) * 0.95) ease-in infinite; opacity: 0.72; }
 
-  .pet-stage[data-beat="sleepy"] .pet-img, .pet-stage[data-beat="sleepy"] .pet-canvas { animation: hjSleepNod var(--sleep-dur, 4.8s) ease-in-out infinite; }
   .pet-stage[data-beat="sleepy"] .fx-zzz-1 { animation: hjZzz calc(var(--sleep-dur, 4.8s) * 0.62) ease-in-out infinite; }
   .pet-stage[data-beat="sleepy"] .fx-zzz-2 { animation: hjZzz calc(var(--sleep-dur, 4.8s) * 0.62) ease-in-out calc(var(--sleep-dur, 4.8s) * 0.24) infinite; }
 
-  .pet-stage[data-beat="compacting"] .pet-img, .pet-stage[data-beat="compacting"] .pet-canvas { animation: hjPackBob var(--compact-dur, 1.36s) ease-in-out infinite; }
   .pet-stage[data-beat="compacting"] .fx-pack-effort { animation: hjPackEffort var(--compact-dur, 1.36s) ease-out infinite; }
   .pet-stage[data-beat="compacting"] .fx-pack-snap { animation: hjPackSnap var(--compact-dur, 1.36s) ease-out infinite; }
   .pet-stage[data-beat="compacting"] .fx-pack-note { animation: hjPackNote var(--compact-dur, 1.36s) ease-out infinite; }
-  .pet-stage[data-beat="compacting"] .buddy-ring circle { stroke: #F6C177; }
-  .pet-stage[data-beat="compacting"] .pet-buddy-btn .buddy-ring { opacity: 0.78; }
-  .pet-stage[data-beat="compacting"] .pet-buddy-svg { filter: drop-shadow(0 0 10px rgba(246, 193, 119, 0.85)); }
 
-  .pet-stage[data-beat="summoning"] .pet-img, .pet-stage[data-beat="summoning"] .pet-canvas { animation: hjSealPulse calc(var(--summon-dur, 0.76s) * 0.9) ease-in-out infinite; }
-  .pet-stage[data-beat="summoning"] .fx-seal-floor { animation: hjSealFloor calc(var(--summon-dur, 0.76s) * 2.0) ease-out infinite; }
+  .pet-stage[data-beat="summoning"] .fx-seal-floor { display: none; }
   .pet-stage[data-beat="summoning"] .fx-poof-l { animation: hjNinjaPoofL calc(var(--summon-dur, 0.76s) * 2.0) cubic-bezier(0.16, 1, 0.3, 1) infinite; }
   .pet-stage[data-beat="summoning"] .fx-poof-r { animation: hjNinjaPoofR calc(var(--summon-dur, 0.76s) * 2.0) cubic-bezier(0.16, 1, 0.3, 1) 0.08s infinite; }
   .pet-stage[data-beat="summoning"] .fx-ghost-l { animation: hjGhostSplitL calc(var(--summon-dur, 0.76s) * 2.0) cubic-bezier(0.16, 1, 0.3, 1) infinite; }
   .pet-stage[data-beat="summoning"] .fx-ghost-r { animation: hjGhostSplitR calc(var(--summon-dur, 0.76s) * 2.0) cubic-bezier(0.16, 1, 0.3, 1) infinite; }
-  .pet-stage[data-beat="summoning"] .pet-buddy-btn .buddy-ring { opacity: 0.96; animation: hjOrbitSpin calc(var(--summon-dur, 0.76s) * 2.2) linear infinite; }
-  .pet-stage[data-beat="summoning"] .buddy-ring circle { stroke: #38BDF8; }
-  .pet-stage[data-beat="summoning"] .pet-buddy-svg { filter: drop-shadow(0 0 12px rgba(56, 189, 248, 0.95)); }
 
-  .pet-stage[data-beat="bg_tasks"] .pet-img, .pet-stage[data-beat="bg_tasks"] .pet-canvas { animation: hjConductPulse var(--bg-dur, 1.6s) ease-in-out infinite; }
   .pet-stage[data-beat="bg_tasks"] .fx-star-1 { animation: hjSparkUp calc(var(--bg-dur, 1.6s) * 1.1) ease-out infinite; }
 
-  .pet-stage[data-beat="drawing"] .pet-img, .pet-stage[data-beat="drawing"] .pet-canvas { animation: hjCodingFocus var(--draw-dur, 1.2s) ease-in-out infinite; }
   .pet-stage[data-beat="drawing"] .fx-paint-arc { opacity: 1; }
   .pet-stage[data-beat="drawing"] .fx-paint-arc .draw-stroke { animation: hjPaintStroke var(--draw-dur, 1.2s) ease-in-out infinite; }
   .pet-stage[data-beat="drawing"] .fx-paint-dot-1 { animation: hjSparkUp calc(var(--draw-dur, 1.2s) * 1.1) ease-out infinite; }
@@ -1863,15 +1666,8 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-beat="drawing"] .pet-buddy-btn .pet-buddy-svg {
     transform: translate(-34px, 10px) scale(0.28) rotate(-35deg);
     opacity: 0.08;
-    filter: drop-shadow(0 0 12px rgba(251, 188, 4, 0.95));
+    filter: none;
     transition: transform 0.36s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.3s ease;
-  }
-  .pet-stage[data-beat="drawing"] .pet-buddy-btn .buddy-ring {
-    opacity: 0.72;
-    animation: hjOrbitSpin 5.5s linear infinite;
-  }
-  .pet-stage[data-beat="drawing"] .buddy-ring circle {
-    stroke: #FBBC04;
   }
 
   /* Subtle facing flip helper */
@@ -1890,7 +1686,7 @@ export const PET_SHARED_CSS = `
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     border: 1px solid var(--p-border);
-    box-shadow: 0 8px 22px rgba(6, 7, 18, 0.45), 0 0 14px color-mix(in srgb, var(--p-glow) 35%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    box-shadow: 0 8px 20px rgba(6, 7, 18, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
     display: grid;
     grid-template-columns: 1fr 1px 1fr;
     align-items: center;
@@ -1902,22 +1698,22 @@ export const PET_SHARED_CSS = `
   }
   .perch:hover {
     border-color: color-mix(in srgb, var(--p-accent) 72%, #FFFFFF 22%);
-    box-shadow: 0 10px 24px rgba(6, 7, 18, 0.52), 0 0 16px color-mix(in srgb, var(--p-accent) 45%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    box-shadow: 0 10px 22px rgba(6, 7, 18, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14);
     transform: translateY(-0.5px);
   }
   .pet-stage.is-dragging .perch {
     cursor: grabbing;
     border-color: var(--p-accent2);
-    box-shadow: 0 12px 28px rgba(6, 7, 18, 0.58), 0 0 20px color-mix(in srgb, var(--p-accent2) 60%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    box-shadow: 0 12px 26px rgba(6, 7, 18, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.18);
   }
   .pet-stage[data-theme="light"] .perch {
     background: color-mix(in srgb, var(--t-bg) 92%, rgba(255, 255, 255, 0.96));
     border-color: color-mix(in srgb, var(--t-primary) 34%, transparent);
-    box-shadow: 0 8px 22px rgba(60, 65, 110, 0.16);
+    box-shadow: 0 8px 20px rgba(60, 65, 110, 0.15);
   }
   .pet-stage[data-theme="light"] .perch:hover {
     border-color: color-mix(in srgb, var(--t-primary) 72%, transparent);
-    box-shadow: 0 10px 24px rgba(60, 65, 110, 0.22), 0 0 12px color-mix(in srgb, var(--t-primary) 28%, transparent);
+    box-shadow: 0 10px 22px rgba(60, 65, 110, 0.20);
   }
   .pet-stage[data-theme="dark"] .perch {
     background: color-mix(in srgb, var(--t-bg) 82%, rgba(20, 22, 44, 0.88));
@@ -2000,7 +1796,7 @@ export const PET_SHARED_CSS = `
     border-radius: 50%;
     background: radial-gradient(circle at 35% 30%, #2C3168, #14162D);
     border: 1.5px solid var(--p-accent2);
-    box-shadow: 0 0 18px var(--p-glow), inset 0 0 10px rgba(246, 193, 119, 0.22);
+    box-shadow: 0 6px 16px rgba(6, 7, 18, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12);
     align-items: center;
     justify-content: center;
     color: #F6C177;
@@ -2588,12 +2384,18 @@ export const PET_SHARED_CSS = `
     28%  { opacity: 0.95; transform: translateY(-4px) scale(1.05); }
     100% { opacity: 0; transform: translateY(-16px) scale(0.8); }
   }
-  @keyframes hjBuddyFloat { 0%, 100% { transform: none; } }
+  @keyframes hjBuddyFloat {
+    0%, 100% { transform: translateY(0px); }
+    50%      { transform: translateY(-3px); }
+  }
   @keyframes hjBuddyCheer {
     0%, 100% { transform: translateY(0px) scale(1.03, 0.97); }
     45%      { transform: translateY(-6.5px) scale(0.975, 1.035); }
   }
-  @keyframes hjBuddyType { 0%, 100% { transform: none; } }
+  @keyframes hjBuddyType {
+    0%, 100% { transform: translateY(0px) scale(1.02, 0.98); }
+    50%      { transform: translateY(-3.5px) scale(0.97, 1.04); }
+  }
   @keyframes hjOrbitSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   @keyframes hjMagicSpin {
     0%   { transform: rotate(0deg) scale(1); }
@@ -2967,11 +2769,11 @@ export function createPetWidget(
           <span class="bf-wrap" id="bfWrap" aria-hidden="true">
             <svg class="pet-buddy-svg" id="petBuddySvg" viewBox="0 0 48 48" aria-hidden="true">
               <defs>
-                <linearGradient id="bfGradGem" x1="12%" y1="8%" x2="88%" y2="92%">
-                  <stop offset="0%" stop-color="#7DD3FC" />
-                  <stop offset="36%" stop-color="#C4B5FD" />
-                  <stop offset="72%" stop-color="#F9A8D4" />
-                  <stop offset="100%" stop-color="#FDE68A" />
+                <linearGradient id="bfGradGem" x1="10%" y1="10%" x2="90%" y2="90%">
+                  <stop offset="0%" stop-color="#4285F4" />
+                  <stop offset="44%" stop-color="#6B8AFD" />
+                  <stop offset="76%" stop-color="#9B72CB" />
+                  <stop offset="100%" stop-color="#D96570" />
                 </linearGradient>
                 <linearGradient id="bfGradCla" x1="12%" y1="8%" x2="88%" y2="92%">
                   <stop offset="0%" stop-color="#FDBA74" />
@@ -2979,30 +2781,26 @@ export function createPetWidget(
                   <stop offset="100%" stop-color="#FDE68A" />
                 </linearGradient>
               </defs>
-              <path class="bf-body" id="bfBody" fill="url(#bfGradGem)" d="M24,4 C27.2,15.6 32.4,20.8 44,24 C32.4,27.2 27.2,32.4 24,44 C20.8,32.4 15.6,27.2 4,24 C15.6,20.8 20.8,15.6 24,4 Z" />
-              <ellipse cx="18.8" cy="18.2" rx="3.1" ry="1.8" transform="rotate(-28 18.8 18.2)" fill="rgba(255,255,255,0.72)" />
-              <ellipse cx="17.8" cy="25.6" rx="2.3" ry="1.3" fill="rgba(251,113,133,0.45)" />
-              <ellipse cx="30.2" cy="25.6" rx="2.3" ry="1.3" fill="rgba(251,113,133,0.45)" />
-              <g class="bf-eyes-normal" fill="#2A2550">
-                <ellipse cx="19.6" cy="23.2" rx="1.75" ry="2.25" />
-                <ellipse cx="28.4" cy="23.2" rx="1.75" ry="2.25" />
-                <circle cx="19.1" cy="22.3" r="0.65" fill="#FFFFFF" />
-                <circle cx="27.9" cy="22.3" r="0.65" fill="#FFFFFF" />
+              <path class="bf-body" id="bfBody" fill="url(#bfGradGem)" d="M24,2.5 C25.8,15.4 32.6,22.2 45.5,24 C32.6,25.8 25.8,32.6 24,45.5 C22.2,32.6 15.4,25.8 2.5,24 C15.4,22.2 22.2,15.4 24,2.5 Z" />
+              <ellipse cx="20.4" cy="18.8" rx="2.4" ry="1.2" transform="rotate(-32 20.4 18.8)" fill="rgba(255,255,255,0.58)" />
+              <g class="bf-eyes-normal" fill="#FFFFFF" opacity="0.92">
+                <ellipse cx="21.0" cy="23.5" rx="1.15" ry="1.45" />
+                <ellipse cx="27.0" cy="23.5" rx="1.15" ry="1.45" />
               </g>
-              <g class="bf-eyes-happy" fill="none" stroke="#2A2550" stroke-width="2" stroke-linecap="round">
-                <path d="M17.5,23.6 Q19.6,20.8 21.7,23.6" />
-                <path d="M26.3,23.6 Q28.4,20.8 30.5,23.6" />
+              <g class="bf-eyes-happy" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+                <path d="M19.5,23.8 Q21.0,21.8 22.5,23.8" />
+                <path d="M25.5,23.8 Q27.0,21.8 28.5,23.8" />
               </g>
-              <g class="bf-eyes-sleep" fill="none" stroke="#2A2550" stroke-width="1.8" stroke-linecap="round">
-                <path d="M17.6,23.2 Q19.6,25.2 21.6,23.2" />
-                <path d="M26.4,23.2 Q28.4,25.2 30.4,23.2" />
+              <g class="bf-eyes-sleep" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" opacity="0.88">
+                <path d="M19.6,23.6 Q21.0,25.0 22.4,23.6" />
+                <path d="M25.6,23.6 Q27.0,25.0 28.4,23.6" />
               </g>
-              <g class="bf-eyes-warn" fill="none" stroke="#2A2550" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M17.6,21.8 L20.8,23.3 L17.6,24.8" />
-                <path d="M30.4,21.8 L27.2,23.3 L30.4,24.8" />
+              <g class="bf-eyes-warn" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19.6,22.4 L22.0,23.6 L19.6,24.8" />
+                <path d="M28.4,22.4 L26.0,23.6 L28.4,24.8" />
               </g>
-              <path class="bf-sweat" d="M34.2,13.5 C34.2,13.5 36.8,17.2 36.8,18.6 C36.8,20.0 35.6,21.0 34.2,21.0 C32.8,21.0 31.6,20.0 31.6,18.6 C31.6,17.2 34.2,13.5 34.2,13.5 Z" fill="#7DD3FC" stroke="#2A2550" stroke-width="1.2" />
-              <path d="M21.4,26.6 Q24,28.8 26.6,26.6" fill="none" stroke="#2A2550" stroke-width="1.65" stroke-linecap="round" />
+              <path class="bf-sweat" d="M33.2,14.0 C33.2,14.0 35.4,17.0 35.4,18.2 C35.4,19.3 34.4,20.2 33.2,20.2 C32.0,20.2 31.0,19.3 31.0,18.2 C31.0,17.0 33.2,14.0 33.2,14.0 Z" fill="#E0F2FE" stroke="#4285F4" stroke-width="0.9" />
+              <path d="M22.2,26.2 Q24,27.8 25.8,26.2" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" opacity="0.92" />
             </svg>
           </span>
         </button>
@@ -3144,6 +2942,7 @@ export function createPetWidget(
   let currentPersona: PersonaId = 'neon';
   let overridePersona: PersonaId | null = null;
   let currentFestival: FestivalId = 'normal';
+  let desiredFestival: FestivalId = 'normal';
   let currentOutfitMode: OutfitMode = 'auto';
   let localOutfitOverrideUntil = 0;
   const festivalCache: Partial<Record<FestivalId, FestivalPackMap>> = {};
@@ -3153,7 +2952,9 @@ export function createPetWidget(
   let runIdx = 0;
   let handoffRaf: number | null = null;
   let handoffLoopTimer: number | null = null;
+  let activeHandoffTarget: { src: string; pid: PersonaId } | null = null;
   let lastLiveOrchRole: 'commander' | 'executor' | 'solo' | '' = '';
+  let lastLiveConvId = '';
   let lastLiveRenderedSrc = '';
   let lastLivePersona: PersonaId = 'neon';
   let pendingLiveHandoff: { fromSrc: string; fromPersona: PersonaId; dir: 'to-commander' | 'to-executor' } | null = null;
@@ -3269,18 +3070,7 @@ export function createPetWidget(
     });
   }
 
-  async function setFestival(fid: FestivalId, outfitMode?: OutfitMode): Promise<void> {
-    if (outfitMode) {
-      currentOutfitMode = outfitMode;
-      applyWardrobeUi(outfitMode);
-    }
-    if (fid !== 'normal') {
-      const pack = await ensureFestivalPack(fid);
-      if (!pack) return;
-      opts?.onFestivalLoaded?.(fid, pack);
-    } else {
-      opts?.onFestivalLoaded?.('normal', null);
-    }
+  function commitFestivalChange(fid: FestivalId, reRenderPose = true): void {
     if (currentFestival === fid) {
       applyPersonaUi(currentPersona);
       return;
@@ -3292,10 +3082,20 @@ export function createPetWidget(
     stage.classList.add('persona-swap');
     window.setTimeout(() => stage.classList.remove('persona-swap'), 380);
     applyPersonaUi(currentPersona);
-    if (lastSnap && !collapsed) {
-      applyStatePose((lastMood || 'idle') as PetMood, lastSnap);
-    } else {
-      petImg.src = getActiveSprites(currentPersona).wink || SPRITES.wink;
+
+    // If a live handoff spin is currently mid-flight, update its landing sprite seamlessly
+    // instead of cancelling/restarting the transformation animation.
+    if (handoffRaf !== null && activeHandoffTarget) {
+      const nextPack = getActiveSprites(activeHandoffTarget.pid);
+      const nextIdle = nextPack.idle_open || nextPack.greet || nextPack.wink || SPRITES.wink;
+      activeHandoffTarget.src = nextIdle;
+      getCachedImage(nextIdle);
+    } else if (reRenderPose) {
+      if (lastSnap && !collapsed) {
+        applyStatePose((lastMood || 'idle') as PetMood, lastSnap);
+      } else {
+        petImg.src = getActiveSprites(currentPersona).wink || SPRITES.wink;
+      }
     }
     lastCloneSig = '';
     if (previewClones) {
@@ -3303,6 +3103,37 @@ export function createPetWidget(
     } else if (lastSnap?.subagents) {
       renderClones(lastSnap.subagents, lastSnap.subagentCount || lastSnap.subagents.length);
     }
+  }
+
+  function applyFestivalSyncIfReady(fid: FestivalId, outfitMode?: OutfitMode, reRenderPose = false): boolean {
+    desiredFestival = fid;
+    if (outfitMode) {
+      currentOutfitMode = outfitMode;
+      applyWardrobeUi(outfitMode);
+    }
+    if (fid === 'normal') {
+      opts?.onFestivalLoaded?.('normal', null);
+      commitFestivalChange('normal', reRenderPose);
+      return true;
+    }
+    const cached = festivalCache[fid] || window.__HAJIMI_FESTIVAL_PACKS__?.[fid];
+    if (cached) {
+      festivalCache[fid] = cached;
+      opts?.onFestivalLoaded?.(fid, cached);
+      commitFestivalChange(fid, reRenderPose);
+      return true;
+    }
+    return false;
+  }
+
+  async function setFestival(fid: FestivalId, outfitMode?: OutfitMode): Promise<void> {
+    if (applyFestivalSyncIfReady(fid, outfitMode, true)) {
+      return;
+    }
+    const pack = await ensureFestivalPack(fid);
+    if (!pack || desiredFestival !== fid) return;
+    opts?.onFestivalLoaded?.(fid, pack);
+    commitFestivalChange(fid, true);
   }
 
   hcWbList.querySelectorAll<HTMLButtonElement>('.wb-btn').forEach((btn) => {
@@ -3359,7 +3190,7 @@ export function createPetWidget(
     if (lastMood) applyBubble(lastMood);
   }
 
-  function switchPersonaIfNeeded(target: PersonaId, snap: TelemetrySnapshot | null): void {
+  function switchPersonaIfNeeded(target: PersonaId, snap: TelemetrySnapshot | null, reRenderPose = true): void {
     if (target === currentPersona) {
       applyPersonaUi(target);
       return;
@@ -3371,11 +3202,13 @@ export function createPetWidget(
     stage.classList.add('persona-swap');
     window.setTimeout(() => stage.classList.remove('persona-swap'), 380);
     applyPersonaUi(target);
-    if (snap && !collapsed) {
-      applyStatePose((lastMood || 'idle') as PetMood, snap);
-    } else if (!snap) {
-      const pack = getActiveSprites(target);
-      petImg.src = pack.wink || SPRITES.wink;
+    if (reRenderPose) {
+      if (snap && !collapsed) {
+        applyStatePose((lastMood || 'idle') as PetMood, snap);
+      } else if (!snap) {
+        const pack = getActiveSprites(target);
+        petImg.src = pack.wink || SPRITES.wink;
+      }
     }
   }
 
@@ -3405,34 +3238,23 @@ export function createPetWidget(
   // =========================================================================
   let currentFrameSrc = petImg.src;
   let crossfadeRaf: number | null = null;
-  function setPetFrame(src: string, instant = false): void {
+  function setPetFrame(src: string, _instant = true): void {
     if (!src || src === currentFrameSrc) return;
-    const prevSrc = currentFrameSrc;
     currentFrameSrc = src;
     if (crossfadeRaf !== null) {
       cancelAnimationFrame(crossfadeRaf);
       crossfadeRaf = null;
     }
-    if (instant) {
-      petImgPrev.classList.remove('fading');
-      petImg.src = src;
-      return;
-    }
-    petImgPrev.src = prevSrc;
-    petImgPrev.classList.add('fading');
+    petImgPrev.classList.remove('fading');
     petImg.src = src;
-    crossfadeRaf = requestAnimationFrame(() => {
-      crossfadeRaf = null;
-      petImgPrev.classList.remove('fading');
-    });
   }
 
-  // Exact matching 4-segment cubic Bezier paths (26 numeric coordinates) for silky WebKit-safe morphing!
+  // Authentic razor-sharp Gemini 4-point sparkle Bezier silhouette (26 numeric coordinates)
   const STAR_NUMS = [
-    24, 4, 27.2, 15.6, 32.4, 20.8, 44, 24,
-    32.4, 27.2, 27.2, 32.4, 24, 44,
-    20.8, 32.4, 15.6, 27.2, 4, 24,
-    15.6, 20.8, 20.8, 15.6, 24, 4,
+    24, 2.5, 25.8, 15.4, 32.6, 22.2, 45.5, 24,
+    32.6, 25.8, 25.8, 32.6, 24, 45.5,
+    22.2, 32.6, 15.4, 25.8, 2.5, 24,
+    15.4, 22.2, 22.2, 15.4, 24, 2.5,
   ];
   const JELLY_NUMS = [
     24, 10.2, 32.8, 10.2, 39.2, 22.8, 38.8, 31.2,
@@ -3519,6 +3341,7 @@ export function createPetWidget(
   let fpsRenderedFrames = 0;
   let activeRenderMode = 'img';
   let activeStripCols = 0;
+  let lastCanvasDrawKey = '';
 
   function setRenderMode(mode: string, cols = 0): void {
     activeRenderMode = mode;
@@ -3620,91 +3443,76 @@ export function createPetWidget(
     return entry;
   }
 
-  // Zero-flicker solid-base symmetric blending: base frame ALWAYS drawn at alpha=1.0!
-  // Eliminates the Porter-Duff 0.75 opacity dip that caused pulsing mid-frame flicker.
-  function drawCanvasStripBlend(
+  // Return ONLY the 100% crisp, hand-drawn anime cel keyframes inside each strip,
+  // skipping baked-in optical-flow / alpha-crossfade ghost in-betweens!
+  function crispKeyframesForCols(cols: number): number[] {
+    if (cols === 24) return [0, 4, 8, 12, 16, 20];
+    if (cols === 20) return [0, 5, 10, 15];
+    if (cols === 16) return [0, 4, 8, 12];
+    if (cols === 9 || cols === 10) return [0, cols - 1];
+    return Array.from({ length: Math.max(1, cols) }, (_, i) => i);
+  }
+
+  // Crisp single-frame anime cel renderer (ZERO baked-in ghost frames, ZERO double-exposure).
+  // `norm` is normalized progress in [0, 1) for cyclic strips or [0, 1] for non-cyclic strips.
+  function drawCanvasStripCel(
     entry: { img: HTMLImageElement; cols: number },
-    f: number,
+    norm: number,
     cyclic: boolean,
   ): void {
     if (!petCtx || !entry.img.naturalWidth || !entry.img.naturalHeight) return;
+    const keys = crispKeyframesForCols(entry.cols);
+    let idx: number;
+    if (cyclic) {
+      const wrapped = ((norm % 1) + 1) % 1;
+      idx = keys[Math.floor(wrapped * keys.length) % keys.length];
+    } else {
+      const clamped = Math.max(0, Math.min(1, norm));
+      idx = keys[Math.round(clamped * (keys.length - 1))];
+    }
+    const drawKey = `strip:${entry.img.src}#${idx}`;
+    petFlip.classList.add('use-canvas');
+    if (drawKey === lastCanvasDrawKey) return;
+    lastCanvasDrawKey = drawKey;
+
     const sw = entry.img.naturalWidth / entry.cols;
     const sh = entry.img.naturalHeight;
     const cw = petCanvas.width;
     const ch = petCanvas.height;
-    let i0: number;
-    let i1: number;
-    let frac: number;
-    if (cyclic) {
-      const wrapped = ((f % entry.cols) + entry.cols) % entry.cols;
-      i0 = Math.floor(wrapped) % entry.cols;
-      i1 = (i0 + 1) % entry.cols;
-      frac = wrapped - Math.floor(wrapped);
-    } else {
-      const clamped = Math.max(0, Math.min(entry.cols - 1, f));
-      i0 = Math.floor(clamped);
-      i1 = Math.min(entry.cols - 1, i0 + 1);
-      frac = clamped - i0;
-    }
     petCtx.clearRect(0, 0, cw, ch);
     petCtx.imageSmoothingEnabled = true;
     petCtx.imageSmoothingQuality = 'high';
-    if (frac <= 0.5 || i1 === i0) {
-      petCtx.globalAlpha = 1;
-      petCtx.drawImage(entry.img, i0 * sw, 0, sw, sh, 0, 0, cw, ch);
-      if (frac > 0.01 && i1 !== i0) {
-        petCtx.globalAlpha = frac;
-        petCtx.drawImage(entry.img, i1 * sw, 0, sw, sh, 0, 0, cw, ch);
-      }
-    } else {
-      petCtx.globalAlpha = 1;
-      petCtx.drawImage(entry.img, i1 * sw, 0, sw, sh, 0, 0, cw, ch);
-      const inv = 1 - frac;
-      if (inv > 0.01) {
-        petCtx.globalAlpha = inv;
-        petCtx.drawImage(entry.img, i0 * sw, 0, sw, sh, 0, 0, cw, ch);
-      }
-    }
     petCtx.globalAlpha = 1;
-    petFlip.classList.add('use-canvas');
+    petCtx.drawImage(entry.img, idx * sw, 0, sw, sh, 0, 0, cw, ch);
     fpsRenderedFrames += 1;
   }
 
-  function drawCanvasImagePair(srcA: string, srcB: string, blend: number): boolean {
-    if (!petCtx) return false;
-    const imA = getCachedImage(srcA);
-    const imB = getCachedImage(srcB);
-    if (!imA) return false;
+  function drawCanvasSingleImage(src: string): boolean {
+    if (!petCtx || !src) return false;
+    const im = getCachedImage(src);
+    if (!im) return false;
+    const drawKey = `img:${src}`;
+    petFlip.classList.add('use-canvas');
+    if (drawKey === lastCanvasDrawKey) return true;
+    lastCanvasDrawKey = drawKey;
     const cw = petCanvas.width;
     const ch = petCanvas.height;
     petCtx.clearRect(0, 0, cw, ch);
     petCtx.imageSmoothingEnabled = true;
     petCtx.imageSmoothingQuality = 'high';
-    const b = Math.max(0, Math.min(1, blend));
-    if (!imB || srcA === srcB || b <= 0.01) {
-      petCtx.globalAlpha = 1;
-      petCtx.drawImage(imA, 0, 0, cw, ch);
-    } else if (b <= 0.5) {
-      petCtx.globalAlpha = 1;
-      petCtx.drawImage(imA, 0, 0, cw, ch);
-      petCtx.globalAlpha = b;
-      petCtx.drawImage(imB, 0, 0, cw, ch);
-    } else {
-      petCtx.globalAlpha = 1;
-      petCtx.drawImage(imB, 0, 0, cw, ch);
-      const inv = 1 - b;
-      if (inv > 0.01) {
-        petCtx.globalAlpha = inv;
-        petCtx.drawImage(imA, 0, 0, cw, ch);
-      }
-    }
     petCtx.globalAlpha = 1;
-    petFlip.classList.add('use-canvas');
+    petCtx.drawImage(im, 0, 0, cw, ch);
     fpsRenderedFrames += 1;
     return true;
   }
 
+  function drawCanvasImagePair(srcA: string, srcB: string, blend: number): boolean {
+    const chosen = (!srcB || srcA === srcB || blend < 0.5) ? srcA : srcB;
+    return drawCanvasSingleImage(chosen);
+  }
+
   function disableCanvasLayer(): void {
+    lastCanvasDrawKey = '';
     petFlip.classList.remove('use-canvas');
   }
 
@@ -3717,6 +3525,8 @@ export function createPetWidget(
       window.clearTimeout(handoffLoopTimer);
       handoffLoopTimer = null;
     }
+    activeHandoffTarget = null;
+    lastCanvasDrawKey = '';
     actor.classList.remove('is-spinning');
     petFlip.classList.remove('spin-glow');
     petFlip.style.removeProperty('--spin-flash');
@@ -3830,8 +3640,9 @@ export function createPetWidget(
     cw: number,
     ch: number,
     glowTint: number,
+    preferFallback = false,
   ): void {
-    const strip = getStripFor(pid, 'spin', true);
+    const strip = preferFallback ? null : getStripFor(pid, 'spin', true);
     const charW = cw * 0.86;
     const charH = ch * 0.86;
     const dx = (cw - charW) * 0.5;
@@ -3839,29 +3650,24 @@ export function createPetWidget(
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    if (strip && strip.ready && !strip.failed) {
-      const f = (((angleNorm % 1) + 1) % 1) * strip.cols;
-      const i0 = Math.floor(f) % strip.cols;
-      const i1 = (i0 + 1) % strip.cols;
-      const frac = f - Math.floor(f);
+    ctx.globalAlpha = 1;
+    if (preferFallback && fallbackSrc) {
+      const im = getCachedImage(fallbackSrc);
+      if (im) ctx.drawImage(im, dx, dy, charW, charH);
+    } else if (strip && strip.ready && !strip.failed) {
+      // ONLY use the 4 crisp hand-drawn turnaround keyframes [0, 4, 8, 12] (front/right/back/left)
+      // + smooth 60 FPS perspective foreshortening so ZERO ghost face bleeds through the back of her head!
+      const keys = crispKeyframesForCols(strip.cols);
+      const wrapped = (((angleNorm % 1) + 1) % 1) * keys.length;
+      const kIdx = Math.round(wrapped) % keys.length;
+      const idx = keys[kIdx];
+      const fracFromKey = Math.abs(wrapped - Math.round(wrapped));
+      const squashX = Math.max(0.76, 1 - fracFromKey * 0.42);
       const sw = strip.img.naturalWidth / strip.cols;
       const sh = strip.img.naturalHeight;
-      if (frac <= 0.5) {
-        ctx.globalAlpha = 1;
-        ctx.drawImage(strip.img, i0 * sw, 0, sw, sh, dx, dy, charW, charH);
-        if (frac > 0.01) {
-          ctx.globalAlpha = frac;
-          ctx.drawImage(strip.img, i1 * sw, 0, sw, sh, dx, dy, charW, charH);
-        }
-      } else {
-        ctx.globalAlpha = 1;
-        ctx.drawImage(strip.img, i1 * sw, 0, sw, sh, dx, dy, charW, charH);
-        const inv = 1 - frac;
-        if (inv > 0.01) {
-          ctx.globalAlpha = inv;
-          ctx.drawImage(strip.img, i0 * sw, 0, sw, sh, dx, dy, charW, charH);
-        }
-      }
+      ctx.translate(cw * 0.5, dy + charH * 0.5);
+      ctx.scale(squashX, 1);
+      ctx.drawImage(strip.img, idx * sw, 0, sw, sh, -charW * 0.5, -charH * 0.5, charW, charH);
     } else {
       const b = PERSONA_SPRITES[pid] || PERSONA_SPRITES.neon;
       const a4 = [
@@ -3870,26 +3676,15 @@ export function createPetWidget(
         b.spin_back || fallbackSrc || b.idle_open,
         b.spin_l || fallbackSrc || b.idle_open,
       ];
-      const f = (((angleNorm % 1) + 1) % 1) * 4;
-      const i0 = Math.floor(f) % 4;
-      const i1 = (i0 + 1) % 4;
-      const frac = f - Math.floor(f);
-      const im0 = getCachedImage(a4[i0]);
-      const im1 = getCachedImage(a4[i1]);
+      const wrapped = (((angleNorm % 1) + 1) % 1) * 4;
+      const idx = Math.round(wrapped) % 4;
+      const fracFromKey = Math.abs(wrapped - Math.round(wrapped));
+      const squashX = Math.max(0.76, 1 - fracFromKey * 0.42);
+      const im0 = getCachedImage(a4[idx]);
       if (im0) {
-        if (frac <= 0.5 || !im1) {
-          ctx.globalAlpha = 1;
-          ctx.drawImage(im0, dx, dy, charW, charH);
-          if (im1 && frac > 0.01) {
-            ctx.globalAlpha = frac;
-            ctx.drawImage(im1, dx, dy, charW, charH);
-          }
-        } else {
-          ctx.globalAlpha = 1;
-          ctx.drawImage(im1, dx, dy, charW, charH);
-          ctx.globalAlpha = 1 - frac;
-          ctx.drawImage(im0, dx, dy, charW, charH);
-        }
+        ctx.translate(cw * 0.5, dy + charH * 0.5);
+        ctx.scale(squashX, 1);
+        ctx.drawImage(im0, -charW * 0.5, -charH * 0.5, charW, charH);
       }
     }
     if (glowTint > 0.02) {
@@ -3917,6 +3712,8 @@ export function createPetWidget(
       cancelAnimationFrame(crossfadeRaf);
       crossfadeRaf = null;
     }
+    lastCanvasDrawKey = '';
+    activeHandoffTarget = { src: toSrc, pid: toPid };
     getStripFor(fromPid, 'spin', true);
     getStripFor(toPid, 'spin', true);
     getCachedImage(fromSrc);
@@ -3924,8 +3721,10 @@ export function createPetWidget(
     stage.dataset.handoffDir = dir;
     setRenderMode('sailor-spin-60fps', 16);
     if (paused || collapsed || document.hidden || !petCtx) {
-      petImg.src = toSrc || fromSrc;
-      currentFrameSrc = toSrc || fromSrc;
+      const finalSrc = activeHandoffTarget?.src || toSrc || fromSrc;
+      petImg.src = finalSrc;
+      currentFrameSrc = finalSrc;
+      activeHandoffTarget = null;
       disableCanvasLayer();
       return;
     }
@@ -3942,28 +3741,10 @@ export function createPetWidget(
         return;
       }
       const p = Math.min(1, (now - t0) / durationMs);
+      const curToSrc = activeHandoffTarget?.src || toSrc;
       const cw = petCanvas.width;
       const ch = petCanvas.height;
       petCtx.clearRect(0, 0, cw, ch);
-
-      const floorAlpha = Math.sin(p * Math.PI) * 0.85;
-      petCtx.save();
-      petCtx.translate(cw * 0.5, ch * 0.87);
-      petCtx.scale(1, 0.30);
-      petCtx.rotate(p * Math.PI * 3);
-      petCtx.globalAlpha = floorAlpha;
-      petCtx.strokeStyle = colB;
-      petCtx.lineWidth = 4;
-      petCtx.beginPath();
-      petCtx.arc(0, 0, 74 + Math.sin(p * Math.PI) * 16, 0, Math.PI * 2);
-      petCtx.stroke();
-      petCtx.setLineDash([12, 10]);
-      petCtx.strokeStyle = colA;
-      petCtx.lineWidth = 2.6;
-      petCtx.beginPath();
-      petCtx.arc(0, 0, 92, 0, Math.PI * 2);
-      petCtx.stroke();
-      petCtx.restore();
 
       drawHelicalRibbonHalf(petCtx, cw, ch, p, 0, colA, colB, false);
       drawHelicalRibbonHalf(petCtx, cw, ch, p, Math.PI, colC, colA, false);
@@ -3972,34 +3753,34 @@ export function createPetWidget(
       let liftY = 0;
       let activePid: PersonaId = fromPid;
       let activeFallback = fromSrc;
-      let glowTint = 0;
+      let preferFallback = false;
 
       if (p < 0.12) {
         const u = p / 0.12;
         liftY = 2 * Math.sin(u * Math.PI);
         spinAngle = 0;
+        preferFallback = true;
       } else if (p < 0.50) {
         const u = (p - 0.12) / 0.38;
         const e = u * u * (3 - 2 * u);
         spinAngle = e * 0.5;
         liftY = -13 * Math.sin(u * Math.PI * 0.5);
-        glowTint = Math.pow(u, 1.8) * 0.85;
         activePid = fromPid;
         activeFallback = fromSrc;
-      } else if (p < 0.86) {
-        const u = (p - 0.50) / 0.36;
+      } else if (p < 0.84) {
+        const u = (p - 0.50) / 0.34;
         const e = u * u * (3 - 2 * u);
         spinAngle = 0.5 + e * 0.5;
         liftY = -13 * Math.cos(u * Math.PI * 0.5);
-        glowTint = Math.pow(1 - u, 1.8) * 0.85;
         activePid = toPid;
-        activeFallback = toSrc;
+        activeFallback = curToSrc;
       } else {
-        const u = (p - 0.86) / 0.14;
+        const u = (p - 0.84) / 0.16;
         spinAngle = 0;
         liftY = -1.5 * (1 - u);
         activePid = toPid;
-        activeFallback = toSrc;
+        activeFallback = curToSrc;
+        preferFallback = true;
       }
 
       if (p >= 0.49 && !particlesBurst) {
@@ -4007,38 +3788,10 @@ export function createPetWidget(
         spawnTouchParticles(0.5, 0.42, isCmd ? ['✦', '☾', '✨', '♡'] : ['⚡', '✦', '✨', '☾'], 7);
       }
 
-      const haloAlpha = Math.exp(-Math.pow((p - 0.5) / 0.16, 2));
-      if (haloAlpha > 0.04) {
-        petCtx.save();
-        const grad = petCtx.createRadialGradient(cw * 0.5, ch * 0.48 + liftY, 10, cw * 0.5, ch * 0.48 + liftY, 114);
-        grad.addColorStop(0, `rgba(255,255,255,${(haloAlpha * 0.92).toFixed(3)})`);
-        grad.addColorStop(0.45, isCmd ? `rgba(244,114,182,${(haloAlpha * 0.55).toFixed(3)})` : `rgba(56,189,248,${(haloAlpha * 0.55).toFixed(3)})`);
-        grad.addColorStop(1, 'rgba(255,255,255,0)');
-        petCtx.fillStyle = grad;
-        petCtx.fillRect(0, 0, cw, ch);
-        petCtx.restore();
-      }
-
-      drawTurnaroundAngle(petCtx, activePid, activeFallback, spinAngle, liftY, cw, ch, glowTint);
+      drawTurnaroundAngle(petCtx, activePid, activeFallback, spinAngle, liftY, cw, ch, 0, preferFallback);
 
       drawHelicalRibbonHalf(petCtx, cw, ch, p, 0, colA, colB, true);
       drawHelicalRibbonHalf(petCtx, cw, ch, p, Math.PI, colC, colA, true);
-
-      if (haloAlpha > 0.08) {
-        drawSailorStar(petCtx, cw * 0.5, ch * 0.45 + liftY, 26 + haloAlpha * 68, '#FFFFFF', haloAlpha * 0.72);
-        for (let k = 0; k < 6; k++) {
-          const ang = (k / 6) * Math.PI * 2 + p * 5;
-          const dist = 54 + (1 - haloAlpha) * 34;
-          drawSailorStar(
-            petCtx,
-            cw * 0.5 + Math.cos(ang) * dist,
-            ch * 0.48 + liftY + Math.sin(ang) * (dist * 0.65),
-            8 + (k % 2) * 5,
-            k % 2 === 0 ? colB : '#FFFFFF',
-            haloAlpha * 0.95,
-          );
-        }
-      }
 
       petFlip.classList.add('use-canvas');
       const shScale = Math.max(0.62, 1 + liftY * 0.014);
@@ -4050,8 +3803,10 @@ export function createPetWidget(
         handoffRaf = requestAnimationFrame(step);
       } else {
         handoffRaf = null;
-        petImg.src = toSrc || fromSrc;
-        currentFrameSrc = toSrc || fromSrc;
+        const finalSrc = activeHandoffTarget?.src || toSrc || fromSrc;
+        activeHandoffTarget = null;
+        petImg.src = finalSrc;
+        currentFrameSrc = finalSrc;
         petShadow.style.transform = '';
         petShadow.style.opacity = '';
         disableCanvasLayer();
@@ -4101,10 +3856,68 @@ export function createPetWidget(
       cancelAnimationFrame(gaitRaf);
       gaitRaf = null;
     }
+    petCanvas.style.transform = '';
     if (!keepCanvas) disableCanvasLayer();
     stopIdleTimers();
     actor.classList.remove('flip');
     resetActorAndBuddyTransforms();
+  }
+
+  // Smooth 60 FPS anime secondary motion (subtle feet-anchored squash-and-stretch / breathing / sway)
+  // paired with razor-sharp hand-drawn cel keyframes for genuine anime fluidity with zero ghosting!
+  function applyAnimeSecondaryMotion(actionKey: string | null, phase: number): void {
+    const s = Math.sin(phase * Math.PI * 2);
+    const s2 = Math.sin(phase * Math.PI * 4);
+    let ty = 0;
+    let sx = 1;
+    let sy = 1;
+    let rot = 0;
+    switch (actionKey) {
+      case 'coding':
+        ty = -0.9 * Math.abs(s2);
+        sy = 1 - 0.011 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 4));
+        sx = 1 / Math.sqrt(sy);
+        break;
+      case 'sew':
+        ty = -1.2 * Math.abs(s2);
+        sy = 1 - 0.014 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 4));
+        sx = 1 / Math.sqrt(sy);
+        break;
+      case 'draw':
+        ty = -1.1 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        rot = 0.85 * s;
+        sy = 1 + 0.010 * s;
+        sx = 1 / Math.sqrt(sy);
+        break;
+      case 'compact':
+        ty = 0.8 * Math.max(0, -s);
+        sy = 1 - 0.020 * Math.max(0, -s);
+        sx = 1 / Math.sqrt(sy);
+        break;
+      case 'read':
+        ty = -0.9 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        sy = 1 + 0.008 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        sx = 1 / Math.sqrt(sy);
+        break;
+      case 'think':
+        ty = -0.8 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        sy = 1 + 0.007 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        sx = 1 / Math.sqrt(sy);
+        break;
+      case 'summon':
+        ty = -1.4 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        sy = 1 + 0.015 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        sx = 1 / Math.sqrt(sy);
+        break;
+      default:
+        ty = -1.0 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        sy = 1 + 0.009 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
+        sx = 1 / Math.sqrt(sy);
+        break;
+    }
+    petCanvas.style.transform = rot !== 0
+      ? `translate3d(0px, ${ty.toFixed(2)}px, 0) rotate(${rot.toFixed(2)}deg) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
+      : `translate3d(0px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
   }
 
   function startSmoothClip(
@@ -4121,30 +3934,42 @@ export function createPetWidget(
     if (frames.length === 0) return;
 
     if (strip && strip.ready && !strip.failed) {
-      drawCanvasStripBlend(strip, 0, false);
-    } else if (!drawCanvasImagePair(frames[0], frames[0], 0)) {
+      drawCanvasStripCel(strip, 0, false);
+    } else if (!drawCanvasSingleImage(frames[0])) {
       setPetFrame(frames[0], true);
     }
 
     if (paused || collapsed || document.hidden) return;
     if (!strip && frames.length <= 1) {
-      setRenderMode('img', 0);
+      // Even 1-frame Commander/Festival outfits get gentle 60 FPS breathing so they look alive!
+      const startSingle = performance.now();
+      const singleCycle = 1800;
+      const singleStep = (now: number) => {
+        if (paused || collapsed || document.hidden) {
+          clipRaf = null;
+          return;
+        }
+        drawCanvasSingleImage(frames[0]);
+        const phase = ((now - startSingle) % singleCycle) / singleCycle;
+        applyAnimeSecondaryMotion(actionKey, phase);
+        clipRaf = requestAnimationFrame(singleStep);
+      };
+      setRenderMode('cel-60fps', 1);
+      clipRaf = requestAnimationFrame(singleStep);
       return;
     }
     const startTs = performance.now();
-    const cycleMs = Math.max(180, isPingPong === 'pageflip' ? frameMs * 2.8 : frameMs * 2.0);
-    const computeU = (phase: number): number => {
-      if (isPingPong === 'pageflip') {
-        if (phase < 0.58) {
-          const t = phase / 0.58;
-          return 1 - Math.pow(1 - t, 2.2);
-        }
-        if (phase < 0.72) return 1;
-        const t = (phase - 0.72) / 0.28;
-        return 1 - (t * t * (3 - 2 * t));
-      }
-      return 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
-    };
+    const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
+    const tierScale = tCfg.tier === 'turbo' ? 0.85 : (tCfg.tier === 'titan' ? 1.24 : 1.0);
+    // Authentic anime cel cadence (7.5–11.5 FPS on crisp 6-keyframe cels, zero baked-in ghost frames!)
+    // + silky 60 FPS secondary squash/stretch/breathing motion!
+    const stripCyclicMs = Math.round(
+      (actionKey === 'coding' ? 600 : actionKey === 'sew' ? 560 : actionKey === 'read' ? 840 : actionKey === 'draw' ? 780 : actionKey === 'compact' ? 760 : actionKey === 'think' ? 960 : 760) * tierScale
+    );
+    const stripTwoCelMs = Math.round(
+      (isPingPong === 'pageflip' ? 880 : actionKey === 'sew' ? 480 : actionKey === 'bg' ? 740 : 680) * tierScale
+    );
+    const fallbackCycleMs = Math.max(360, isPingPong === 'pageflip' ? frameMs * 2.2 : frameMs * 2.0);
 
     const step = (now: number) => {
       if (paused || collapsed || document.hidden) {
@@ -4153,45 +3978,27 @@ export function createPetWidget(
       }
       const elapsed = now - startTs;
       if (strip && strip.ready && !strip.failed) {
-        if (strip.cyclic) {
-          // True 6-keyframe / 24-frame continuous forward cycle at 60 FPS!
-          const cyclicMs = Math.max(720, Math.round(frameMs * 4.5));
-          const phase = (elapsed % cyclicMs) / cyclicMs;
-          drawCanvasStripBlend(strip, phase * strip.cols, true);
-        } else if (isPingPong) {
-          const phase = (elapsed % cycleMs) / cycleMs;
-          const u = computeU(phase);
-          drawCanvasStripBlend(strip, u * (strip.cols - 1), false);
+        const keys = crispKeyframesForCols(strip.cols);
+        if (keys.length >= 4) {
+          const phase = (elapsed % stripCyclicMs) / stripCyclicMs;
+          drawCanvasStripCel(strip, phase, true);
+          applyAnimeSecondaryMotion(actionKey, phase);
         } else {
-          const phase = (elapsed % cycleMs) / cycleMs;
-          drawCanvasStripBlend(strip, phase * strip.cols, true);
+          const phase = (elapsed % stripTwoCelMs) / stripTwoCelMs;
+          drawCanvasStripCel(strip, phase < 0.5 ? 0 : 1, false);
+          applyAnimeSecondaryMotion(actionKey, phase);
         }
-        setRenderMode('strip-60fps', strip.cols);
+        setRenderMode('cel-60fps', keys.length);
       } else {
         const total = frames.length;
-        if (isPingPong && total === 2) {
-          const phase = (elapsed % cycleMs) / cycleMs;
-          const u = computeU(phase);
-          const drew = drawCanvasImagePair(frames[0], frames[1], u);
-          if (drew) {
-            setRenderMode('blend-60fps', total);
-          } else {
-            setPetFrame(frames[u >= 0.5 ? 1 : 0], true);
-            setRenderMode('img', 0);
-          }
+        const phase = (elapsed % fallbackCycleMs) / fallbackCycleMs;
+        const idx = Math.floor(phase * total) % total;
+        if (drawCanvasSingleImage(frames[idx])) {
+          applyAnimeSecondaryMotion(actionKey, phase);
+          setRenderMode('cel-60fps', total);
         } else {
-          const pos = (elapsed / Math.max(80, frameMs)) % total;
-          const i0 = Math.floor(pos) % total;
-          const i1 = (i0 + 1) % total;
-          const frac = pos - Math.floor(pos);
-          const smooth = frac * frac * (3 - 2 * frac);
-          const drew = drawCanvasImagePair(frames[i0], frames[i1], smooth);
-          if (drew) {
-            setRenderMode('blend-60fps', total);
-          } else {
-            setPetFrame(frames[i0], true);
-            setRenderMode('img', 0);
-          }
+          setPetFrame(frames[idx], true);
+          setRenderMode('img', 0);
         }
       }
       clipRaf = requestAnimationFrame(step);
@@ -4259,14 +4066,14 @@ export function createPetWidget(
         jumpBlend = 0;
       }
       if (celStrip && celStrip.ready && !celStrip.failed) {
-        drawCanvasStripBlend(celStrip, jumpBlend * (celStrip.cols - 1), false);
-        setRenderMode('strip-60fps', celStrip.cols);
+        drawCanvasStripCel(celStrip, jumpBlend >= 0.45 ? 1 : 0, false);
+        setRenderMode('cel-60fps', 2);
       } else {
-        const drew = drawCanvasImagePair(cheerFrame, jumpFrame, jumpBlend);
+        const drew = drawCanvasSingleImage(jumpBlend >= 0.45 ? jumpFrame : cheerFrame);
         if (drew) {
-          setRenderMode('blend-60fps', 2);
+          setRenderMode('cel-60fps', 2);
         } else {
-          setPetFrame(jumpBlend >= 0.5 ? jumpFrame : cheerFrame, true);
+          setPetFrame(jumpBlend >= 0.45 ? jumpFrame : cheerFrame, true);
         }
       }
       actor.style.transform = `translate3d(0px, ${y.toFixed(1)}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
@@ -4383,8 +4190,10 @@ export function createPetWidget(
         const p = Math.min(1, (now - skidStartAt) / SKID_MS);
         const slideFrac = 1 - (1 - p) * (1 - p);
         gaitX = skidStartX + skidOldDir * skidDist * slideFrac;
-        disableCanvasLayer();
-        setPetFrame(frames[0], true);
+        if (!drawCanvasSingleImage(frames[0])) {
+          disableCanvasLayer();
+          setPetFrame(frames[0], true);
+        }
         lean = 0;
         sy = 1;
         sx = 1;
@@ -4405,8 +4214,10 @@ export function createPetWidget(
         }
       } else if (mode === 'pivot') {
         const p = Math.min(1, (now - pivotStartAt) / PIVOT_MS);
-        disableCanvasLayer();
-        setPetFrame(idleFrame, true);
+        if (!drawCanvasSingleImage(idleFrame)) {
+          disableCanvasLayer();
+          setPetFrame(idleFrame, true);
+        }
         if (p < 0.5) {
           const q = p * 2;
           lean = 0;
@@ -4448,30 +4259,29 @@ export function createPetWidget(
           if (gaitPhase >= Math.PI * 2) gaitPhase -= Math.PI * 2;
           const normPhase = gaitPhase / (Math.PI * 2);
           if (runStrip && runStrip.ready && !runStrip.failed) {
-            drawCanvasStripBlend(runStrip, normPhase * runStrip.cols, true);
-            setRenderMode('strip-60fps', runStrip.cols);
+            drawCanvasStripCel(runStrip, normPhase, true);
+            setRenderMode('cel-60fps', 4);
           } else {
-            const fPos = normPhase * frames.length;
-            const i0 = Math.floor(fPos) % frames.length;
-            const i1 = (i0 + 1) % frames.length;
-            const drew = drawCanvasImagePair(frames[i0], frames[i1], fPos - Math.floor(fPos));
-            if (drew) {
-              setRenderMode('blend-60fps', frames.length);
+            const idx = Math.floor(normPhase * frames.length) % frames.length;
+            if (drawCanvasSingleImage(frames[idx])) {
+              setRenderMode('cel-60fps', frames.length);
             } else {
-              setPetFrame(frames[i0]);
+              setPetFrame(frames[idx]);
             }
           }
         }
 
-        y = 0;
-        sy = 1;
-        sx = 1;
+        // Smooth 60 FPS running stride arc (crisp 4-cel sprint + springy vertical stride bounce!)
+        const strideArc = Math.abs(Math.sin(gaitPhase));
+        y = -2.6 * strideArc;
+        sy = 1 + 0.018 * (strideArc - 0.4);
+        sx = 1 / Math.sqrt(sy);
         lean = 0;
         petFlip.dataset.dir = String(gaitDir);
         petFlip.style.transform = `scaleX(${gaitDir})`;
       }
 
-      actor.style.transform = `translate3d(${gaitX.toFixed(1)}px, 0px, 0)`;
+      actor.style.transform = `translate3d(${gaitX.toFixed(1)}px, ${y.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
 
       petShadow.style.transform = `translate3d(${gaitX.toFixed(1)}px, 0, 0)`;
       petShadow.style.opacity = '0.92';
@@ -4497,113 +4307,22 @@ export function createPetWidget(
     const openFrame = pack.idle_open || pack.greet || pack.wink || SPRITES.wink;
     const winkFrame = pack.wink || openFrame;
 
-    // Natural silky 60fps anime eye-blink every 3.2 - 5.0s using 9-frame blink strip
+    // Crisp anime eye-blink every 3.4 - 5.2s (zero semi-transparent ghost blink frames!)
     const queueBlink = () => {
-      const wait = 3200 + Math.random() * 1800;
+      const wait = 3400 + Math.random() * 1800;
       idleBlinkTimer = window.setTimeout(() => {
         if (lastMood !== 'idle' || stage.dataset.beat !== 'idle-wink' || paused || collapsed) return;
-        const blinkStrip = getStripFor(currentPersona, 'blink');
-        getCachedImage(openFrame);
-        getCachedImage(winkFrame);
-        const bt0 = performance.now();
-        const bDur = 260;
-        const bStep = (now: number) => {
-          if (lastMood !== 'idle' || stage.dataset.beat !== 'idle-wink' || paused || collapsed) {
-            clipRaf = null;
-            return;
-          }
-          const p = Math.min(1, (now - bt0) / bDur);
-          const u = Math.sin(p * Math.PI);
-          if (blinkStrip && blinkStrip.ready && !blinkStrip.failed) {
-            drawCanvasStripBlend(blinkStrip, u * (blinkStrip.cols - 1), false);
-            setRenderMode('strip-60fps', blinkStrip.cols);
-          } else {
-            const drew = drawCanvasImagePair(openFrame, winkFrame, u);
-            if (!drew) setPetFrame(u >= 0.5 ? winkFrame : openFrame, true);
-          }
-          if (p < 1) {
-            clipRaf = requestAnimationFrame(bStep);
-          } else {
-            clipRaf = null;
-            disableCanvasLayer();
-            setPetFrame(openFrame, true);
-            queueBlink();
-          }
-        };
-        clipRaf = requestAnimationFrame(bStep);
+        setPetFrame(winkFrame, true);
+        idleRestoreTimer = window.setTimeout(() => {
+          idleRestoreTimer = null;
+          if (lastMood !== 'idle' || stage.dataset.beat !== 'idle-wink' || paused || collapsed) return;
+          setPetFrame(openFrame, true);
+          queueBlink();
+        }, 125);
       }, wait);
     };
     queueBlink();
-
-    // Gentle spontaneous mini-beat paced by persona temperament
-    const idleCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
-    idleChoreoTimer = window.setTimeout(() => {
-      if (lastMood !== 'idle' || paused || collapsed || document.hidden) return;
-      const roll = Math.random();
-      if (roll < 0.40) {
-        const runFrames = [pack.run1, pack.run2, pack.run3, pack.run4].filter(Boolean) as string[];
-        if (runFrames.length >= 2) {
-          stage.dataset.beat = 'idle-stroll';
-          setFamiliarShape(true, 'happy', true);
-          startPatrolGait(runFrames, openFrame, {
-            span: 24,
-            speed: Math.round(idleCfg.exploreSpeed * 0.78),
-            cycleSec: Math.min(0.84, idleCfg.exploreCycleSec * 1.12),
-            bouncePx: 0,
-            leanDeg: 0,
-            singleLap: true,
-            onDone: () => {
-              resetActorAndBuddyTransforms();
-              if (lastMood === 'idle') {
-                stage.dataset.beat = 'idle-wink';
-                setFamiliarShape(false, 'normal', false);
-                setPetFrame(openFrame);
-                scheduleIdleChoreo(pack);
-              }
-            },
-          });
-          return;
-        }
-      } else if (roll < 0.72) {
-        stage.dataset.beat = 'idle-cheer';
-        setFamiliarShape(true, 'happy', true);
-        setPetFrame(pack.cheer || pack.greet || pack.jump || openFrame);
-        idleRestoreTimer = window.setTimeout(() => {
-          if (lastMood === 'idle') {
-            stage.dataset.beat = 'idle-wink';
-            setFamiliarShape(false, 'normal', false);
-            setPetFrame(openFrame);
-            scheduleIdleChoreo(pack);
-          }
-        }, 1500);
-        return;
-      } else {
-        stage.dataset.beat = 'idle-read';
-        setFamiliarShape(false, 'normal', false);
-        const fPack = getFestivalOnlyPack(currentPersona);
-        const baseP = PERSONA_SPRITES[currentPersona] || PERSONA_SPRITES.neon;
-        const hasFestRead = Boolean(fPack?.read1 && fPack?.read2);
-        const rFrames = hasFestRead
-          ? [fPack!.read1!, fPack!.read2!]
-          : ([baseP.read1 || baseP.read, baseP.read2].filter(Boolean) as string[]);
-        if (rFrames.length > 1) {
-          startSmoothClip('read', rFrames, idleCfg.readFrameMs, 'pageflip', !hasFestRead && currentFestival !== 'normal');
-        } else {
-          setPetFrame(rFrames[0] || openFrame);
-        }
-        idleRestoreTimer = window.setTimeout(() => {
-          if (lastMood === 'idle') {
-            if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
-            disableCanvasLayer();
-            stage.dataset.beat = 'idle-wink';
-            setPetFrame(openFrame);
-            scheduleIdleChoreo(pack);
-          }
-        }, 2800);
-        return;
-      }
-      scheduleIdleChoreo(pack);
-    }, idleCfg.idleStrollMinMs + Math.random() * 4000);
+    // Stay accurately idle (calm breathing + natural blinking) — never mimic reading/running/cheering when Antigravity is idle!
   }
 
   function getStateSpec(mood: PetMood, personaId: PersonaId = currentPersona): BeatSpec & { forceBase?: boolean } {
@@ -4614,10 +4333,13 @@ export function createPetWidget(
     const openIdle = pack.idle_open || pack.greet || pack.wink || SPRITES.wink;
     const runFrames = [pack.run1, pack.run2, pack.run3, pack.run4].filter(Boolean) as string[];
     const framesRun = runFrames.length > 0 ? runFrames : [openIdle];
-    const hasFestCode = Boolean(fPack?.coding1 && fPack?.coding2);
-    const codeFrames = hasFestCode
+    const hasFestCode2 = Boolean(fPack?.coding1 && fPack?.coding2);
+    const hasFestLaptop = Boolean(fPack?.laptop);
+    const codeFrames = hasFestCode2
       ? [fPack!.coding1!, fPack!.coding2!]
-      : ([base.coding1 || base.laptop, base.coding2].filter(Boolean) as string[]);
+      : hasFestLaptop
+        ? [fPack!.laptop!]
+        : ([base.coding1 || base.laptop, base.coding2].filter(Boolean) as string[]);
     const celFrames = [pack.jump, pack.cheer || pack.greet].filter(Boolean) as string[];
     switch (mood) {
       case 'thinking': {
@@ -4639,29 +4361,40 @@ export function createPetWidget(
         return { beat: 'thinking', frames: tFrames.length > 0 ? tFrames : [openIdle], frameMs: t.thinkFrameMs, forceBase: false };
       }
       case 'coding':
-        return { beat: 'coding', frames: codeFrames.length > 0 ? codeFrames : [openIdle], frameMs: t.codeMs, forceBase: !hasFestCode && currentFestival !== 'normal' };
+        return { beat: 'coding', frames: codeFrames.length > 0 ? codeFrames : [openIdle], frameMs: t.codeMs, forceBase: !hasFestCode2 && !hasFestLaptop && currentFestival !== 'normal' };
       case 'reading': {
-        const hasFestRead = Boolean(fPack?.read1 && fPack?.read2);
-        const rFrames = hasFestRead
+        const hasFestRead2 = Boolean(fPack?.read1 && fPack?.read2);
+        const hasFestRead1 = Boolean(fPack?.read);
+        const rFrames = hasFestRead2
           ? [fPack!.read1!, fPack!.read2!]
-          : ([base.read1 || base.read, base.read2].filter(Boolean) as string[]);
-        return { beat: 'reading', frames: rFrames.length > 0 ? rFrames : [openIdle], frameMs: t.readFrameMs, forceBase: !hasFestRead && currentFestival !== 'normal' };
+          : hasFestRead1
+            ? [fPack!.read!]
+            : ([base.read1 || base.read, base.read2].filter(Boolean) as string[]);
+        return { beat: 'reading', frames: rFrames.length > 0 ? rFrames : [openIdle], frameMs: t.readFrameMs, forceBase: !hasFestRead2 && !hasFestRead1 && currentFestival !== 'normal' };
       }
       case 'compacting': {
         const cFrames = [pack.compact1, pack.compact2].filter(Boolean) as string[];
-        return { beat: 'compacting', frames: cFrames.length > 0 ? cFrames : [base.read1 || openIdle], frameMs: t.compactMs, forceBase: currentFestival !== 'normal' && !(fPack?.compact1 && fPack?.compact2) };
+        return { beat: 'compacting', frames: cFrames.length > 0 ? cFrames : [pack.read || base.read1 || openIdle], frameMs: t.compactMs, forceBase: currentFestival !== 'normal' && !(fPack?.compact1 && fPack?.compact2) };
       }
       case 'summoning': {
         const sFrames = [pack.summon1, pack.summon2].filter(Boolean) as string[];
-        return { beat: 'summoning', frames: sFrames.length > 0 ? sFrames : [openIdle], frameMs: t.summonMs };
+        return { beat: 'summoning', frames: sFrames.length > 0 ? sFrames : [openIdle], frameMs: t.summonMs, forceBase: false };
       }
       case 'drawing': {
+        if (currentFestival !== 'normal' && fPack) {
+          const fd = [fPack.greet || openIdle, fPack.laptop || fPack.read || fPack.wink || openIdle].filter(Boolean) as string[];
+          return { beat: 'drawing', frames: fd.length > 0 ? fd : [openIdle], frameMs: t.drawMs, forceBase: false };
+        }
         const dFrames = [base.draw1 || base.read1 || openIdle, base.draw2 || base.greet || openIdle].filter(Boolean) as string[];
-        return { beat: 'drawing', frames: dFrames.length > 0 ? dFrames : [openIdle], frameMs: t.drawMs, forceBase: currentFestival !== 'normal' };
+        return { beat: 'drawing', frames: dFrames.length > 0 ? dFrames : [openIdle], frameMs: t.drawMs, forceBase: false };
       }
       case 'bg_tasks': {
+        if (currentFestival !== 'normal' && fPack) {
+          const fb = [fPack.greet || openIdle, fPack.laptop || fPack.read || fPack.think || openIdle].filter(Boolean) as string[];
+          return { beat: 'bg_tasks', frames: fb.length > 0 ? fb : [openIdle], frameMs: t.bgMs, forceBase: false };
+        }
         const bFrames = [base.bg1 || base.greet || base.wink, base.bg2 || base.read1 || base.think1].filter(Boolean) as string[];
-        return { beat: 'bg_tasks', frames: bFrames.length > 0 ? bFrames : [openIdle], frameMs: t.bgMs, forceBase: currentFestival !== 'normal' };
+        return { beat: 'bg_tasks', frames: bFrames.length > 0 ? bFrames : [openIdle], frameMs: t.bgMs, forceBase: false };
       }
       case 'handoff_commander':
         return { beat: 'handoff_commander', frames: [openIdle] };
@@ -4671,8 +4404,10 @@ export function createPetWidget(
         const hasFestSew = Boolean(fPack?.sew1 && fPack?.sew2);
         const sewFrames = hasFestSew
           ? [fPack!.sew1!, fPack!.sew2!]
-          : ([base.sew1, base.sew2].filter(Boolean) as string[]);
-        return { beat: 'running', frames: sewFrames.length > 0 ? sewFrames : [openIdle], frameMs: t.sewFrameMs, forceBase: !hasFestSew && currentFestival !== 'normal' };
+          : (currentFestival !== 'normal' && fPack)
+            ? ([fPack.laptop || fPack.greet || openIdle, fPack.greet || fPack.wink || openIdle].filter(Boolean) as string[])
+            : ([base.sew1, base.sew2].filter(Boolean) as string[]);
+        return { beat: 'running', frames: sewFrames.length > 0 ? sewFrames : [openIdle], frameMs: t.sewFrameMs, forceBase: !hasFestSew && currentFestival === 'normal' };
       }
       case 'exploring':
         return { beat: 'pace', frames: framesRun, frameMs: 145, flipCycle: true, patrolMs: 4200 };
@@ -4680,8 +4415,10 @@ export function createPetWidget(
         const hasFestSew = Boolean(fPack?.sew1 && fPack?.sew2);
         const wFrames = hasFestSew
           ? [fPack!.sew1!, fPack!.sew2!]
-          : ([base.sew1, base.sew2].filter(Boolean) as string[]);
-        return { beat: 'working', frames: wFrames.length > 0 ? wFrames : [openIdle], frameMs: Math.round(t.sewFrameMs * 1.15), forceBase: !hasFestSew && currentFestival !== 'normal' };
+          : (currentFestival !== 'normal' && fPack)
+            ? ([fPack.laptop || fPack.greet || openIdle, fPack.greet || fPack.wink || openIdle].filter(Boolean) as string[])
+            : ([base.sew1, base.sew2].filter(Boolean) as string[]);
+        return { beat: 'working', frames: wFrames.length > 0 ? wFrames : [openIdle], frameMs: Math.round(t.sewFrameMs * 1.15), forceBase: !hasFestSew && currentFestival === 'normal' };
       }
       case 'greet':
         return { beat: 'greet', frames: [openIdle, pack.cheer || pack.greet || openIdle], frameMs: 520 };
@@ -4799,7 +4536,8 @@ export function createPetWidget(
     applyBubble(mood);
     if (!CANVAS_DRIVEN_MOODS.has(mood)) triggerPoseBlend();
 
-    // Update shape-shifting Starlight Familiar 2.0 form, face & hearts to match mood!
+    // Gemini 4-point star by default whenever no task is running (idle/sleepy/quota_warn);
+    // morphs into expressive animated familiar during active tasks!
     const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
     if (mood === 'running' || mood === 'exploring' || mood === 'working') {
       setFamiliarShape(true, 'happy', true);
@@ -4812,7 +4550,7 @@ export function createPetWidget(
     } else if (mood === 'thinking') {
       setFamiliarShape(false, tCfg.tier === 'turbo' ? 'warn' : 'normal', false);
     } else if (mood === 'sleepy') {
-      setFamiliarShape(true, 'sleep', false);
+      setFamiliarShape(false, 'sleep', false);
     } else if (mood === 'error' || mood === 'surprised' || mood === 'quota_warn') {
       setFamiliarShape(false, 'warn', false);
     } else {
@@ -4833,11 +4571,7 @@ export function createPetWidget(
         const fromSrc = pendingLiveHandoff?.fromSrc || lastLiveRenderedSrc || openIdle;
         const fromPid = pendingLiveHandoff?.fromPersona || lastLivePersona || currentPersona;
         pendingLiveHandoff = null;
-        if (fromSrc && (fromSrc !== openIdle || fromPid !== currentPersona)) {
-          startHandoffMorph(fromSrc, openIdle, dir, 1450, fromPid, currentPersona);
-        } else {
-          startHandoffPreviewLoop(dir);
-        }
+        startHandoffMorph(fromSrc, openIdle, dir, 1450, fromPid, currentPersona);
       }
       return;
     }
@@ -5389,8 +5123,9 @@ export function createPetWidget(
       if (nowMood === 'idle' || nowMood === 'sleepy') {
         const p = getActiveSprites(currentPersona);
         setPetFrame(nowMood === 'sleepy' ? (p.sleep || p.wink) : (p.idle_open || p.wink));
+        setFamiliarShape(false, nowMood === 'sleepy' ? 'sleep' : 'normal', false);
       }
-    }, 900);
+    }, 1400);
   }
 
   function triggerPetInteraction(kind: 'pet' | 'poke', relX = 0.5, relY = 0.34, leanDir = 1): void {
@@ -5570,40 +5305,76 @@ export function createPetWidget(
     }
   }
 
-  function applyMoodTransition(mood: PetMood, snap: TelemetrySnapshot, bubble: string, previewMode: boolean): void {
+  function scheduleSettleAfter(snap: TelemetrySnapshot, committedMood: PetMood): void {
+    clearSettleTimer();
+    if (lastPreviewMode) return;
+    const rawTarget = snap.settleState as PetMood | undefined;
+    const settleAfterSec = Number(snap.settleAfterSeconds || 0);
+    let targetSettle: PetMood | undefined = rawTarget && rawTarget in MOOD_LABELS ? rawTarget : undefined;
+    let delayMs = Math.round(settleAfterSec * 1000);
+
+    // If a transient mood was deferred and just committed, guarantee it still settles
+    // cleanly AFTER playing its full >= 3s duration.
+    if (!targetSettle && TRANSIENT_SETTLE_MOODS.has(committedMood)) {
+      targetSettle = (committedMood === 'handoff_commander' || committedMood === 'handoff_executor')
+        ? 'thinking'
+        : 'idle';
+      delayMs = MIN_ACTION_MS + 200;
+    }
+    if (!targetSettle) return;
+    if (TRANSIENT_SETTLE_MOODS.has(committedMood)) {
+      delayMs = Math.max(delayMs, MIN_ACTION_MS + 100);
+    }
+    settleTimer = window.setTimeout(() => {
+      settleTimer = null;
+      let nextMood: PetMood = targetSettle!;
+      let settleBubble = MOOD_LABELS[nextMood].bubble;
+      if (nextMood === 'idle' && (snap.alerts?.quotaLow || snap.alerts?.contextHigh)) {
+        nextMood = 'quota_warn';
+        settleBubble = snap.alerts.quotaLow
+          ? UI_STRINGS[currentLang].quotaWarnFmt(snap.alerts.quotaMessage || '', isClaudePersona(currentPersona))
+          : (snap.alerts.contextMessage || MOOD_I18N[currentLang].quota_warn.bubble);
+      }
+      applyMoodTransition(nextMood, snap, settleBubble, false);
+      if (nextMood === 'idle') {
+        settleTimer = window.setTimeout(() => {
+          settleTimer = null;
+          applyMoodTransition('sleepy', snap, MOOD_LABELS.sleepy.bubble, false);
+        }, 120_000);
+      }
+    }, Math.max(200, delayMs));
+  }
+
+  function applyMoodTransition(mood: PetMood, snap: TelemetrySnapshot, bubble: string, previewMode: boolean, forceImmediate = false): void {
     const nowMs = Date.now();
     if (mood === lastMood) {
       clearPendingTransition();
       lastCustomBaseBubble = bubble;
       lastPreviewMode = previewMode;
       applyBubble(mood);
-    } else if (lastMood === 'compacting' && !previewMode && mood !== 'error' && (nowMs - poseStartedAt) < COMPACT_HOLD_MS) {
-      pendingTransition = { mood, snap, bubble, previewMode };
-      const waitMs = Math.max(50, COMPACT_HOLD_MS - (nowMs - poseStartedAt));
-      if (pendingTimer !== null) window.clearTimeout(pendingTimer);
+      return;
+    }
+    const holdMs = lastMood === 'compacting' ? COMPACT_HOLD_MS : MIN_ACTION_MS;
+    const elapsed = nowMs - poseStartedAt;
+    if (!lastMood || previewMode || forceImmediate || PASSIVE_MOODS.has(lastMood) || elapsed >= holdMs) {
+      commitMood(mood, snap, bubble, previewMode);
+      scheduleSettleAfter(snap, mood);
+      return;
+    }
+    // Enforce >= 3s minimum display per animation within the same session so rapid tool switches never flash!
+    // Coalesce pendingTransition to Antigravity's latest real state so we always catch up accurately after 3s.
+    pendingTransition = { mood, snap, bubble, previewMode };
+    if (pendingTimer === null) {
+      const waitMs = Math.max(50, holdMs - elapsed);
       pendingTimer = window.setTimeout(() => {
         pendingTimer = null;
         if (pendingTransition) {
           const p = pendingTransition;
           pendingTransition = null;
           commitMood(p.mood, p.snap, p.bubble, p.previewMode);
+          scheduleSettleAfter(p.snap, p.mood);
         }
       }, waitMs);
-    } else if (!lastMood || previewMode || PASSIVE_MOODS.has(lastMood) || PREEMPTIVE_MOODS.has(mood) || (nowMs - poseStartedAt) >= MIN_ACTION_MS) {
-      commitMood(mood, snap, bubble, previewMode);
-    } else {
-      pendingTransition = { mood, snap, bubble, previewMode };
-      if (pendingTimer === null) {
-        const waitMs = Math.max(50, MIN_ACTION_MS - (nowMs - poseStartedAt));
-        pendingTimer = window.setTimeout(() => {
-          pendingTimer = null;
-          if (pendingTransition) {
-            const p = pendingTransition;
-            pendingTransition = null;
-            commitMood(p.mood, p.snap, p.bubble, p.previewMode);
-          }
-        }, waitMs);
-      }
     }
   }
 
@@ -6458,18 +6229,33 @@ export function createPetWidget(
       setAlwaysOnTop(snap.profile.alwaysOnTop, { fromHost: true, silent: true });
     }
 
+    // Eagerly warm-load Commander outfit pack in Orchestrator sessions so role switches are instant
+    if (snap.orchestrator?.enabled) {
+      void ensureFestivalPack('commander');
+    }
+
+    let festivalChangedSync = false;
     if (snap.festival && Date.now() >= localOutfitOverrideUntil) {
       const mode = (snap.festival.outfitMode || 'auto') as OutfitMode;
       currentOutfitMode = mode;
       applyWardrobeUi(mode);
       const fid = (snap.festival.activeFestival || 'normal') as FestivalId;
       if (fid !== currentFestival) {
-        void setFestival(fid, mode);
+        // Apply synchronously when cached (or 'normal') so handoff/pose immediately uses the right outfit!
+        if (applyFestivalSyncIfReady(fid, mode, false)) {
+          festivalChangedSync = true;
+        } else {
+          void setFestival(fid, mode);
+        }
+      } else {
+        desiredFestival = fid;
       }
     }
 
     const prevRole = lastLiveOrchRole;
     const prevRenderedSrc = lastLiveRenderedSrc || currentFrameSrc;
+    const prevMoodBeforeUpdate = lastMood;
+    const prevPersonaBeforeUpdate = currentPersona;
     const nextRole = snap.orchestrator?.role || '';
     const autoRoleFlip = !nextPreviewMode
       && Boolean(snap.orchestrator?.enabled)
@@ -6482,55 +6268,45 @@ export function createPetWidget(
     }
 
     const targetPersona = overridePersona ?? inferPersonaId(snap.modelName, snap.personaId);
+    let personaChanged = false;
     if (targetPersona !== currentPersona) {
-      switchPersonaIfNeeded(targetPersona, snap);
+      personaChanged = true;
+      switchPersonaIfNeeded(targetPersona, snap, false);
     } else {
       applyPersonaUi(targetPersona);
     }
 
+    const nextConvId = String(snap.activeConversationId || '');
+    const switchedConversation = !nextPreviewMode && Boolean(lastLiveConvId && nextConvId && nextConvId !== lastLiveConvId);
+
     if (autoRoleFlip && mood !== 'handoff_commander' && mood !== 'handoff_executor' && pendingLiveHandoff) {
       const dir = pendingLiveHandoff.dir;
-      const fromSrc = pendingLiveHandoff.fromSrc;
-      const fromPid = pendingLiveHandoff.fromPersona;
-      pendingLiveHandoff = null;
       const hMood: PetMood = dir === 'to-commander' ? 'handoff_commander' : 'handoff_executor';
-      applyMoodTransition(hMood, snap, localizedBubbleForMood(hMood, ''), false);
-      const nextPack = getActiveSprites(currentPersona);
-      const nextSrc = nextPack.idle_open || nextPack.wink || SPRITES.wink;
-      startHandoffMorph(fromSrc, nextSrc, dir, 1450, fromPid, currentPersona);
+      applyMoodTransition(hMood, snap, localizedBubbleForMood(hMood, ''), false, switchedConversation);
     } else {
-      applyMoodTransition(mood, snap, nextBubble, nextPreviewMode);
+      applyMoodTransition(mood, snap, nextBubble, nextPreviewMode, switchedConversation);
+    }
+
+    if (
+      (festivalChangedSync || personaChanged)
+      && lastMood
+      && lastMood === prevMoodBeforeUpdate
+      && !collapsed
+      && handoffRaf === null
+    ) {
+      applyStatePose(lastMood as PetMood, snap);
     }
 
     if (!nextPreviewMode) {
       if (snap.orchestrator?.role) lastLiveOrchRole = snap.orchestrator.role;
+      if (nextConvId) lastLiveConvId = nextConvId;
       lastLiveRenderedSrc = currentFrameSrc;
       lastLivePersona = currentPersona;
     }
 
-    // Zero-polling local settle timer (latch expiry -> thinking/idle -> sleepy)
-    clearSettleTimer();
-    const targetSettle = snap.settleState as PetMood | undefined;
-    const settleAfterSec = Number(snap.settleAfterSeconds || 0);
-    if (!nextPreviewMode && targetSettle && targetSettle in MOOD_LABELS && settleAfterSec > 0) {
-      settleTimer = window.setTimeout(() => {
-        settleTimer = null;
-        let nextMood: PetMood = targetSettle;
-        let settleBubble = MOOD_LABELS[nextMood].bubble;
-        if (nextMood === 'idle' && (snap.alerts?.quotaLow || snap.alerts?.contextHigh)) {
-          nextMood = 'quota_warn';
-          settleBubble = snap.alerts.quotaLow
-            ? UI_STRINGS[currentLang].quotaWarnFmt(snap.alerts.quotaMessage || '', isClaudePersona(currentPersona))
-            : (snap.alerts.contextMessage || MOOD_I18N[currentLang].quota_warn.bubble);
-        }
-        applyMoodTransition(nextMood, snap, settleBubble, false);
-        if (nextMood === 'idle') {
-          settleTimer = window.setTimeout(() => {
-            settleTimer = null;
-            applyMoodTransition('sleepy', snap, MOOD_LABELS.sleepy.bubble, false);
-          }, 120_000);
-        }
-      }, Math.max(200, Math.round(settleAfterSec * 1000)));
+    // Zero-polling local settle timer (only reschedule immediately if no deferred transition is queued)
+    if (!pendingTransition && lastMood) {
+      scheduleSettleAfter(snap, lastMood as PetMood);
     }
 
     // Context top aura bar + active session context

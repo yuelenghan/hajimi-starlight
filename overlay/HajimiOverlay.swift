@@ -27,6 +27,118 @@ final class NonActivatingPanel: NSPanel {
     }
 }
 
+/// Long-lived NDJSON bridge to `adapters/telemetry.py --serve`.
+/// Eliminates repeated Python interpreter cold-starts on high-frequency file events
+/// and streams line-delimited responses incrementally to avoid 64KB POSIX pipe deadlocks.
+final class TelemetryWorker {
+    private let pythonBin: String
+    private let telemetryScript: URL
+    private let dataDir: URL
+
+    private var process: Process?
+    private var inPipe: Pipe?
+    private var outPipe: Pipe?
+    private var readBuffer = Data()
+
+    init(pythonBin: String, telemetryScript: URL, dataDir: URL) {
+        self.pythonBin = pythonBin
+        self.telemetryScript = telemetryScript
+        self.dataDir = dataDir
+    }
+
+    private func startIfNeeded() -> Bool {
+        if let p = process, p.isRunning, inPipe != nil, outPipe != nil {
+            return true
+        }
+        teardown()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: pythonBin)
+        proc.arguments = [telemetryScript.path, "--data-dir=\(dataDir.path)", "--serve"]
+        let ip = Pipe()
+        let op = Pipe()
+        proc.standardInput = ip
+        proc.standardOutput = op
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            self.process = proc
+            self.inPipe = ip
+            self.outPipe = op
+            self.readBuffer.removeAll(keepingCapacity: true)
+            return true
+        } catch {
+            teardown()
+            return false
+        }
+    }
+
+    private func teardown() {
+        if let ip = inPipe {
+            try? ip.fileHandleForWriting.close()
+        }
+        if let op = outPipe {
+            try? op.fileHandleForReading.close()
+        }
+        if let p = process, p.isRunning {
+            p.terminate()
+            p.waitUntilExit()
+        }
+        process = nil
+        inPipe = nil
+        outPipe = nil
+        readBuffer.removeAll(keepingCapacity: false)
+    }
+
+    private func readNextLine(from handle: FileHandle) -> Data? {
+        while true {
+            if let nlIdx = readBuffer.firstIndex(of: 0x0A) {
+                let line = readBuffer.subdata(in: readBuffer.startIndex..<nlIdx)
+                readBuffer.removeSubrange(readBuffer.startIndex...nlIdx)
+                return line
+            }
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                return nil
+            }
+            readBuffer.append(chunk)
+        }
+    }
+
+    /// Execute one JSON request on the worker's serial queue, retrying once on unexpected worker exit.
+    func request(_ payload: [String: Any]) -> Data? {
+        guard var reqData = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
+            return nil
+        }
+        reqData.append(0x0A)
+
+        for attempt in 0..<2 {
+            guard startIfNeeded(), let ip = inPipe, let op = outPipe else {
+                return nil
+            }
+            do {
+                try ip.fileHandleForWriting.write(contentsOf: reqData)
+            } catch {
+                teardown()
+                if attempt == 0 { continue }
+                return nil
+            }
+            if let line = readNextLine(from: op.fileHandleForReading) {
+                return line
+            }
+            teardown()
+        }
+        return nil
+    }
+
+    func stop() {
+        if let ip = inPipe, let p = process, p.isRunning {
+            let quitBytes = Data("{\"cmd\":\"quit\"}\n".utf8)
+            try? ip.fileHandleForWriting.write(contentsOf: quitBytes)
+        }
+        teardown()
+    }
+}
+
 final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private let pluginRoot: URL
     private let dataDir: URL
@@ -63,6 +175,11 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var configDirFD: CInt = -1
     private var configDirWatcher: DispatchSourceFileSystemObject?
     private var configDebounceWork: DispatchWorkItem?
+    private var appStorageDirFD: CInt = -1
+    private var appStorageDirWatcher: DispatchSourceFileSystemObject?
+    private var appStorageDebounceWork: DispatchWorkItem?
+    private var lastAppStorageSig: String = ""
+    private var distributedObservers: [NSObjectProtocol] = []
     private var annotationsDirFD: CInt = -1
     private var annotationsDirWatcher: DispatchSourceFileSystemObject?
     private var annotationsDebounceWork: DispatchWorkItem?
@@ -98,6 +215,11 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var anchor = AnchorOffset(dxFromRight: 22, dyFromBottom: 24, followActiveOnly: true, themeMode: "auto")
     private var alwaysOnTop: Bool { !anchor.followActiveOnly }
     private let pollQueue = DispatchQueue(label: "hajimi.telemetry.poll", qos: .utility)
+    private lazy var telemetryWorker = TelemetryWorker(
+        pythonBin: pythonBin,
+        telemetryScript: telemetryScript,
+        dataDir: dataDir
+    )
 
     init(pluginRoot: URL, dataDir: URL, runDragTest: Bool = false, runTopmostTest: Bool = false, ownerPid: pid_t? = nil) {
         self.pluginRoot = pluginRoot
@@ -144,6 +266,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
         startDataDirWatcher()
         startConfigDirWatcher()
+        startAppStorageDirWatcher()
         startAnnotationsDirWatcher()
         startOwnerWatcher()
         if window.isVisible {
@@ -169,15 +292,30 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     func applicationWillTerminate(_ notification: Notification) {
         ownerWatcher?.cancel()
         ownerWatcher = nil
+        pendingSingleClick?.cancel()
+        pendingSingleClick = nil
         debounceWork?.cancel()
         configDebounceWork?.cancel()
+        appStorageDebounceWork?.cancel()
+        annotationsDebounceWork?.cancel()
+        transcriptDebounceWork?.cancel()
         dirWatcher?.cancel()
         configDirWatcher?.cancel()
+        appStorageDirWatcher?.cancel()
+        annotationsDirWatcher?.cancel()
+        transcriptWatcher?.cancel()
+        transcriptDirWatcher?.cancel()
+        pollQueue.sync {
+            telemetryWorker.stop()
+        }
         for obs in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
         }
         for obs in appObservers {
             NotificationCenter.default.removeObserver(obs)
+        }
+        for obs in distributedObservers {
+            DistributedNotificationCenter.default().removeObserver(obs)
         }
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
         if let g = globalMouseMonitor { NSEvent.removeMonitor(g) }
@@ -237,32 +375,73 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         webView.evaluateJavaScript("window.__HAJIMI_SET_ALWAYS_ON_TOP__ && window.__HAJIMI_SET_ALWAYS_ON_TOP__(\(jsVal));", completionHandler: nil)
     }
 
-    private func persistAlwaysOnTop(_ val: Bool) {
-        let py = self.pythonBin
-        let script = self.telemetryScript.path
-        let ddir = self.dataDir.path
-        let flag = val ? "true" : "false"
+    private func dispatchTelemetryPayload(_ payload: [String: Any], syncHostState: Bool = false, completion: (() -> Void)? = nil) {
         pollQueue.async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: py)
-            proc.arguments = [script, "--data-dir=\(ddir)", "--set-always-on-top=\(flag)"]
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { return }
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !jsonStr.isEmpty else { return }
-                DispatchQueue.main.async {
-                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
+            defer {
+                if let completion = completion {
+                    DispatchQueue.main.async(execute: completion)
                 }
-            } catch {
+            }
+            guard let self = self,
+                  let data = self.telemetryWorker.request(payload),
+                  let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !jsonStr.isEmpty else {
                 return
             }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if obj["error"] != nil { return }
+                    if syncHostState {
+                        self.syncHostStateFromSnapshot(obj)
+                    }
+                }
+                let js = "window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));"
+                self.webView.evaluateJavaScript(js, completionHandler: nil)
+            }
         }
+    }
+
+    private func syncHostStateFromSnapshot(_ obj: [String: Any]) {
+        if let prof = obj["profile"] as? [String: Any],
+           let sb = prof["showBubble"] as? Bool,
+           self.showBubble != sb {
+            self.showBubble = sb
+            self.showBubbleItem?.state = sb ? .on : .off
+        }
+        if let prof = obj["profile"] as? [String: Any],
+           let aot = prof["alwaysOnTop"] as? Bool,
+           aot != self.alwaysOnTop {
+            self.setAlwaysOnTop(aot, persistProfile: false)
+        }
+        if let prof = obj["profile"] as? [String: Any],
+           let lg = prof["lang"] as? String {
+            let norm = (lg.lowercased() == "zh") ? "zh" : "en"
+            if norm != self.currentLang {
+                self.currentLang = norm
+                self.rebuildStatusBarMenu()
+                self.applyWindowLevelAndBehavior()
+            }
+        }
+        if let th = obj["theme"] as? [String: Any],
+           let mode = th["mode"] as? String,
+           (mode == "dark" || mode == "light"),
+           mode != self.detectedAntigravityTheme {
+            self.detectedAntigravityTheme = mode
+            self.themeMenuItem?.title = self.themeMenuTitle()
+        }
+        if let cid = obj["activeConversationId"] as? String {
+            self.updateTranscriptWatcher(convId: cid)
+        }
+        if let fest = obj["festival"] as? [String: Any],
+           let om = fest["outfitMode"] as? String,
+           om != self.currentOutfitMode {
+            self.syncOutfitMenuState(om)
+        }
+    }
+
+    private func persistAlwaysOnTop(_ val: Bool) {
+        dispatchTelemetryPayload(["cmd": "set_always_on_top", "value": val])
     }
 
     private func setAlwaysOnTop(_ enabled: Bool, persistProfile: Bool = true) {
@@ -287,118 +466,25 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func persistShowBubble(_ val: Bool) {
-        let py = self.pythonBin
-        let script = self.telemetryScript.path
-        let ddir = self.dataDir.path
-        let flag = val ? "true" : "false"
-        pollQueue.async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: py)
-            proc.arguments = [script, "--data-dir=\(ddir)", "--set-bubble=\(flag)"]
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { return }
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !jsonStr.isEmpty else { return }
-                DispatchQueue.main.async {
-                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
-                }
-            } catch {
-                return
-            }
-        }
+        dispatchTelemetryPayload(["cmd": "set_bubble", "value": val])
     }
 
     private func persistOutfitMode(_ mode: String) {
-        let py = self.pythonBin
-        let script = self.telemetryScript.path
-        let ddir = self.dataDir.path
         let cleaned = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let valid = ["auto", "normal", "commander", "christmas", "spring", "midautumn", "halloween"].contains(cleaned) ? cleaned : "auto"
-        pollQueue.async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: py)
-            proc.arguments = [script, "--data-dir=\(ddir)", "--set-outfit=\(valid)"]
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { return }
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !jsonStr.isEmpty else { return }
-                DispatchQueue.main.async {
-                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
-                }
-            } catch {
-                return
-            }
-        }
+        dispatchTelemetryPayload(["cmd": "set_outfit", "value": valid])
     }
 
     private func persistPinnedSession(_ convId: String) {
-        let py = self.pythonBin
-        let script = self.telemetryScript.path
-        let ddir = self.dataDir.path
         let target = convId.trimmingCharacters(in: .whitespacesAndNewlines)
         let argVal = target.isEmpty ? "auto" : target
-        pollQueue.async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: py)
-            proc.arguments = [script, "--data-dir=\(ddir)", "--pin-session=\(argVal)"]
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { return }
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !jsonStr.isEmpty else { return }
-                DispatchQueue.main.async {
-                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
-                }
-            } catch {
-                return
-            }
-        }
+        dispatchTelemetryPayload(["cmd": "pin_session", "value": argVal])
     }
 
     private func persistInteraction(_ action: String) {
-        let py = self.pythonBin
-        let script = self.telemetryScript.path
-        let ddir = self.dataDir.path
         let cleaned = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let valid = ["pet", "pat", "poke", "tap", "feed", "play"].contains(cleaned) ? cleaned : "pat"
-        pollQueue.async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: py)
-            proc.arguments = [script, "--data-dir=\(ddir)", "--interact=\(valid)"]
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { return }
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !jsonStr.isEmpty else { return }
-                DispatchQueue.main.async {
-                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
-                }
-            } catch {
-                return
-            }
-        }
+        dispatchTelemetryPayload(["cmd": "interact", "value": valid])
     }
 
     private func findAntigravityWindowFrame() -> NSRect? {
@@ -649,6 +735,12 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func updateMousePassthrough(at mouseScreen: NSPoint) {
         guard window.isVisible, !isDragging, !mouseDownActive else { return }
+        if !window.frame.contains(mouseScreen) {
+            if !window.ignoresMouseEvents {
+                window.ignoresMouseEvents = true
+            }
+            return
+        }
         let shouldIgnore = !isPointInHitRects(mouseScreen)
         if window.ignoresMouseEvents != shouldIgnore {
             window.ignoresMouseEvents = shouldIgnore
@@ -869,31 +961,8 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func persistLang(_ lang: String) {
-        let py = self.pythonBin
-        let script = self.telemetryScript.path
-        let ddir = self.dataDir.path
         let clean = (lang == "zh") ? "zh" : "en"
-        pollQueue.async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: py)
-            proc.arguments = [script, "--data-dir=\(ddir)", "--set-lang=\(clean)"]
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { return }
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !jsonStr.isEmpty else { return }
-                DispatchQueue.main.async {
-                    self?.webView.evaluateJavaScript("window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));", completionHandler: nil)
-                }
-            } catch {
-                return
-            }
-        }
+        dispatchTelemetryPayload(["cmd": "set_lang", "value": clean])
     }
 
     @objc private func toggleLanguage() {
@@ -1027,6 +1096,15 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             self?.syncWithAntigravityWindow(force: true)
         }
         appObservers.append(screenObs)
+        let themeObs = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, !self.userHidden else { return }
+            self.fetchTelemetry(forceRefresh: false)
+        }
+        distributedObservers.append(themeObs)
     }
 
     private func syncWithAntigravityWindow(force: Bool) {
@@ -1279,6 +1357,43 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         source.resume()
     }
 
+    private func startAppStorageDirWatcher() {
+        let appDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Antigravity")
+        guard FileManager.default.fileExists(atPath: appDir.path) else { return }
+        let storageFile = appDir.appendingPathComponent("app_storage.json")
+        lastAppStorageSig = fileSig(storageFile)
+
+        let fd = open(appDir.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        appStorageDirFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .extend],
+            queue: DispatchQueue.main
+        )
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            let cur = self.fileSig(storageFile)
+            if cur == self.lastAppStorageSig {
+                return
+            }
+            self.lastAppStorageSig = cur
+            guard !self.userHidden else { return }
+            self.appStorageDebounceWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.fetchTelemetry(forceRefresh: false)
+            }
+            self.appStorageDebounceWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        }
+        source.setCancelHandler {
+            close(fd)
+        }
+        appStorageDirWatcher = source
+        source.resume()
+    }
+
     private func startAnnotationsDirWatcher() {
         let annDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/annotations")
         guard FileManager.default.fileExists(atPath: annDir.path) else { return }
@@ -1396,81 +1511,14 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             return
         }
         isPolling = true
-        let py = self.pythonBin
-        let script = self.telemetryScript.path
-        let ddir = self.dataDir.path
-        pollQueue.async { [weak self] in
-            defer {
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    self.isPolling = false
-                    if self.pollQueued {
-                        self.pollQueued = false
-                        if self.window.isVisible && !self.userHidden {
-                            self.fetchTelemetry(forceRefresh: false)
-                        }
-                    }
+        dispatchTelemetryPayload(["cmd": "snapshot", "refresh": forceRefresh], syncHostState: true) { [weak self] in
+            guard let self = self else { return }
+            self.isPolling = false
+            if self.pollQueued {
+                self.pollQueued = false
+                if self.window.isVisible && !self.userHidden {
+                    self.fetchTelemetry(forceRefresh: false)
                 }
-            }
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: py)
-            var args = [script, "--data-dir=\(ddir)"]
-            if forceRefresh { args.append("--refresh") }
-            proc.arguments = args
-            let outPipe = Pipe()
-            proc.standardOutput = outPipe
-            proc.standardError = FileHandle.nullDevice
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0 else { return }
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                guard let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !jsonStr.isEmpty else { return }
-                DispatchQueue.main.async {
-                    guard let self = self else { return }
-                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                        if let prof = obj["profile"] as? [String: Any],
-                           let sb = prof["showBubble"] as? Bool,
-                           self.showBubble != sb {
-                            self.showBubble = sb
-                            self.showBubbleItem?.state = sb ? .on : .off
-                        }
-                        if let prof = obj["profile"] as? [String: Any],
-                           let aot = prof["alwaysOnTop"] as? Bool,
-                           aot != self.alwaysOnTop {
-                            self.setAlwaysOnTop(aot, persistProfile: false)
-                        }
-                        if let prof = obj["profile"] as? [String: Any],
-                           let lg = prof["lang"] as? String {
-                            let norm = (lg.lowercased() == "zh") ? "zh" : "en"
-                            if norm != self.currentLang {
-                                self.currentLang = norm
-                                self.rebuildStatusBarMenu()
-                                self.applyWindowLevelAndBehavior()
-                            }
-                        }
-                        if let th = obj["theme"] as? [String: Any],
-                           let mode = th["mode"] as? String,
-                           (mode == "dark" || mode == "light"),
-                           mode != self.detectedAntigravityTheme {
-                            self.detectedAntigravityTheme = mode
-                            self.themeMenuItem?.title = self.themeMenuTitle()
-                        }
-                        if let cid = obj["activeConversationId"] as? String {
-                            self.updateTranscriptWatcher(convId: cid)
-                        }
-                        if let fest = obj["festival"] as? [String: Any],
-                           let om = fest["outfitMode"] as? String,
-                           om != self.currentOutfitMode {
-                            self.syncOutfitMenuState(om)
-                        }
-                    }
-                    let js = "window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));"
-                    self.webView.evaluateJavaScript(js, completionHandler: nil)
-                }
-            } catch {
-                return
             }
         }
     }
@@ -1649,14 +1697,19 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 }
 
+signal(SIGPIPE, SIG_IGN)
+
 let args = CommandLine.arguments
 let home = FileManager.default.homeDirectoryForCurrentUser
-let pluginRoot = home.appendingPathComponent(".gemini/config/plugins/hajimi-starlight")
+var pluginRoot = home.appendingPathComponent(".gemini/config/plugins/hajimi-starlight")
 var dataDir = home.appendingPathComponent(".gemini/antigravity/plugin_data/hajimi-starlight")
 var ownerPid: pid_t? = nil
 
 for arg in args {
-    if arg.hasPrefix("--data-dir=") {
+    if arg.hasPrefix("--plugin-root=") {
+        let raw = String(arg.dropFirst("--plugin-root=".count)).trimmingCharacters(in: .whitespaces)
+        if !raw.isEmpty { pluginRoot = URL(fileURLWithPath: raw) }
+    } else if arg.hasPrefix("--data-dir=") {
         let raw = String(arg.dropFirst("--data-dir=".count)).trimmingCharacters(in: .whitespaces)
         if !raw.isEmpty { dataDir = URL(fileURLWithPath: raw) }
     } else if arg.hasPrefix("--owner-pid=") {
@@ -1676,6 +1729,37 @@ if args.contains("--self-test") {
         fputs("OVERLAY_SELF_TEST_FAIL html=\(htmlOk) py=\(pyOk)\n", stderr)
         exit(1)
     }
+}
+
+if args.contains("--test-worker") {
+    let pyCandidates = [
+        ProcessInfo.processInfo.environment["HAJIMI_PYTHON"],
+        pluginRoot.appendingPathComponent(".venv/bin/python3").path,
+        "/opt/homebrew/bin/python3",
+        "/usr/local/bin/python3",
+        "/usr/bin/python3",
+    ].compactMap { $0 }
+    let pyBin = pyCandidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? "/usr/bin/python3"
+    let worker = TelemetryWorker(
+        pythonBin: pyBin,
+        telemetryScript: pluginRoot.appendingPathComponent("adapters/telemetry.py"),
+        dataDir: dataDir
+    )
+    defer { worker.stop() }
+    guard let d1 = worker.request(["cmd": "snapshot", "refresh": false]),
+          let j1 = try? JSONSerialization.jsonObject(with: d1) as? [String: Any],
+          j1["mood"] != nil,
+          let d2 = worker.request(["cmd": "set_lang", "value": "zh"]),
+          let j2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any],
+          (j2["profile"] as? [String: Any])?["lang"] as? String == "zh",
+          let d3 = worker.request(["cmd": "interact", "value": "pat"]),
+          let j3 = try? JSONSerialization.jsonObject(with: d3) as? [String: Any],
+          ((j3["profile"] as? [String: Any])?["pats"] as? Int ?? 0) >= 1 else {
+        fputs("WORKER_TEST_FAIL\n", stderr)
+        exit(1)
+    }
+    print("WORKER_TEST_OK")
+    exit(0)
 }
 
 let runDragTest = args.contains("--test-drag")

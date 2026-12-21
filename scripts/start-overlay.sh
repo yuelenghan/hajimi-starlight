@@ -12,8 +12,20 @@ mkdir -p "${DATA_DIR}"
 if [[ ! -x "${BIN}" ]]; then
   echo "正在编译哈基米透明悬浮挂件..."
   mkdir -p "${PLUGIN_ROOT}/bin"
-  /usr/bin/swiftc -O -framework Cocoa -framework WebKit \
-    "${PLUGIN_ROOT}/overlay/HajimiOverlay.swift" -o "${BIN}"
+  if ! /usr/bin/swiftc -O -framework Cocoa -framework WebKit \
+    "${PLUGIN_ROOT}/overlay/HajimiOverlay.swift" -o "${BIN}" 2>/dev/null; then
+    TMP_SWIFT_RES="$(mktemp -d)"
+    mkdir -p "${TMP_SWIFT_RES}/usr/lib" "${TMP_SWIFT_RES}/usr/include/swift"
+    ln -s /Library/Developer/CommandLineTools/usr/lib/swift "${TMP_SWIFT_RES}/usr/lib/swift"
+    for f in /Library/Developer/CommandLineTools/usr/include/swift/*; do
+      [[ "$(basename "${f}")" == "module.modulemap" ]] && continue
+      ln -s "${f}" "${TMP_SWIFT_RES}/usr/include/swift/$(basename "${f}")"
+    done
+    /usr/bin/swiftc -O -resource-dir "${TMP_SWIFT_RES}/usr/lib/swift" \
+      -framework Cocoa -framework WebKit \
+      "${PLUGIN_ROOT}/overlay/HajimiOverlay.swift" -o "${BIN}"
+    rm -rf "${TMP_SWIFT_RES}"
+  fi
 fi
 
 if [[ -f "${PID_FILE}" ]]; then
@@ -24,7 +36,7 @@ if [[ -f "${PID_FILE}" ]]; then
   fi
 fi
 
-nohup "${BIN}" --data-dir="${DATA_DIR}" >/dev/null 2>&1 &
+nohup "${BIN}" --plugin-root="${PLUGIN_ROOT}" --data-dir="${DATA_DIR}" >/dev/null 2>&1 &
 NEW_PID=$!
 echo "${NEW_PID}" > "${PID_FILE}"
 echo "✦ 哈基米星夜透明悬浮挂件已启动 (PID: ${NEW_PID})"
