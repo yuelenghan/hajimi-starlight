@@ -56,8 +56,12 @@ export interface MeshDynamicState {
   touchMode?: number;
   /** Optional additive ear-fold bias (e.g. +0.55 for turbo-model stressed thinking airplane ears) */
   earFoldBias?: number;
-  /** Optional tail speed multiplier (e.g. 1.55 for turbo models, 0.72 for calm titan models) */
+  /** Optional tail speed multiplier (e.g. 1.80 for hyper-impatient turbo kittens, 0.62 for calm titan models) */
   tailSpeedMult?: number;
+  /** Optional cat-ear twitch speed multiplier (high for impatient turbo, calm for flagship) */
+  earRateMult?: number;
+  /** Optional vertical beat-bob multiplier (eager bounce for turbo, ultra-steady for flagship) */
+  headBobMult?: number;
 }
 
 export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
@@ -415,6 +419,8 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     const isCatgirl = dynamic ? (dynamic.isCatgirl ? 1.0 : 0.0) : 1.0;
     const earFold = (profile.earFold ?? 0.0) + (dynamic?.earFoldBias ?? 0.0);
     const tailSpeed = (profile.tailSpeed ?? 2.2) * (dynamic?.tailSpeedMult ?? 1.0);
+    const earRate = (profile.earTwitchRate ?? 1.8) * (dynamic?.earRateMult ?? 1.0);
+    const headBob = (profile.headBobAmp ?? 0.002) * (dynamic?.headBobMult ?? 1.0);
 
     gl.uniform1i(uTexLoc, 0);
     gl.uniform1f(uTimeLoc, timeSec * profile.speedRad);
@@ -426,13 +432,13 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     gl.uniform1f(uPinTopLoc, profile.pinTop);
     gl.uniform1f(uCatModeLoc, isCatgirl);
     gl.uniform1f(uEarTwitchAmpLoc, profile.earTwitchAmp ?? 0.014);
-    gl.uniform1f(uEarTwitchRateLoc, profile.earTwitchRate ?? 1.8);
+    gl.uniform1f(uEarTwitchRateLoc, earRate);
     gl.uniform1f(uEarFoldLoc, earFold);
     gl.uniform1f(uTailAmpLoc, profile.tailAmp ?? 0.014);
     gl.uniform1f(uTailSpeedLoc, tailSpeed);
     gl.uniform1f(uTailSideLoc, profile.tailSide ?? 0.0);
     gl.uniform1f(uPurrAmpLoc, profile.purrAmp ?? 0.0);
-    gl.uniform1f(uHeadBobLoc, profile.headBobAmp ?? 0.002);
+    gl.uniform1f(uHeadBobLoc, headBob);
     gl.uniform2f(uTouchPosLoc, dynamic?.touchX ?? 0.0, dynamic?.touchY ?? 0.0);
     gl.uniform1f(uTouchStrLoc, dynamic?.touchStrength ?? 0.0);
     gl.uniform1f(uTouchModeLoc, dynamic?.touchMode ?? 0.0);

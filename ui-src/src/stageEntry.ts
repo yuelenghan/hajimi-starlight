@@ -520,8 +520,8 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   stageStripCache.set(key, entry);
   if (isFile) {
     im.src = useCmd
-      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=810`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=810`;
+      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=820`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=820`;
   } else {
     loadMcp();
   }
@@ -1117,7 +1117,10 @@ function galleryTickStep(now: number): void {
       item.canvas.classList.add('active');
       item.img.style.opacity = '0';
       const tCfg = PERSONA_TEMPERAMENT[item.persona] || PERSONA_TEMPERAMENT.neon;
-      const tierScale = tCfg.tier === 'turbo' ? 0.86 : (tCfg.tier === 'titan' ? 1.22 : 1.0);
+      const speedMap: Record<PersonaId, number> = {
+        hydrogen: 0.64, helium: 0.70, sonnet: 0.78, neon: 1.12, carbon: 1.28, opus: 1.36,
+      };
+      const tierScale = speedMap[item.persona] ?? (tCfg.tier === 'turbo' ? 0.70 : (tCfg.tier === 'titan' ? 1.30 : 1.12));
       const keys = crispStageKeyframes(strip.cols);
       if (keys.length >= 15) {
         const baseMs = item.stripAction === 'sleepy' ? 2800

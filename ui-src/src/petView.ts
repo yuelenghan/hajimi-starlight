@@ -5,6 +5,7 @@ import {
   FESTIVAL_I18N,
   MOOD_I18N,
   CLAUDE_BUBBLES_I18N,
+  PERSONA_MOOD_BUBBLES_I18N,
   normalizeLang,
   PERSONA_I18N,
   TEMPERAMENT_I18N,
@@ -3449,14 +3450,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=810`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=810`;
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=820`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=820`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=810`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=810`;
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=820`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=820`;
     }
     return entry;
   }
@@ -3541,6 +3542,17 @@ export function createPetWidget(
     meshTouchDurMs = durMs;
   }
 
+  // Per-persona temperament speed & energy multipliers:
+  // Hyper-impatient fast models (hydrogen/helium/sonnet) move ~2x faster & bouncier than composed flagships (neon/carbon/opus)!
+  const PERSONA_SPEED_SCALE: Record<PersonaId, number> = {
+    hydrogen: 0.64,
+    helium: 0.70,
+    sonnet: 0.78,
+    neon: 1.12,
+    carbon: 1.28,
+    opus: 1.36,
+  };
+
   function buildMeshDynamic(profileKey: string): {
     isCatgirl: boolean;
     touchX: number;
@@ -3549,6 +3561,8 @@ export function createPetWidget(
     touchMode: number;
     earFoldBias: number;
     tailSpeedMult: number;
+    earRateMult: number;
+    headBobMult: number;
   } {
     const isCatgirl = !isClaudePersona(currentPersona);
     const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
@@ -3562,8 +3576,18 @@ export function createPetWidget(
         meshTouchMode = 0;
       }
     }
-    const earFoldBias = (isCatgirl && profileKey === 'thinking' && tCfg.tier === 'turbo') ? 0.62 : 0.0;
-    const tailSpeedMult = tCfg.tier === 'turbo' ? 1.42 : (tCfg.tier === 'titan' ? 0.72 : 1.0);
+    const earFoldBias = (isCatgirl && profileKey === 'thinking' && tCfg.tier === 'turbo') ? 0.65 : 0.0;
+    const tailSpeedMult = currentPersona === 'hydrogen' ? 1.80
+      : currentPersona === 'helium' ? 1.65
+        : currentPersona === 'neon' ? 0.78
+          : currentPersona === 'carbon' ? 0.62
+            : 1.0;
+    const earRateMult = currentPersona === 'hydrogen' ? 1.85
+      : currentPersona === 'helium' ? 1.65
+        : currentPersona === 'neon' ? 0.76
+          : currentPersona === 'carbon' ? 0.60
+            : 1.0;
+    const headBobMult = tCfg.tier === 'turbo' ? 1.55 : (tCfg.tier === 'titan' ? 0.42 : 0.55);
     return {
       isCatgirl,
       touchX: meshTouchX,
@@ -3572,6 +3596,8 @@ export function createPetWidget(
       touchMode: touchStrength > 0.002 ? meshTouchMode : 0,
       earFoldBias,
       tailSpeedMult,
+      earRateMult,
+      headBobMult,
     };
   }
 
@@ -4031,7 +4057,7 @@ export function createPetWidget(
 
     const startTs = performance.now();
     const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
-    const tierScale = tCfg.tier === 'turbo' ? 0.86 : (tCfg.tier === 'titan' ? 1.22 : 1.0);
+    const tierScale = PERSONA_SPEED_SCALE[currentPersona] ?? (tCfg.tier === 'turbo' ? 0.70 : (tCfg.tier === 'titan' ? 1.30 : 1.12));
     // Steady, silky GPU-accelerated anime cel cadence:
     // - 18-frame Veo 3.1 true anime strips: ALL 18 crisp hand-drawn frames (~12-15 FPS broadcast anime!)
     // - 12-frame Live2D strips (commander/*): all 12 crisp frames in ~960–1150ms
@@ -4559,16 +4585,20 @@ export function createPetWidget(
     const tLabels = TOOL_LABELS_I18N[currentLang];
     const mMap = MOOD_I18N[currentLang];
     const claudeMap = CLAUDE_BUBBLES_I18N[currentLang];
+    const personaMoodLine = PERSONA_MOOD_BUBBLES_I18N[currentLang]?.[currentPersona]?.[mood];
     const tempMap = TEMPERAMENT_I18N[currentLang][currentPersona];
     if (mood === 'thinking') {
-      return tempMap?.thinkBubble || mMap.thinking.bubble;
-    }
-    if (toolName && tLabels[toolName] && mood !== 'error' && mood !== 'celebrate' && mood !== 'quota_warn' && mood !== 'compacting') {
-      return tLabels[toolName];
+      return personaMoodLine || tempMap?.thinkBubble || mMap.thinking.bubble;
     }
     if (mood === 'greet' && currentFestival !== 'normal') {
       const fm = FESTIVAL_I18N[currentLang][currentFestival];
       return isClaudePersona(currentPersona) ? fm.greetClaude : fm.greet;
+    }
+    if (personaMoodLine) {
+      return personaMoodLine;
+    }
+    if (toolName && tLabels[toolName] && mood !== 'error' && mood !== 'celebrate' && mood !== 'quota_warn' && mood !== 'compacting') {
+      return tLabels[toolName];
     }
     if (isClaudePersona(currentPersona) && claudeMap[mood]) {
       return claudeMap[mood];
