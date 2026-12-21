@@ -4999,14 +4999,15 @@ export function createPetWidget(
   }
 
   function setDragging(dragging: boolean): void {
-    isDraggingState = Boolean(dragging);
+    const next = Boolean(dragging);
+    if (next || isDraggingState) {
+      suppressClickUntil = Date.now() + 320;
+    }
+    isDraggingState = next;
     stage.classList.toggle('is-dragging', isDraggingState);
     if (isDraggingState) {
       actorPressDown = false;
       actorPressTravel = 0;
-      actorPressStroked = false;
-      strokeLastPt = null;
-      strokeAccum = 0;
     }
   }
 
@@ -5271,16 +5272,13 @@ export function createPetWidget(
   let pokeStreakTimer: number | null = null;
   let lastPokeSendAt = 0;
   let lastPetSendAt = 0;
-  let strokeLastPt: { x: number; y: number; t: number } | null = null;
-  let strokeAccum = 0;
-  let strokeLastDir = 0;
   let strokeStreak = 0;
   let strokeStreakTimer: number | null = null;
-  let strokeActiveUntil = 0;
   let actorPressDown = false;
   let actorPressStart = { x: 0, y: 0 };
+  let actorPressStartAt = 0;
   let actorPressTravel = 0;
-  let actorPressStroked = false;
+  let suppressClickUntil = 0;
 
   function spawnTouchRipple(relX: number, relY: number, color = '#F6C177'): void {
     const el = document.createElement('span');
@@ -5416,62 +5414,19 @@ export function createPetWidget(
     }
   }
 
-  function handleActorStrokeMove(clientX: number, clientY: number, isPressed: boolean): void {
-    if (collapsed) return;
-    const rect = actor.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const inside = clientX >= rect.left - 8 && clientX <= rect.right + 8 && clientY >= rect.top - 8 && clientY <= rect.bottom + 8;
-    if (!inside && !isPressed) {
-      strokeLastPt = null;
-      strokeAccum = 0;
-      return;
-    }
-    const now = performance.now();
-    if (!strokeLastPt || now - strokeLastPt.t > 650) {
-      strokeLastPt = { x: clientX, y: clientY, t: now };
-      strokeAccum = 0;
-      strokeLastDir = 0;
-      return;
-    }
-    const dx = clientX - strokeLastPt.x;
-    const dy = clientY - strokeLastPt.y;
-    const step = Math.hypot(dx, dy);
-    if (step < 3) return;
-    strokeLastPt = { x: clientX, y: clientY, t: now };
-    strokeAccum += step;
-    const dir = Math.abs(dx) >= 4 ? Math.sign(dx) : strokeLastDir;
-    const reversed = strokeLastDir !== 0 && dir !== 0 && dir !== strokeLastDir;
-    if (dir !== 0) strokeLastDir = dir;
-    if (isPressed && strokeAccum >= 10) actorPressStroked = true;
-    const nowMs = Date.now();
-    if ((strokeAccum >= 44 || (reversed && strokeAccum >= 22)) && nowMs >= strokeActiveUntil) {
-      strokeAccum = 0;
-      strokeActiveUntil = nowMs + 420;
-      const rx = (clientX - rect.left) / rect.width;
-      const ry = (clientY - rect.top) / rect.height;
-      triggerPetInteraction('pet', rx, ry, dir || 1);
-    }
-  }
-
+  // Click-only direct interaction: hovering or dragging the pet never triggers interaction
   actor.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || isDraggingState) return;
     e.stopPropagation();
     if (wheelOpen) closeBuddyWheel();
     actorPressDown = true;
     actorPressStart = { x: e.clientX, y: e.clientY };
+    actorPressStartAt = performance.now();
     actorPressTravel = 0;
-    actorPressStroked = false;
-    strokeLastPt = { x: e.clientX, y: e.clientY, t: performance.now() };
-    strokeAccum = 0;
   });
   actor.addEventListener('pointermove', (e) => {
-    if (isDraggingState) return;
-    if (actorPressDown) {
-      actorPressTravel = Math.max(actorPressTravel, Math.hypot(e.clientX - actorPressStart.x, e.clientY - actorPressStart.y));
-      // When native host is active, pressed-pointer drags move the pet directly instead of stroking
-      if (isNativeHost) return;
-    }
-    handleActorStrokeMove(e.clientX, e.clientY, actorPressDown);
+    if (!actorPressDown || isDraggingState) return;
+    actorPressTravel = Math.max(actorPressTravel, Math.hypot(e.clientX - actorPressStart.x, e.clientY - actorPressStart.y));
   });
   actor.addEventListener('pointerup', (e) => {
     if (!actorPressDown || isDraggingState) {
@@ -5479,17 +5434,18 @@ export function createPetWidget(
       return;
     }
     e.stopPropagation();
-    const wasTap = actorPressTravel < 10 && !actorPressStroked;
+    const elapsed = performance.now() - actorPressStartAt;
+    const wasCleanClick = actorPressTravel < 5 && elapsed < 450 && Date.now() >= suppressClickUntil;
     actorPressDown = false;
-    if (wasTap) {
+    if (wasCleanClick) {
       const rect = actor.getBoundingClientRect();
       const rx = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
       const ry = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.36;
       triggerPetInteraction('poke', rx, ry, 1);
     }
   });
-  actor.addEventListener('pointercancel', () => { actorPressDown = false; strokeLastPt = null; });
-  actor.addEventListener('pointerleave', () => { actorPressDown = false; strokeLastPt = null; strokeAccum = 0; });
+  actor.addEventListener('pointercancel', () => { actorPressDown = false; });
+  actor.addEventListener('pointerleave', () => { actorPressDown = false; });
 
   // Subagent clone cute tap bounce Easter egg
   petClones.addEventListener('click', (e) => {
@@ -5502,9 +5458,8 @@ export function createPetWidget(
     window.setTimeout(() => clone.classList.remove('clone-boing'), 460);
   });
 
-  function handleExternalActorHover(clientX: number, clientY: number): void {
-    if (actorPressDown) return;
-    handleActorStrokeMove(clientX, clientY, false);
+  function handleExternalActorHover(_clientX: number, _clientY: number): void {
+    // Hover-to-pet intentionally disabled so moving cursor or dragging never inflates interactions.
   }
 
   function clearPendingTransition(): void {

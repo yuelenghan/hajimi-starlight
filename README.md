@@ -120,7 +120,7 @@ cd hajimi-starlight
 | Interaction | Effect |
 | --- | --- |
 | **Drag the pet** | Reposition anywhere (supports normal drag & macOS 3-finger drag); position is saved relative to Antigravity |
-| **Tap / Stroke horizontally on pet** | Interactive reactions, speech lines, and affection points (`+1` / `+2`) |
+| **Click on pet** | Interactive reactions, speech lines, and affection points (`+1`) — hovering or dragging never triggers interaction |
 | **Click the quota perch / 4-point star `✦`** | Expand or close the compact Context & Quota detail card |
 | **Double-click star `✦`** | Toggle overhead status speech bubble |
 | **Right-click / long-press star `✦`** | Open the radial Starlight quick menu (Bubble, Pin on Top, Headpat, Collapse) |

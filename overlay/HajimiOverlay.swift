@@ -205,7 +205,6 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var mouseDownScreen = NSPoint.zero
     private var mouseDownOrigin = NSPoint.zero
     private var lastMouseDownKind = ""
-    private var lastActorHoverForward: TimeInterval = 0
     private var pendingSingleClick: DispatchWorkItem?
 
     private var userHidden = false
@@ -747,18 +746,6 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         }
     }
 
-    private func maybeForwardActorHover(at mouseScreen: NSPoint) {
-        guard window.isVisible, !isDragging, !mouseDownActive else { return }
-        guard hitRectKind(mouseScreen) == "actor" else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        guard now - lastActorHoverForward >= 0.032 else { return }
-        lastActorHoverForward = now
-        let wf = window.frame
-        let lx = mouseScreen.x - wf.origin.x
-        let ly = wf.height - (mouseScreen.y - wf.origin.y)
-        webView.evaluateJavaScript("window.__HAJIMI_ACTOR_HOVER__ && window.__HAJIMI_ACTOR_HOVER__(\(Int(round(lx))), \(Int(round(ly))));", completionHandler: nil)
-    }
-
     private func setupMouseMonitor() {
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]) { [weak self] event in
             guard let self = self, event.window === self.window else { return event }
@@ -769,7 +756,6 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     _ = self.endDrag()
                 }
                 self.updateMousePassthrough(at: loc)
-                self.maybeForwardActorHover(at: loc)
                 return event
             case .rightMouseDown:
                 // Allow right-click on 4-point star (and other hit rects) to open radial wheel in WKWebView
@@ -860,7 +846,6 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     _ = self.endDrag()
                 }
                 self.updateMousePassthrough(at: loc)
-                self.maybeForwardActorHover(at: loc)
             default:
                 break
             }

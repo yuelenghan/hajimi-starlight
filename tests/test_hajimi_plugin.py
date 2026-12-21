@@ -187,6 +187,9 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
         self.assertIn("function crispStageKeyframes(cols: number): number[]", stage_entry)
         self.assertIn("const MAX_STAGE_STRIP_CACHE = 120;", stage_entry)
+        self.assertNotIn("handleActorStrokeMove", pet_view)
+        swift_src = (REPO_ROOT / "overlay/HajimiOverlay.swift").read_text(encoding="utf-8")
+        self.assertNotIn("maybeForwardActorHover", swift_src)
         install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertNotIn("strips/neon/think.webp", install_sh)
 
