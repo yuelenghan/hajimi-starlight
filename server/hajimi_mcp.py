@@ -247,7 +247,7 @@ def get_hajimi_strip(personaId: str, actionKey: str, festivalId: str = "normal")
             content=[types.TextContent(type="text", text="invalid")],
             structuredContent={"dataUri": None},
         )
-    if fid == "commander" and act in {"read", "sew"}:
+    if fid == "commander" and act in {"read", "sew", "bg", "coding", "draw"}:
         sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / "commander" / pid / f"{act}.webp"
     else:
         sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / pid / f"{act}.webp"

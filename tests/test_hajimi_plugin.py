@@ -174,10 +174,10 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         css_block = pet_view.split("export const PET_SHARED_CSS = `", 1)[1].split("`;", 1)[0]
         self.assertEqual(css_block.count("{"), css_block.count("}"), "PET_SHARED_CSS has unbalanced braces")
 
-        # Crisp cel keyframe filtering (skips all baked-in optical-flow ghost frames) + 60 FPS secondary motion
+        # Crisp cel keyframe filtering (skips all baked-in optical-flow ghost frames) + rock-solid grounded desk/table
         self.assertIn("function crispKeyframesForCols(cols: number): number[]", pet_view)
         self.assertIn("if (cols === 24) return [0, 4, 8, 12, 16, 20];", pet_view)
-        self.assertIn("function applyAnimeSecondaryMotion(", pet_view)
+        self.assertNotIn("function applyAnimeSecondaryMotion(", pet_view)
         stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
         self.assertIn("function crispStageKeyframes(cols: number): number[]", stage_entry)
 
@@ -337,6 +337,10 @@ class TestMcpFestivalAndStripTools(unittest.TestCase):
 
         res_strip = hajimi_mcp.get_hajimi_strip("neon", "read", "commander")
         self.assertTrue(str(res_strip.structuredContent["dataUri"]).startswith("data:image/webp;base64,"))
+        res_cmd_bg = hajimi_mcp.get_hajimi_strip("neon", "bg", "commander")
+        self.assertTrue(str(res_cmd_bg.structuredContent["dataUri"]).startswith("data:image/webp;base64,"))
+        res_cmd_code = hajimi_mcp.get_hajimi_strip("hydrogen", "coding", "commander")
+        self.assertTrue(str(res_cmd_code.structuredContent["dataUri"]).startswith("data:image/webp;base64,"))
 
         res_bad = hajimi_mcp.get_hajimi_strip("../etc", "read", "normal")
         self.assertIsNone(res_bad.structuredContent["dataUri"])

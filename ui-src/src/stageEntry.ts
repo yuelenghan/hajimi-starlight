@@ -463,8 +463,10 @@ function fetchStripUriViaMcp(pid: PersonaId, actionKey: string, fid: FestivalId)
   return p;
 }
 
+const COMMANDER_STAGE_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw']);
+
 function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
-  const useCmd = activeFestival === 'commander' && (actionKey === 'read' || actionKey === 'sew');
+  const useCmd = activeFestival === 'commander' && COMMANDER_STAGE_STRIP_ACTIONS.has(actionKey);
   if (activeFestival !== 'normal' && !useCmd) return null;
   const key = useCmd ? `commander:${pid}:${actionKey}` : `${pid}:${actionKey}`;
   const hit = stageStripCache.get(key);
@@ -494,7 +496,7 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
     if (im.naturalWidth > 0 && im.naturalHeight > 0) {
       const c = Math.max(1, Math.round(im.naturalWidth / im.naturalHeight));
       entry.cols = c;
-      entry.cyclic = c === 24;
+      entry.cyclic = c === 24 || c === 12;
     }
     entry.ready = true;
   };
@@ -629,7 +631,7 @@ function refreshAllGallerySprites(): void {
       const f = (fPack?.sew1 && fPack?.sew2)
         ? [fPack.sew1, fPack.sew2]
         : (activeFestival !== 'normal' && fPack)
-          ? ([fPack.laptop || fPack.greet || openIdle, fPack.greet || fPack.wink || openIdle].filter(Boolean) as string[])
+          ? [fPack.laptop || fPack.greet || openIdle]
           : ([base.sew1 || base.bg1, base.sew2 || base.bg2].filter(Boolean) as string[]);
       entry.frames = f.length > 0 ? f : [openIdle];
     } else if (entry.mood === 'handoff_commander' || entry.mood === 'handoff_executor') {
@@ -662,7 +664,7 @@ function refreshAllGallerySprites(): void {
       }
     } else if (entry.mood === 'bg_tasks') {
       entry.frames = (activeFestival !== 'normal' && fPack)
-        ? ([fPack.greet || openIdle, fPack.laptop || fPack.read || fPack.think || openIdle].filter(Boolean) as string[])
+        ? [fPack.greet || openIdle]
         : ([base.bg1, base.bg2].filter(Boolean) as string[]);
     } else if (entry.mood === 'celebrate') {
       entry.frames = [pack.jump, pack.cheer || pack.greet].filter(Boolean) as string[];
@@ -670,7 +672,7 @@ function refreshAllGallerySprites(): void {
       entry.frames = [pack.summon1, pack.summon2].filter(Boolean) as string[];
     } else if (entry.mood === 'drawing') {
       entry.frames = (activeFestival !== 'normal' && fPack)
-        ? ([fPack.greet || openIdle, fPack.laptop || fPack.read || openIdle].filter(Boolean) as string[])
+        ? [fPack.greet || openIdle]
         : ([base.draw1, base.draw2].filter(Boolean) as string[]);
     } else if (entry.mood === 'compacting') {
       entry.frames = [pack.compact1, pack.compact2].filter(Boolean) as string[];
@@ -1109,15 +1111,20 @@ function galleryTickStep(now: number): void {
       item.canvas.classList.add('active');
       item.img.style.opacity = '0';
       const tCfg = PERSONA_TEMPERAMENT[item.persona] || PERSONA_TEMPERAMENT.neon;
-      const tierScale = tCfg.tier === 'turbo' ? 0.85 : (tCfg.tier === 'titan' ? 1.24 : 1.0);
+      const tierScale = tCfg.tier === 'turbo' ? 0.86 : (tCfg.tier === 'titan' ? 1.22 : 1.0);
       const keys = crispStageKeyframes(strip.cols);
-      if (keys.length >= 4) {
-        const baseMs = item.stripAction === 'coding' ? 600 : item.stripAction === 'sew' ? 560 : item.stripAction === 'read' ? 840 : item.stripAction === 'draw' ? 780 : item.stripAction === 'compact' ? 760 : item.stripAction === 'think' ? 960 : 760;
+      if (keys.length >= 12) {
+        const baseMs = item.stripAction === 'sew' ? 880 : item.stripAction === 'coding' ? 920 : item.stripAction === 'bg' ? 1080 : 1020;
+        const cyclicMs = Math.round(baseMs * tierScale);
+        const phase = (elapsed % cyclicMs) / cyclicMs;
+        drawGalleryStrip(item, strip, phase, true);
+      } else if (keys.length >= 4) {
+        const baseMs = item.stripAction === 'coding' ? 760 : item.stripAction === 'sew' ? 780 : item.stripAction === 'read' ? 960 : item.stripAction === 'draw' ? 900 : item.stripAction === 'compact' ? 900 : item.stripAction === 'think' ? 1080 : 880;
         const cyclicMs = Math.round(baseMs * tierScale);
         const phase = (elapsed % cyclicMs) / cyclicMs;
         drawGalleryStrip(item, strip, phase, true);
       } else {
-        const twoMs = Math.round((item.stripAction === 'sew' ? 480 : item.stripAction === 'bg' ? 740 : 680) * tierScale);
+        const twoMs = Math.round((item.stripAction === 'sew' ? 760 : item.stripAction === 'bg' ? 860 : 820) * tierScale);
         const phase = (elapsed % twoMs) / twoMs;
         drawGalleryStrip(item, strip, phase < 0.5 ? 0 : 1, false);
       }

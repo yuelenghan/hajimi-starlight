@@ -1,4 +1,5 @@
 import { PERSONA_SPRITES, SPRITES } from './sprites.generated';
+import { createPetMeshRenderer, MESH_PROFILES } from './petMeshRenderer';
 import {
   DEFAULT_LANG,
   FESTIVAL_I18N,
@@ -675,8 +676,9 @@ export const PET_SHARED_CSS = `
   .pet-img-prev.fading {
     opacity: 0;
   }
-  /* Crisp 60fps Retina 2x canvas renderer */
-  .pet-canvas {
+  /* Crisp 60fps Retina 2x canvas & WebGL 2D mesh renderers */
+  .pet-canvas,
+  .pet-gl-canvas {
     width: 128px;
     height: 128px;
     display: none;
@@ -688,14 +690,24 @@ export const PET_SHARED_CSS = `
     filter: drop-shadow(0 6px 10px rgba(8, 10, 26, 0.46));
     transition: filter 0.32s ease;
   }
-  .pet-stage[data-theme="light"] .pet-canvas {
+  .pet-stage[data-theme="light"] .pet-canvas,
+  .pet-stage[data-theme="light"] .pet-gl-canvas {
     filter: drop-shadow(0 5px 9px rgba(86, 92, 148, 0.22));
   }
   .pet-flip.use-canvas .pet-canvas {
     display: block;
   }
+  .pet-flip.use-webgl .pet-gl-canvas {
+    display: block;
+  }
+  .pet-flip.use-webgl .pet-canvas,
+  .pet-flip.use-canvas .pet-gl-canvas {
+    display: none;
+  }
   .pet-flip.use-canvas .pet-img,
-  .pet-flip.use-canvas .pet-img-prev {
+  .pet-flip.use-canvas .pet-img-prev,
+  .pet-flip.use-webgl .pet-img,
+  .pet-flip.use-webgl .pet-img-prev {
     position: absolute;
     left: 0;
     top: 0;
@@ -2750,6 +2762,7 @@ export function createPetWidget(
         <div class="pet-actor" id="petActor" title="Tap to interact · Slide horizontally to pet">
           <div class="pet-touch-wrap" id="petTouchWrap">
             <div class="pet-flip" id="petFlip">
+              <canvas class="pet-gl-canvas" id="petGlCanvas" width="256" height="256" aria-hidden="true"></canvas>
               <canvas class="pet-canvas" id="petCanvas" width="256" height="256" aria-hidden="true"></canvas>
               <img class="pet-img pet-img-prev" id="petImgPrev" src="${SPRITES.idle_open || SPRITES.wink}" alt="" draggable="false" aria-hidden="true" />
               <img class="pet-img" id="petImg" src="${SPRITES.idle_open || SPRITES.wink}" alt="Hajimi Starlight" draggable="false" />
@@ -2847,6 +2860,8 @@ export function createPetWidget(
   const petTouchWrap = container.querySelector('#petTouchWrap') as HTMLElement;
   const petTouchLayer = container.querySelector('#petTouchLayer') as HTMLElement;
   const petFlip = container.querySelector('#petFlip') as HTMLElement;
+  const petGlCanvas = container.querySelector('#petGlCanvas') as HTMLCanvasElement;
+  const meshRenderer = createPetMeshRenderer(petGlCanvas);
   const petCanvas = container.querySelector('#petCanvas') as HTMLCanvasElement;
   const petCtx = petCanvas.getContext('2d');
   const fxHandoffFlash = container.querySelector('#fxHandoffFlash') as HTMLElement;
@@ -3366,11 +3381,13 @@ export function createPetWidget(
     celebrate: 9, greet: 9, blink: 18, run: 20, spin: 16,
   };
 
+  const COMMANDER_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw']);
+
   function getStripFor(pid: PersonaId, actionKey: string, forceBase = false): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
     if (!assetBase && !opts?.loadStripUri) return null;
     const defaultCols = STRIP_COLS_BY_ACTION[actionKey];
     if (!defaultCols) return null;
-    const useFest = !forceBase && currentFestival === 'commander' && (actionKey === 'read' || actionKey === 'sew');
+    const useFest = !forceBase && currentFestival === 'commander' && COMMANDER_STRIP_ACTIONS.has(actionKey);
     if (!forceBase && !useFest && currentFestival !== 'normal' && actionKey !== 'spin') return null;
     const key = useFest ? `commander:${pid}:${actionKey}` : `${pid}:${actionKey}`;
     const existing = stripCache.get(key);
@@ -3400,7 +3417,7 @@ export function createPetWidget(
       if (im.naturalWidth > 0 && im.naturalHeight > 0) {
         const detected = Math.max(1, Math.round(im.naturalWidth / im.naturalHeight));
         entry.cols = detected;
-        entry.cyclic = detected === 24 || actionKey === 'run' || actionKey === 'spin';
+        entry.cyclic = detected === 24 || detected === 12 || actionKey === 'run' || actionKey === 'spin';
       }
       entry.ready = true;
     };
@@ -3471,6 +3488,7 @@ export function createPetWidget(
       idx = keys[Math.round(clamped * (keys.length - 1))];
     }
     const drawKey = `strip:${entry.img.src}#${idx}`;
+    petFlip.classList.remove('use-webgl');
     petFlip.classList.add('use-canvas');
     if (drawKey === lastCanvasDrawKey) return;
     lastCanvasDrawKey = drawKey;
@@ -3492,6 +3510,7 @@ export function createPetWidget(
     const im = getCachedImage(src);
     if (!im) return false;
     const drawKey = `img:${src}`;
+    petFlip.classList.remove('use-webgl');
     petFlip.classList.add('use-canvas');
     if (drawKey === lastCanvasDrawKey) return true;
     lastCanvasDrawKey = drawKey;
@@ -3506,6 +3525,24 @@ export function createPetWidget(
     return true;
   }
 
+  function drawMeshFrame(
+    img: HTMLImageElement,
+    frameIdx: number,
+    totalCols: number,
+    timeSec: number,
+    profileKey: string,
+  ): boolean {
+    if (!meshRenderer.supported) return false;
+    const profile = MESH_PROFILES[profileKey] || MESH_PROFILES.idle;
+    const ok = meshRenderer.draw(img, frameIdx, totalCols, timeSec, profile);
+    if (ok) {
+      petFlip.classList.remove('use-canvas');
+      petFlip.classList.add('use-webgl');
+      fpsRenderedFrames += 1;
+    }
+    return ok;
+  }
+
   function drawCanvasImagePair(srcA: string, srcB: string, blend: number): boolean {
     const chosen = (!srcB || srcA === srcB || blend < 0.5) ? srcA : srcB;
     return drawCanvasSingleImage(chosen);
@@ -3514,6 +3551,7 @@ export function createPetWidget(
   function disableCanvasLayer(): void {
     lastCanvasDrawKey = '';
     petFlip.classList.remove('use-canvas');
+    petFlip.classList.remove('use-webgl');
   }
 
   function stopHandoffMorph(): void {
@@ -3793,6 +3831,7 @@ export function createPetWidget(
       drawHelicalRibbonHalf(petCtx, cw, ch, p, 0, colA, colB, true);
       drawHelicalRibbonHalf(petCtx, cw, ch, p, Math.PI, colC, colA, true);
 
+      petFlip.classList.remove('use-webgl');
       petFlip.classList.add('use-canvas');
       const shScale = Math.max(0.62, 1 + liftY * 0.014);
       petShadow.style.transform = `scaleX(${shScale.toFixed(3)})`;
@@ -3863,61 +3902,51 @@ export function createPetWidget(
     resetActorAndBuddyTransforms();
   }
 
-  // Smooth 60 FPS anime secondary motion (subtle feet-anchored squash-and-stretch / breathing / sway)
-  // paired with razor-sharp hand-drawn cel keyframes for genuine anime fluidity with zero ghosting!
-  function applyAnimeSecondaryMotion(actionKey: string | null, phase: number): void {
-    const s = Math.sin(phase * Math.PI * 2);
-    const s2 = Math.sin(phase * Math.PI * 4);
-    let ty = 0;
-    let sx = 1;
-    let sy = 1;
-    let rot = 0;
-    switch (actionKey) {
-      case 'coding':
-        ty = -0.9 * Math.abs(s2);
-        sy = 1 - 0.011 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 4));
-        sx = 1 / Math.sqrt(sy);
-        break;
-      case 'sew':
-        ty = -1.2 * Math.abs(s2);
-        sy = 1 - 0.014 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 4));
-        sx = 1 / Math.sqrt(sy);
-        break;
-      case 'draw':
-        ty = -1.1 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        rot = 0.85 * s;
-        sy = 1 + 0.010 * s;
-        sx = 1 / Math.sqrt(sy);
-        break;
-      case 'compact':
-        ty = 0.8 * Math.max(0, -s);
-        sy = 1 - 0.020 * Math.max(0, -s);
-        sx = 1 / Math.sqrt(sy);
-        break;
-      case 'read':
-        ty = -0.9 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        sy = 1 + 0.008 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        sx = 1 / Math.sqrt(sy);
-        break;
-      case 'think':
-        ty = -0.8 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        sy = 1 + 0.007 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        sx = 1 / Math.sqrt(sy);
-        break;
-      case 'summon':
-        ty = -1.4 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        sy = 1 + 0.015 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        sx = 1 / Math.sqrt(sy);
-        break;
-      default:
-        ty = -1.0 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        sy = 1 + 0.009 * (0.5 - 0.5 * Math.cos(phase * Math.PI * 2));
-        sx = 1 / Math.sqrt(sy);
-        break;
+  function startMeshPoseLoop(src: string, profileKey: string, blinkSrc?: string): void {
+    if (runTimer !== null) { window.clearInterval(runTimer); runTimer = null; }
+    if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
+    if (!src) return;
+    getCachedImage(src);
+    if (blinkSrc && blinkSrc !== src) getCachedImage(blinkSrc);
+    if (!meshRenderer.supported || paused || collapsed || document.hidden) {
+      disableCanvasLayer();
+      setPetFrame(src, true);
+      setRenderMode('img', 0);
+      return;
     }
-    petCanvas.style.transform = rot !== 0
-      ? `translate3d(0px, ${ty.toFixed(2)}px, 0) rotate(${rot.toFixed(2)}deg) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`
-      : `translate3d(0px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+    const startTs = performance.now();
+    let nextBlinkAt = blinkSrc && blinkSrc !== src ? startTs + 3200 + Math.random() * 1800 : Infinity;
+    let blinkEndAt = 0;
+
+    const step = (now: number) => {
+      if (paused || collapsed || document.hidden) {
+        clipRaf = null;
+        return;
+      }
+      let activeSrc = src;
+      if (blinkSrc && blinkSrc !== src) {
+        if (now >= nextBlinkAt && blinkEndAt === 0) {
+          blinkEndAt = now + 125;
+        }
+        if (blinkEndAt > 0) {
+          if (now < blinkEndAt) {
+            activeSrc = blinkSrc;
+          } else {
+            blinkEndAt = 0;
+            nextBlinkAt = now + 3400 + Math.random() * 1800;
+          }
+        }
+      }
+      const im = getCachedImage(activeSrc) || getCachedImage(src);
+      if (im && drawMeshFrame(im, 0, 1, (now - startTs) / 1000, profileKey)) {
+        setRenderMode('webgl-60fps', 1);
+      } else {
+        setPetFrame(activeSrc, true);
+      }
+      clipRaf = requestAnimationFrame(step);
+    };
+    setRenderMode('webgl-60fps', 1);
+    clipRaf = requestAnimationFrame(step);
   }
 
   function startSmoothClip(
@@ -3929,47 +3958,44 @@ export function createPetWidget(
   ): void {
     if (runTimer !== null) { window.clearInterval(runTimer); runTimer = null; }
     if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
+    petCanvas.style.transform = '';
     frames.forEach((f) => getCachedImage(f));
     const strip = actionKey ? getStripFor(currentPersona, actionKey, forceBase) : null;
     if (frames.length === 0) return;
 
-    if (strip && strip.ready && !strip.failed) {
-      drawCanvasStripCel(strip, 0, false);
-    } else if (!drawCanvasSingleImage(frames[0])) {
-      setPetFrame(frames[0], true);
-    }
+    const profileKey = actionKey === 'read' ? 'reading' : actionKey === 'think' ? 'thinking' : (actionKey || 'idle');
 
-    if (paused || collapsed || document.hidden) return;
-    if (!strip && frames.length <= 1) {
-      // Even 1-frame Commander/Festival outfits get gentle 60 FPS breathing so they look alive!
-      const startSingle = performance.now();
-      const singleCycle = 1800;
-      const singleStep = (now: number) => {
-        if (paused || collapsed || document.hidden) {
-          clipRaf = null;
-          return;
-        }
-        drawCanvasSingleImage(frames[0]);
-        const phase = ((now - startSingle) % singleCycle) / singleCycle;
-        applyAnimeSecondaryMotion(actionKey, phase);
-        clipRaf = requestAnimationFrame(singleStep);
-      };
-      setRenderMode('cel-60fps', 1);
-      clipRaf = requestAnimationFrame(singleStep);
+    if (paused || collapsed || document.hidden) {
+      if (strip && strip.ready && !strip.failed) {
+        drawCanvasStripCel(strip, 0, false);
+      } else if (!drawCanvasSingleImage(frames[0])) {
+        setPetFrame(frames[0], true);
+      }
       return;
     }
+
+    if (!strip && frames.length <= 1) {
+      startMeshPoseLoop(frames[0], profileKey);
+      return;
+    }
+
     const startTs = performance.now();
     const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
-    const tierScale = tCfg.tier === 'turbo' ? 0.85 : (tCfg.tier === 'titan' ? 1.24 : 1.0);
-    // Authentic anime cel cadence (7.5–11.5 FPS on crisp 6-keyframe cels, zero baked-in ghost frames!)
-    // + silky 60 FPS secondary squash/stretch/breathing motion!
-    const stripCyclicMs = Math.round(
-      (actionKey === 'coding' ? 600 : actionKey === 'sew' ? 560 : actionKey === 'read' ? 840 : actionKey === 'draw' ? 780 : actionKey === 'compact' ? 760 : actionKey === 'think' ? 960 : 760) * tierScale
+    const tierScale = tCfg.tier === 'turbo' ? 0.86 : (tCfg.tier === 'titan' ? 1.22 : 1.0);
+    // Steady, silky GPU-accelerated cel cadence:
+    // - 12-frame Live2D strips (bg, greet, summon, commander/*): all 12 crisp frames in ~960–1150ms
+    // - 6-keyframe hand-drawn strips (coding, sew, read, draw, compact, think): crisp 6 cels in ~760–1080ms
+    // + simultaneous 60 FPS GPU WebGL mesh breathing & hair/cape wind flow (feet & tables 100% ground-pinned!)
+    const strip12Ms = Math.round(
+      (actionKey === 'sew' ? 880 : actionKey === 'coding' ? 920 : actionKey === 'bg' ? 1080 : actionKey === 'greet' ? 980 : 1060) * tierScale
+    );
+    const strip6Ms = Math.round(
+      (actionKey === 'coding' ? 760 : actionKey === 'sew' ? 780 : actionKey === 'read' ? 960 : actionKey === 'draw' ? 900 : actionKey === 'compact' ? 900 : actionKey === 'think' ? 1080 : 880) * tierScale
     );
     const stripTwoCelMs = Math.round(
-      (isPingPong === 'pageflip' ? 880 : actionKey === 'sew' ? 480 : actionKey === 'bg' ? 740 : 680) * tierScale
+      (isPingPong === 'pageflip' ? 960 : actionKey === 'sew' ? 760 : actionKey === 'bg' ? 860 : 820) * tierScale
     );
-    const fallbackCycleMs = Math.max(360, isPingPong === 'pageflip' ? frameMs * 2.2 : frameMs * 2.0);
+    const fallbackCycleMs = Math.max(580, isPingPong === 'pageflip' ? frameMs * 2.4 : frameMs * 2.2);
 
     const step = (now: number) => {
       if (paused || collapsed || document.hidden) {
@@ -3977,25 +4003,35 @@ export function createPetWidget(
         return;
       }
       const elapsed = now - startTs;
+      const timeSec = elapsed / 1000;
       if (strip && strip.ready && !strip.failed) {
         const keys = crispKeyframesForCols(strip.cols);
-        if (keys.length >= 4) {
-          const phase = (elapsed % stripCyclicMs) / stripCyclicMs;
-          drawCanvasStripCel(strip, phase, true);
-          applyAnimeSecondaryMotion(actionKey, phase);
+        let celIdx: number;
+        if (keys.length >= 12) {
+          const phase = (elapsed % strip12Ms) / strip12Ms;
+          celIdx = keys[Math.floor(phase * keys.length) % keys.length];
+        } else if (keys.length >= 4) {
+          const phase = (elapsed % strip6Ms) / strip6Ms;
+          celIdx = keys[Math.floor(phase * keys.length) % keys.length];
         } else {
           const phase = (elapsed % stripTwoCelMs) / stripTwoCelMs;
-          drawCanvasStripCel(strip, phase < 0.5 ? 0 : 1, false);
-          applyAnimeSecondaryMotion(actionKey, phase);
+          celIdx = keys[phase < 0.5 ? 0 : keys.length - 1];
         }
-        setRenderMode('cel-60fps', keys.length);
+        if (drawMeshFrame(strip.img, celIdx, strip.cols, timeSec, profileKey)) {
+          setRenderMode('webgl-60fps', keys.length);
+        } else {
+          drawCanvasStripCel(strip, keys.indexOf(celIdx) / Math.max(1, keys.length), true);
+          setRenderMode('cel-steady', keys.length);
+        }
       } else {
         const total = frames.length;
         const phase = (elapsed % fallbackCycleMs) / fallbackCycleMs;
         const idx = Math.floor(phase * total) % total;
-        if (drawCanvasSingleImage(frames[idx])) {
-          applyAnimeSecondaryMotion(actionKey, phase);
-          setRenderMode('cel-60fps', total);
+        const im = getCachedImage(frames[idx]);
+        if (im && drawMeshFrame(im, 0, 1, timeSec, profileKey)) {
+          setRenderMode('webgl-60fps', total);
+        } else if (drawCanvasSingleImage(frames[idx])) {
+          setRenderMode('cel-steady', total);
         } else {
           setPetFrame(frames[idx], true);
           setRenderMode('img', 0);
@@ -4382,16 +4418,17 @@ export function createPetWidget(
       }
       case 'drawing': {
         if (currentFestival !== 'normal' && fPack) {
-          const fd = [fPack.greet || openIdle, fPack.laptop || fPack.read || fPack.wink || openIdle].filter(Boolean) as string[];
-          return { beat: 'drawing', frames: fd.length > 0 ? fd : [openIdle], frameMs: t.drawMs, forceBase: false };
+          // Single coherent pose (Commander uses 12-frame smooth draw.webp; holiday uses 60fps WebGL mesh breathing!)
+          return { beat: 'drawing', frames: [fPack.greet || openIdle], frameMs: t.drawMs, forceBase: false };
         }
         const dFrames = [base.draw1 || base.read1 || openIdle, base.draw2 || base.greet || openIdle].filter(Boolean) as string[];
         return { beat: 'drawing', frames: dFrames.length > 0 ? dFrames : [openIdle], frameMs: t.drawMs, forceBase: false };
       }
       case 'bg_tasks': {
         if (currentFestival !== 'normal' && fPack) {
-          const fb = [fPack.greet || openIdle, fPack.laptop || fPack.read || fPack.think || openIdle].filter(Boolean) as string[];
-          return { beat: 'bg_tasks', frames: fb.length > 0 ? fb : [openIdle], frameMs: t.bgMs, forceBase: false };
+          // Single coherent commanding pose (Commander uses 12-frame smooth bg.webp; holiday uses 60fps WebGL mesh!)
+          // NEVER alternate between standing salute and sitting laptop!
+          return { beat: 'bg_tasks', frames: [fPack.greet || openIdle], frameMs: t.bgMs, forceBase: false };
         }
         const bFrames = [base.bg1 || base.greet || base.wink, base.bg2 || base.read1 || base.think1].filter(Boolean) as string[];
         return { beat: 'bg_tasks', frames: bFrames.length > 0 ? bFrames : [openIdle], frameMs: t.bgMs, forceBase: false };
@@ -4405,7 +4442,7 @@ export function createPetWidget(
         const sewFrames = hasFestSew
           ? [fPack!.sew1!, fPack!.sew2!]
           : (currentFestival !== 'normal' && fPack)
-            ? ([fPack.laptop || fPack.greet || openIdle, fPack.greet || fPack.wink || openIdle].filter(Boolean) as string[])
+            ? [fPack.laptop || fPack.greet || openIdle]
             : ([base.sew1, base.sew2].filter(Boolean) as string[]);
         return { beat: 'running', frames: sewFrames.length > 0 ? sewFrames : [openIdle], frameMs: t.sewFrameMs, forceBase: !hasFestSew && currentFestival === 'normal' };
       }
@@ -4416,7 +4453,7 @@ export function createPetWidget(
         const wFrames = hasFestSew
           ? [fPack!.sew1!, fPack!.sew2!]
           : (currentFestival !== 'normal' && fPack)
-            ? ([fPack.laptop || fPack.greet || openIdle, fPack.greet || fPack.wink || openIdle].filter(Boolean) as string[])
+            ? [fPack.laptop || fPack.greet || openIdle]
             : ([base.sew1, base.sew2].filter(Boolean) as string[]);
         return { beat: 'working', frames: wFrames.length > 0 ? wFrames : [openIdle], frameMs: Math.round(t.sewFrameMs * 1.15), forceBase: !hasFestSew && currentFestival === 'normal' };
       }
@@ -4609,9 +4646,7 @@ export function createPetWidget(
     }
     if (mood === 'thinking') {
       if (spec.frames.length <= 1) {
-        disableCanvasLayer();
-        setPetFrame(spec.frames[0] || openIdle, true);
-        setRenderMode('img', 0);
+        startMeshPoseLoop(spec.frames[0] || openIdle, 'thinking');
       } else {
         startSmoothClip('think', spec.frames, spec.frameMs || tCfg.thinkFrameMs, true, fb);
       }
@@ -4638,14 +4673,18 @@ export function createPetWidget(
       return;
     }
     if (mood === 'idle') {
-      setPetFrame(openIdle);
-      scheduleIdleChoreo(pack);
+      if (meshRenderer.supported) {
+        startMeshPoseLoop(openIdle, 'idle', pack.wink || openIdle);
+      } else {
+        setPetFrame(openIdle);
+        scheduleIdleChoreo(pack);
+      }
       return;
     }
     if (spec.frames.length > 1) {
       startFrameLoop(spec.frames, spec.frameMs || 140);
     } else {
-      setPetFrame(spec.frames[0]);
+      startMeshPoseLoop(spec.frames[0] || openIdle, mood);
     }
   }
 
@@ -5115,14 +5154,23 @@ export function createPetWidget(
     const pack = getActiveSprites(currentPersona);
     const happySrc = pack.cheer || pack.greet || pack.wink;
     if (!happySrc) return;
-    setPetFrame(happySrc, false);
+    if (meshRenderer.supported) {
+      startMeshPoseLoop(happySrc, 'greet');
+    } else {
+      setPetFrame(happySrc, true);
+    }
     if (interactRestoreTimer !== null) window.clearTimeout(interactRestoreTimer);
     interactRestoreTimer = window.setTimeout(() => {
       interactRestoreTimer = null;
       const nowMood = (lastMood || 'idle') as PetMood;
       if (nowMood === 'idle' || nowMood === 'sleepy') {
         const p = getActiveSprites(currentPersona);
-        setPetFrame(nowMood === 'sleepy' ? (p.sleep || p.wink) : (p.idle_open || p.wink));
+        const restSrc = nowMood === 'sleepy' ? (p.sleep || p.wink) : (p.idle_open || p.wink);
+        if (meshRenderer.supported) {
+          startMeshPoseLoop(restSrc, nowMood, nowMood === 'idle' ? (p.wink || restSrc) : undefined);
+        } else {
+          setPetFrame(restSrc, true);
+        }
         setFamiliarShape(false, nowMood === 'sleepy' ? 'sleep' : 'normal', false);
       }
     }, 1400);
