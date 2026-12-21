@@ -4581,18 +4581,23 @@ export function createPetWidget(
     }
   }
 
-  function localizedBubbleForMood(mood: PetMood, fallbackText: string, toolName = ''): string {
+  function localizedBubbleForMood(
+    mood: PetMood,
+    fallbackText: string,
+    toolName = '',
+    personaId: PersonaId = currentPersona,
+  ): string {
     const tLabels = TOOL_LABELS_I18N[currentLang];
     const mMap = MOOD_I18N[currentLang];
     const claudeMap = CLAUDE_BUBBLES_I18N[currentLang];
-    const personaMoodLine = PERSONA_MOOD_BUBBLES_I18N[currentLang]?.[currentPersona]?.[mood];
-    const tempMap = TEMPERAMENT_I18N[currentLang][currentPersona];
+    const personaMoodLine = PERSONA_MOOD_BUBBLES_I18N[currentLang]?.[personaId]?.[mood];
+    const tempMap = TEMPERAMENT_I18N[currentLang][personaId];
     if (mood === 'thinking') {
       return personaMoodLine || tempMap?.thinkBubble || mMap.thinking.bubble;
     }
     if (mood === 'greet' && currentFestival !== 'normal') {
       const fm = FESTIVAL_I18N[currentLang][currentFestival];
-      return isClaudePersona(currentPersona) ? fm.greetClaude : fm.greet;
+      return isClaudePersona(personaId) ? fm.greetClaude : fm.greet;
     }
     if (personaMoodLine) {
       return personaMoodLine;
@@ -4600,7 +4605,7 @@ export function createPetWidget(
     if (toolName && tLabels[toolName] && mood !== 'error' && mood !== 'celebrate' && mood !== 'quota_warn' && mood !== 'compacting') {
       return tLabels[toolName];
     }
-    if (isClaudePersona(currentPersona) && claudeMap[mood]) {
+    if (isClaudePersona(personaId) && claudeMap[mood]) {
       return claudeMap[mood];
     }
     if (mMap[mood]?.bubble) return mMap[mood].bubble;
@@ -4613,7 +4618,9 @@ export function createPetWidget(
       return localizedBubbleForMood(mood, '', lastSnap?.toolName || '');
     }
     if (mood === 'thinking') {
-      return TEMPERAMENT_I18N[currentLang][currentPersona]?.thinkBubble || text;
+      return PERSONA_MOOD_BUBBLES_I18N[currentLang]?.[currentPersona]?.thinking
+        || TEMPERAMENT_I18N[currentLang][currentPersona]?.thinkBubble
+        || text;
     }
     if (!isClaudePersona(currentPersona)) return text;
     if (CLAUDE_BUBBLES_I18N[currentLang][mood] && (!text || text.includes('喵') || /\bnya\b/i.test(text))) {
@@ -6385,13 +6392,14 @@ export function createPetWidget(
           ? snap.mood
           : 'idle';
 
+    const targetPersona = overridePersona ?? inferPersonaId(snap.modelName, snap.personaId);
     const nextPreviewMode = Boolean(previewMood || overrideBubble);
     const nextBubble = overrideBubble
       ? overrideBubble
       : previewMood
-        ? localizedBubbleForMood(previewMood, MOOD_LABELS[previewMood].bubble)
+        ? localizedBubbleForMood(previewMood, MOOD_LABELS[previewMood].bubble, '', targetPersona)
         : ACTIVE_BUBBLE_MOODS.has(mood)
-          ? localizedBubbleForMood(mood, snap.bubble || MOOD_LABELS[mood].bubble, snap.toolName || '')
+          ? localizedBubbleForMood(mood, snap.bubble || MOOD_LABELS[mood].bubble, snap.toolName || '', targetPersona)
           : '';
 
     if (
@@ -6447,7 +6455,6 @@ export function createPetWidget(
       pendingLiveHandoff = { fromSrc: prevRenderedSrc, fromPersona: prevPersona, dir };
     }
 
-    const targetPersona = overridePersona ?? inferPersonaId(snap.modelName, snap.personaId);
     let personaChanged = false;
     if (targetPersona !== currentPersona) {
       personaChanged = true;
@@ -6462,7 +6469,7 @@ export function createPetWidget(
     if (autoRoleFlip && mood !== 'handoff_commander' && mood !== 'handoff_executor' && pendingLiveHandoff) {
       const dir = pendingLiveHandoff.dir;
       const hMood: PetMood = dir === 'to-commander' ? 'handoff_commander' : 'handoff_executor';
-      applyMoodTransition(hMood, snap, localizedBubbleForMood(hMood, ''), false, switchedConversation);
+      applyMoodTransition(hMood, snap, localizedBubbleForMood(hMood, '', '', targetPersona), false, switchedConversation);
     } else {
       applyMoodTransition(mood, snap, nextBubble, nextPreviewMode, switchedConversation);
     }
@@ -6474,6 +6481,10 @@ export function createPetWidget(
       && !collapsed
       && handoffRaf === null
     ) {
+      if (personaChanged && !overrideBubble && ACTIVE_BUBBLE_MOODS.has(lastMood as PetMood)) {
+        lastCustomBaseBubble = localizedBubbleForMood(lastMood as PetMood, '', snap.toolName || '', targetPersona);
+        applyBubble(lastMood as PetMood);
+      }
       applyStatePose(lastMood as PetMood, snap);
     }
 

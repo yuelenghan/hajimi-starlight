@@ -179,8 +179,11 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         self.assertIn("if (cols === 24) return [0, 4, 8, 12, 16, 20];", pet_view)
         self.assertNotIn("function applyAnimeSecondaryMotion(", pet_view)
         mesh_src = (REPO_ROOT / "ui-src/src/petMeshRenderer.ts").read_text(encoding="utf-8")
-        for tok in ("uCatMode", "uEarTwitchAmp", "uEarFold", "uTailAmp", "uTouchStrength", "isCatgirl", "const segs = 32;"):
+        for tok in ("uCatMode", "uEarTwitchAmp", "uEarFold", "uTailAmp", "uTouchStrength", "isCatgirl", "const segs = 32;", "earRateMult", "headBobMult"):
             self.assertIn(tok, mesh_src)
+        i18n_src = (REPO_ROOT / "ui-src/src/i18n.ts").read_text(encoding="utf-8")
+        self.assertIn("export const PERSONA_MOOD_BUBBLES_I18N", i18n_src)
+        self.assertIn("localizedBubbleForMood(mood, snap.bubble || MOOD_LABELS[mood].bubble, snap.toolName || '', targetPersona)", pet_view)
         stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
         self.assertIn("function crispStageKeyframes(cols: number): number[]", stage_entry)
 
