@@ -171,6 +171,7 @@ export const MOOD_I18N: Record<Lang, Record<string, { label: string; bubble: str
     error: { label: 'Error', bubble: 'Something went wrong 💦' },
     surprised: { label: 'Stopped', bubble: 'Stopped manually 🐾' },
     celebrate: { label: 'All Done', bubble: 'All tasks complete 🎉' },
+    goal: { label: 'Goal Mode', bubble: 'Goal locked — pushing to finish 🎯' },
     quota_warn: { label: 'Low Quota', bubble: 'Remaining quota is low…' },
     sleepy: { label: 'Sleepy', bubble: '' },
   },
@@ -193,6 +194,7 @@ export const MOOD_I18N: Record<Lang, Record<string, { label: string; bubble: str
     error: { label: '出错了', bubble: '执行出错了 💦' },
     surprised: { label: '已停止', bubble: '已手动停止 🐾' },
     celebrate: { label: '全部完成', bubble: '任务全部完成 🎉' },
+    goal: { label: '目标冲刺', bubble: '目标锁定，全力推进中 🎯' },
     quota_warn: { label: '额度偏低', bubble: '剩余额度偏低啦…' },
     sleepy: { label: '打盹中', bubble: '' },
   },
@@ -216,6 +218,7 @@ export const CLAUDE_BUBBLES_I18N: Record<Lang, Record<string, string>> = {
     error: 'Encountered an error 💦',
     surprised: 'Stopped manually ✳',
     celebrate: 'All tasks complete ✳',
+    goal: 'Steadfast on the goal until complete 🎯✳',
     quota_warn: 'Quota is running low…',
     sleepy: 'Resting quietly Zzz',
   },
@@ -236,6 +239,7 @@ export const CLAUDE_BUBBLES_I18N: Record<Lang, Record<string, string>> = {
     error: '执行出错了 💦',
     surprised: '已手动停止 ✳',
     celebrate: '任务全部完成 ✳',
+    goal: '锁定目标，一步步稳健达成 🎯✳',
     quota_warn: '剩余额度偏低，注意节省…',
     sleepy: '空闲打盹中 Zzz',
   },
@@ -255,6 +259,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       celebrate: 'Zoom—all done! What’s next nya?! 🎉⚡',
       error: 'Puffed tail alert! Dashing to fix it nya 💦',
       greet: 'Ready to zoom! Gimme a task nya 🐾⚡',
+      goal: 'NO SLEEP TIL GOAL DONE!! Full turbo nya 🔥🎯',
     },
     helium: {
       coding: 'Goggles down! Turbo-typing at mach speed nya ⌨️💨',
@@ -268,6 +273,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       celebrate: 'First across the finish line nya 🏆⚡',
       error: 'Whoa! Bristled tail—patching fast nya 💦',
       greet: 'Engines hot! Let’s sprint nya 🐾💨',
+      goal: 'Headband tied! Crushing this goal nonstop nya 🔥🎯',
     },
     neon: {
       coding: 'Poised and unhurried, weaving starlight code ✦',
@@ -281,6 +287,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       celebrate: 'All unfolded right as starlight foretold nya ✦',
       error: 'A ripple in the stars—resolving calmly ✦',
       greet: 'Starlight awaits. Shall we begin nya? ✦',
+      goal: 'Star-beacon locked. Seeing this goal all the way through ✦🎯',
     },
     carbon: {
       coding: 'Steady, surgical, zero-defect engineering 🏛️',
@@ -294,6 +301,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       celebrate: 'Mission accomplished. As expected nya.',
       error: 'Hmph… an anomaly. Fixing it immediately.',
       greet: 'Standing by. State the objective nya.',
+      goal: 'Target locked. Zero compromise until mission complete 🎯',
     },
     opus: {
       coding: 'Crafting clean architecture with quiet mastery ✳',
@@ -305,6 +313,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       thinking: 'Quietly contemplating the deeper structure… ✳',
       celebrate: 'Gracefully concluded, a pleasure as always ✳',
       error: 'A slight snag—analyzing the root cause ✳',
+      goal: 'Lantern lit—steadfast until every requirement is met 🎯✳',
     },
     sonnet: {
       coding: 'Inspiration struck! Nimble fingers flying ⌨️✳',
@@ -316,6 +325,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       thinking: 'Wheels turning fast… almost got it 💦✳',
       celebrate: 'Ta-da~ Wrapped up cleanly ✳✨',
       error: 'Oops! Let me tidy that right up 💦✳',
+      goal: 'Eyes on the prize! Powered up to finish this goal 🎯✳',
     },
   },
   zh: {
@@ -331,6 +341,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       celebrate: '咻——全搞定！下一个任务在哪喵 🎉⚡',
       error: '呜哇炸毛啦！我马上冲去修喵 💦',
       greet: '等不及想干活啦！快派任务喵 🐾⚡',
+      goal: '冲鸭冲鸭！不肝完目标绝不睡觉喵 🔥🎯',
     },
     helium: {
       coding: '护目镜戴好！极速敲爆键盘喵 ⌨️💨',
@@ -344,6 +355,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       celebrate: '冲线第一名！完美收工喵 🏆⚡',
       error: '哎呀炸尾啦！极速排查修复中喵 💦',
       greet: '引擎预热完毕，随时起飞喵 🐾💨',
+      goal: '必胜头带绑好！全速碾压目标绝不停歇喵 🔥🎯',
     },
     neon: {
       coding: '胸有成竹，优雅落键星图成章 ✦',
@@ -357,6 +369,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       celebrate: '一切皆如星图所料，优雅收官喵 ✦',
       error: '星轨微澜，莫慌，从容化解 ✦',
       greet: '星夜静好，准备开始新推演了吗喵 ✦',
+      goal: '星标锁定，不达目标绝不收爪 ✦🎯',
     },
     carbon: {
       coding: '稳扎稳打，零容错硬核重构中 🏛️',
@@ -370,6 +383,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       celebrate: '任务达成，意料之中喵。',
       error: '哼……发现异常，立刻精准排除。',
       greet: '银曜就位，有硬骨头直接交给我喵。',
+      goal: '目标锁死，通宵零失误推进到底 🎯',
     },
     opus: {
       coding: '字斟句酌，雕琢优雅架构 ✳',
@@ -381,6 +395,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       thinking: '静心深思，斟酌全局脉络… ✳',
       celebrate: '圆满落幕，合作愉快 ✳',
       error: '遇到一点波折，正在冷静定位根因 ✳',
+      goal: '星灯长明，沉心笃行直至目标圆满达成 🎯✳',
     },
     sonnet: {
       coding: '灵感涌现！指尖飞舞敲代码中 ⌨️✳',
@@ -392,6 +407,7 @@ export const PERSONA_MOOD_BUBBLES_I18N: Record<Lang, Record<PersonaKey, Partial<
       thinking: '脑筋飞速转动中…快想出来啦 💦✳',
       celebrate: '哒哒~ 漂亮搞定啦 ✳✨',
       error: '哎呀出小岔子啦，我立刻收拾好 💦✳',
+      goal: '干劲拉满！一口气拿下全部目标 🎯✳',
     },
   },
 };
@@ -829,7 +845,7 @@ export const STAGE_I18N: Record<Lang, {
     kpiLiveSource: 'Live Source',
     historyTitle: 'Recent Activity',
     historyEmpty: 'No hook events yet',
-    galleryTitle: 'Full Cast & 14-Action Showcase',
+    galleryTitle: 'Full Cast & 15-Action Showcase',
     gallerySub: 'Click any tile to preview that persona + action live above',
     disconnectedSource: 'No active session',
     patToast: (aff) => `Headpat received ♡ Affection ${aff}`,
@@ -850,6 +866,7 @@ export const STAGE_I18N: Record<Lang, {
       handoff_commander: 'Sailor-style 360° spin',
       handoff_executor: 'Sailor-style 360° spin',
       celebrate: 'Happy cat-pounce cheer',
+      goal: 'Hachimaki target-lock /goal marathon',
       error: 'Startled folded-ear puff alert',
       sleepy: 'Curled purring cat-nap loaf',
     },
@@ -880,7 +897,7 @@ export const STAGE_I18N: Record<Lang, {
     kpiLiveSource: '实时数据源',
     historyTitle: '最近动作记录',
     historyEmpty: '暂无 Hook 记录',
-    galleryTitle: '全家族角色 × 14 动作图鉴',
+    galleryTitle: '全家族角色 × 15 动作图鉴',
     gallerySub: '点击任意卡片即可在上方舞台实时预览',
     disconnectedSource: '未连接实时会话',
     patToast: (aff) => `摸摸头收到啦 ♡ 好感 ${aff}`,
@@ -901,6 +918,7 @@ export const STAGE_I18N: Record<Lang, {
       handoff_commander: '美少女式转圈变身',
       handoff_executor: '美少女式转圈变身',
       celebrate: '举爪猫扑 · 开心欢呼',
+      goal: '必胜头带 · /goal 目标全力推进',
       error: '受惊炸毛 · 折耳竖尾提醒',
       sleepy: '揣手团成毛球呼噜打盹',
     },

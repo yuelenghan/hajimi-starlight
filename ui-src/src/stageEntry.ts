@@ -35,7 +35,7 @@ import {
 
 const ACTION_PILL_IDS: Array<'live' | PetMood> = [
   'live', 'idle', 'thinking', 'reading', 'coding', 'running',
-  'drawing', 'summoning', 'compacting', 'bg_tasks',
+  'drawing', 'summoning', 'compacting', 'bg_tasks', 'goal',
   'handoff_commander', 'handoff_executor', 'celebrate', 'error', 'quota_warn', 'sleepy',
 ];
 
@@ -58,11 +58,12 @@ const GALLERY_ACTIONS: GalleryActionDef[] = [
   { mood: 'handoff_commander', spriteKey: 'idle_open', fx: '🎖️' },
   { mood: 'handoff_executor', spriteKey: 'idle_open', fx: '⚡' },
   { mood: 'celebrate', spriteKey: 'jump', fx: '✦' },
+  { mood: 'goal', spriteKey: 'greet', fx: '🎯' },
   { mood: 'error', spriteKey: 'error', fx: '💦' },
   { mood: 'sleepy', spriteKey: 'sleep', fx: 'Z' },
 ];
 
-const STAGE_VERSION = 'v8.3.2';
+const STAGE_VERSION = 'v8.3.3';
 const WARDROBE_MODES: OutfitMode[] = ['auto', 'normal', 'commander', 'christmas', 'spring', 'midautumn', 'halloween'];
 
 let currentLang: Lang = DEFAULT_LANG;
@@ -478,7 +479,7 @@ const FESTIVAL_STAGE_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'dr
 
 function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
   const useFest = FESTIVAL_STAGE_STRIP_OUTFITS.has(activeFestival) && FESTIVAL_STAGE_STRIP_ACTIONS.has(actionKey);
-  if (activeFestival !== 'normal' && !useFest) return null;
+  if (activeFestival !== 'normal' && !useFest && actionKey !== 'goal') return null;
   const festId: FestivalId = useFest ? activeFestival : 'normal';
   const key = useFest ? `${festId}:${pid}:${actionKey}` : `${pid}:${actionKey}`;
   const hit = stageStripCache.get(key);
@@ -984,6 +985,8 @@ function buildGallery(): void {
         } else if (act.mood === 'celebrate') {
           const frames = [pack.jump, pack.cheer || pack.greet].filter(Boolean) as string[];
           if (frames.length > 1) pushAnim('celebrate', Math.round(t.celCycleMs / 2), frames, Math.max(3, Math.round(t.celCycleMs / 240)));
+        } else if (act.mood === 'goal') {
+          pushAnim('goal', 220, [pack.greet || pack.wink || SPRITES.wink], 3);
         } else if (act.mood === 'drawing') {
           const frames = [base.draw1, base.draw2].filter(Boolean) as string[];
           if (frames.length > 1) pushAnim('draw', t.drawMs, frames, Math.max(2, Math.round(t.drawMs / 75)));
@@ -1041,7 +1044,7 @@ function applyStageLang(): void {
   kGemName.textContent = isZh ? 'Gemini 5h/周' : 'Gemini 5h / Wk';
   kClaName.textContent = isZh ? 'Claude 5h/周' : 'Claude 5h / Wk';
   galleryTitle.textContent = st.galleryTitle;
-  galleryCount.textContent = isZh ? '6 款形象 × 14 组动作 = 84 个实时动画' : '6 Personas × 14 Actions = 84 Live Animations';
+  galleryCount.textContent = isZh ? '6 款形象 × 15 组动作 = 90 个实时动画' : '6 Personas × 15 Actions = 90 Live Animations';
   galleryTip.textContent = st.gallerySub;
   histHead.textContent = st.historyTitle;
 
@@ -1354,7 +1357,7 @@ btnRefresh.addEventListener('click', () => {
 applyStageLang();
 startGalleryTicker();
 
-const app = new App({ name: 'Hajimi Starlight Companion', version: '8.3.2' }, {});
+const app = new App({ name: 'Hajimi Starlight Companion', version: '8.3.3' }, {});
 app.ontoolinput = () => {};
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {

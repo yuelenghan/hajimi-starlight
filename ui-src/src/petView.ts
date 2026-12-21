@@ -150,6 +150,7 @@ export type PetMood =
   | 'error'
   | 'surprised'
   | 'celebrate'
+  | 'goal'
   | 'quota_warn'
   | 'sleepy';
 
@@ -210,6 +211,7 @@ export interface TelemetrySnapshot {
   subagentCount?: number;
   bgTasks?: BackgroundTaskItem[];
   bgTaskCount?: number;
+  goalMode?: { active: boolean };
   sessions?: Array<{
     conversationId: string;
     shortId: string;
@@ -307,6 +309,7 @@ export const MOOD_LABELS: Record<PetMood, { label: string; color: string; bubble
   error: { label: '出错了', color: '#FB7185', bubble: '执行出错了 💦' },
   surprised: { label: '已停止', color: '#F472B6', bubble: '已手动停止 🐾' },
   celebrate: { label: '全部完成', color: '#F6C177', bubble: '任务全部完成 🎉' },
+  goal: { label: '目标冲刺', color: '#F59E0B', bubble: '目标锁定，全力推进中 🎯' },
   quota_warn: { label: '额度偏低', color: '#FB7185', bubble: '剩余额度偏低啦…' },
   sleepy: { label: '打盹中', color: '#949CC2', bubble: '' },
 };
@@ -329,6 +332,7 @@ const CLAUDE_MOOD_BUBBLES: Partial<Record<PetMood, string>> = {
   error: '执行出错了 💦',
   surprised: '已手动停止 ✳',
   celebrate: '任务全部完成 ✳',
+  goal: '锁定目标，一步步稳健达成 🎯✳',
   quota_warn: '剩余额度偏低，注意节省…',
   sleepy: '空闲打盹中 Zzz',
 };
@@ -342,7 +346,7 @@ const ACTIVE_RUN_MOODS = new Set<PetMood>(['exploring']);
 const ACTIVE_BUBBLE_MOODS = new Set<PetMood>([
   'greet', 'thinking', 'reading', 'coding', 'running', 'exploring',
   'working', 'compacting', 'summoning', 'bg_tasks', 'handoff_commander', 'handoff_executor',
-  'happy', 'error', 'surprised', 'celebrate', 'quota_warn',
+  'happy', 'error', 'surprised', 'celebrate', 'goal', 'quota_warn',
 ]);
 
 export function fmtTokens(n: number): string {
@@ -958,7 +962,8 @@ export const PET_SHARED_CSS = `
     bottom: 144px;
   }
   .clone-count-pill,
-  .bg-task-pill {
+  .bg-task-pill,
+  .goal-mode-pill {
     padding: 0 0;
     border-radius: 999px;
     background: rgba(20, 22, 44, 0.86);
@@ -992,8 +997,14 @@ export const PET_SHARED_CSS = `
     display: inline-block;
     animation: hjGearSpin 3.4s linear infinite;
   }
+  .goal-mode-pill {
+    border-color: rgba(245, 158, 11, 0.62);
+    color: #FDE68A;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.28);
+  }
   .clone-count-pill.show,
-  .bg-task-pill.show {
+  .bg-task-pill.show,
+  .goal-mode-pill.show {
     max-width: 160px;
     padding: 1px 7px;
     border-width: 1px;
@@ -2677,6 +2688,7 @@ export function createPetWidget(
       <!-- Compact Action Pill (hidden in calm idle/sleepy) -->
       <div class="pet-bubble" id="petBubble"></div>
       <div class="status-pills-row">
+        <div class="goal-mode-pill" id="goalModePill"></div>
         <div class="clone-count-pill" id="cloneCountPill"></div>
         <div class="bg-task-pill" id="bgTaskPill"></div>
       </div>
@@ -2921,6 +2933,7 @@ export function createPetWidget(
   const petBgOrbs = container.querySelector('#petBgOrbs') as HTMLElement;
   const cloneCountPill = container.querySelector('#cloneCountPill') as HTMLElement;
   const bgTaskPill = container.querySelector('#bgTaskPill') as HTMLElement;
+  const goalModePill = container.querySelector('#goalModePill') as HTMLElement;
   const hcSubRow = container.querySelector('#hcSubRow') as HTMLElement;
   const hcBgRow = container.querySelector('#hcBgRow') as HTMLElement;
   const hcClonePreviewBtn = container.querySelector('#hcClonePreviewBtn') as HTMLButtonElement;
@@ -3378,7 +3391,7 @@ export function createPetWidget(
   }
 
   const STRIP_COLS_BY_ACTION: Record<string, number> = {
-    idle: 18, sleepy: 18, error: 18,
+    idle: 18, sleepy: 18, error: 18, goal: 18,
     read: 18, sew: 18, draw: 18, coding: 18, think: 18, compact: 18, summon: 18, bg: 18,
     celebrate: 18, greet: 18, blink: 10, run: 20, spin: 16,
   };
@@ -4590,6 +4603,8 @@ export function createPetWidget(
         return { beat: 'happy', frames: [openIdle, pack.cheer || pack.greet || openIdle], frameMs: 360 };
       case 'celebrate':
         return { beat: 'celebrate', frames: celFrames.length > 0 ? celFrames : [openIdle], frameMs: 340 };
+      case 'goal':
+        return { beat: 'goal', frames: [pack.goal || pack.greet || openIdle], frameMs: 360, forceBase: currentFestival !== 'normal' };
       case 'error':
       case 'surprised':
         return { beat: 'error', frames: [pack.error || pack.think || openIdle] };
@@ -4681,7 +4696,7 @@ export function createPetWidget(
       bubbleEl.textContent = text;
       bubbleEl.classList.add('visible');
       bubbleEl.classList.toggle('warn', mood === 'error' || mood === 'quota_warn');
-      bubbleEl.classList.toggle('gold', mood === 'celebrate' || mood === 'happy' || mood === 'running');
+      bubbleEl.classList.toggle('gold', mood === 'celebrate' || mood === 'happy' || mood === 'running' || mood === 'goal');
     } else {
       bubbleEl.classList.remove('visible');
     }
@@ -4697,7 +4712,7 @@ export function createPetWidget(
   }
 
   const CANVAS_DRIVEN_MOODS = new Set<PetMood>([
-    'running', 'working', 'exploring', 'celebrate', 'coding', 'reading',
+    'running', 'working', 'exploring', 'celebrate', 'goal', 'coding', 'reading',
     'thinking', 'drawing', 'compacting', 'summoning', 'greet', 'happy', 'bg_tasks',
     'handoff_commander', 'handoff_executor',
   ]);
@@ -4718,7 +4733,7 @@ export function createPetWidget(
       setFamiliarShape(true, 'happy', true);
     } else if (mood === 'coding' || mood === 'bg_tasks') {
       setFamiliarShape(true, 'happy', mood === 'coding');
-    } else if (mood === 'celebrate' || mood === 'happy' || mood === 'greet') {
+    } else if (mood === 'celebrate' || mood === 'happy' || mood === 'greet' || mood === 'goal') {
       setFamiliarShape(true, 'happy', true);
     } else if (mood === 'handoff_commander' || mood === 'handoff_executor') {
       setFamiliarShape(false, 'happy', true);
@@ -4810,6 +4825,10 @@ export function createPetWidget(
     }
     if (mood === 'bg_tasks') {
       startSmoothClip('bg', spec.frames, spec.frameMs || tCfg.bgMs, true, fb);
+      return;
+    }
+    if (mood === 'goal') {
+      startSmoothClip('goal', spec.frames, spec.frameMs || 360, true, true);
       return;
     }
     if (mood === 'idle') {
@@ -5986,13 +6005,7 @@ export function createPetWidget(
   function cloneFxHtml(state: string, pid: PersonaId = 'neon'): string {
     const tier = (PERSONA_TEMPERAMENT[pid] || PERSONA_TEMPERAMENT.neon).tier;
     if (state === 'drawing') {
-      return `<span class="c-fx c-fx-draw" data-state="drawing" aria-hidden="true">
-        <svg viewBox="0 0 28 24" width="26" height="22">
-          <path class="draw-stroke" d="M3 16 Q 12 3 23 11" fill="none" stroke="url(#paintGrad)" stroke-width="2.1" stroke-linecap="round" />
-          <circle class="draw-dot" cx="23" cy="11" r="2.2" fill="#FBBC04" />
-        </svg>
-        <span style="position:absolute;right:-3px;top:-4px;font-size:10px;">🍌</span>
-      </span>`;
+      return `<span class="c-fx c-fx-star" data-state="drawing" aria-hidden="true">✦</span>`;
     }
     if (state === 'thinking') {
       if (tier === 'turbo') return `<span class="c-fx c-fx-tangle" data-state="thinking" aria-hidden="true">🌀</span>`;
@@ -6587,6 +6600,14 @@ export function createPetWidget(
     } else {
       const liveBg = snap.bgTasks || [];
       renderBgTasks(liveBg, snap.bgTaskCount || liveBg.length);
+    }
+
+    const goalActive = Boolean(snap.goalMode?.active || previewMood === 'goal');
+    if (goalActive) {
+      goalModePill.textContent = currentLang === 'zh' ? '🎯 目标模式' : '🎯 Goal';
+      goalModePill.classList.add('show');
+    } else {
+      goalModePill.classList.remove('show');
     }
 
     if (snap.profile && Date.now() >= localInteractSyncUntil) {

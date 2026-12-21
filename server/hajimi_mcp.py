@@ -241,7 +241,7 @@ def get_hajimi_strip(personaId: str, actionKey: str, festivalId: str = "normal")
     act = str(actionKey or "").strip().lower()
     fid = str(festivalId or "normal").strip().lower()
     valid_p = {"neon", "carbon", "helium", "hydrogen", "opus", "sonnet"}
-    valid_a = {"idle", "sleepy", "error", "coding", "read", "sew", "think", "draw", "compact", "bg", "summon", "celebrate", "greet", "blink", "run", "spin"}
+    valid_a = {"idle", "sleepy", "error", "coding", "read", "sew", "think", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "blink", "run", "spin"}
     valid_f = {"commander", "christmas", "spring", "midautumn", "halloween"}
     fest_actions = {"read", "sew", "bg", "coding", "draw", "think", "compact"}
     if pid not in valid_p or act not in valid_a:

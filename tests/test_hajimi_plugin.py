@@ -190,9 +190,9 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertNotIn("strips/neon/think.webp", install_sh)
 
-        # Verify all 6 personas x 13 core daily actions + 7 Star Commander actions exist as 18-frame WebP strips
+        # Verify all 6 personas x 14 core daily actions (incl. goal) + 7 Star Commander actions exist as 18-frame WebP strips
         for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
-            for act in ("idle", "think", "coding", "read", "sew", "draw", "compact", "bg", "summon", "celebrate", "greet", "sleepy", "error"):
+            for act in ("idle", "think", "coding", "read", "sew", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "sleepy", "error"):
                 sp = REPO_ROOT / "assets/pet/strips" / pid / f"{act}.webp"
                 self.assertTrue(sp.is_file() and sp.stat().st_size > 40_000, f"missing/tiny strip {pid}/{act}")
             for act in ("sew", "coding", "read", "think", "compact", "bg", "draw"):

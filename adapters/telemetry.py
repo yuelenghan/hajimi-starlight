@@ -77,6 +77,7 @@ STATE_BUBBLES_I18N: dict[str, dict[str, str]] = {
         "error": "Something went wrong 💦",
         "surprised": "Stopped manually 🐾",
         "celebrate": "All tasks complete 🎉",
+        "goal": "Goal locked — pushing to finish 🎯",
         "quota_warn": "Remaining quota is low…",
         "sleepy": "Resting quietly Zzz",
     },
@@ -99,6 +100,7 @@ STATE_BUBBLES_I18N: dict[str, dict[str, str]] = {
         "error": "执行出错了 💦",
         "surprised": "已手动停止 🐾",
         "celebrate": "任务全部完成 🎉",
+        "goal": "目标锁定，全力推进中 🎯",
         "quota_warn": "剩余额度偏低啦…",
         "sleepy": "空闲打盹中 Zzz",
     },
@@ -381,6 +383,43 @@ def _model_group_type(model_name: str) -> str:
 
 
 TITLE_CACHE_TTL_SEC = 45.0
+
+
+def _detect_goal_mode_from_transcript(tp: Path | None) -> bool:
+    """Return True if the active conversation has an active /goal session without GOAL_COMPLETE / GOAL_CANCELLED."""
+    if not tp or not tp.is_file():
+        return False
+    try:
+        size = tp.stat().st_size
+        with tp.open("rb") as f:
+            if size > 2_097_152:
+                f.seek(size - 2_097_152)
+            chunk = f.read().decode("utf-8", errors="ignore")
+        active = False
+        for line in chunk.splitlines():
+            if '"USER_INPUT"' in line and ("/goal" in line or "marked this task with /goal" in line):
+                try:
+                    obj = json.loads(line)
+                    if obj.get("type") == "USER_INPUT":
+                        c = str(obj.get("content") or "")
+                        if re.search(r"<USER_REQUEST>\s*/goal\b", c) or "marked this task with /goal" in c:
+                            active = True
+                except Exception:
+                    pass
+            elif '"PLANNER_RESPONSE"' in line and ("GOAL_COMPLETE" in line or "GOAL_CANCELLED" in line):
+                try:
+                    obj = json.loads(line)
+                    if obj.get("type") == "PLANNER_RESPONSE":
+                        c = str(obj.get("content") or "")
+                        # Ignore documentation mentions inside backticks or code fences
+                        stripped = re.sub(r"```[\s\S]*?```|`[^`]*`", "", c)
+                        if "<!-- GOAL_COMPLETE -->" in stripped or "<!-- GOAL_CANCELLED -->" in stripped:
+                            active = False
+                except Exception:
+                    pass
+        return active
+    except Exception:
+        return False
 
 
 def _extract_title_from_transcript(tp: Path | None) -> str:
@@ -1817,6 +1856,14 @@ def build_snapshot(
             hook_state["settleState"] = fallback_settle
             hook_state["settleAfterSeconds"] = round(max(0.5, 3.2 - (seen_age or 0.0)), 2)
 
+    goal_mode_active = _detect_goal_mode_from_transcript(active_tp)
+    if goal_mode_active and hook_state["effectiveState"] in {"idle", "sleepy"}:
+        hook_state["effectiveState"] = "goal"
+        hook_state["actionLabel"] = "目标推进中" if is_zh else "Goal Mode"
+        hook_state["bubble"] = bubbles_map["goal"]
+        hook_state["settleState"] = ""
+        hook_state["settleAfterSeconds"] = 0.0
+
     # Elevate or keep active Background Task Conductor state when real background tasks are running
     if bg_task_count > 0:
         if hook_state["effectiveState"] == "bg_tasks":
@@ -2065,6 +2112,7 @@ def build_snapshot(
         "subagentCount": len(sub_candidates),
         "bgTasks": bg_tasks,
         "bgTaskCount": bg_task_count,
+        "goalMode": {"active": goal_mode_active},
         "updatedAt": hook_state["updatedAt"],
         "serverNow": round(now, 3),
         "ageSeconds": hook_state["ageSeconds"],
