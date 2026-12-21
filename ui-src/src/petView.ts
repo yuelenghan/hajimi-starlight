@@ -4818,13 +4818,7 @@ export function createPetWidget(
       return;
     }
     if (mood === 'thinking') {
-      if (currentFestival === 'normal') {
-        startSmoothClip('think', spec.frames, spec.frameMs || tCfg.thinkFrameMs, true, fb);
-      } else if (spec.frames.length <= 1) {
-        startMeshPoseLoop(spec.frames[0] || openIdle, 'thinking');
-      } else {
-        startSmoothClip('think', spec.frames, spec.frameMs || tCfg.thinkFrameMs, true, fb);
-      }
+      startSmoothClip('think', spec.frames, spec.frameMs || tCfg.thinkFrameMs, true, fb);
       return;
     }
     if (mood === 'drawing') {
