@@ -4936,7 +4936,7 @@ export function createPetWidget(
   function renderAffectionUi(): void {
     const info = getBondInfo(localAffection, currentLang);
     hcAffLv.textContent = `${info.icon} Lv.${info.level} · ${info.title}`;
-    hcAffLv.style.color = currentThemeMode === 'light' ? '' : info.accent;
+    hcAffLv.style.color = stage.dataset.theme === 'light' ? '' : info.accent;
     hcAffFill.style.width = `${info.progressPct}%`;
     hcAffStats.textContent = info.isMax ? 'MAX' : `${info.affection}`;
     hcAffection.title = bondTooltip(info, currentLang);
