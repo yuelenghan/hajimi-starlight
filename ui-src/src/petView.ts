@@ -3058,8 +3058,10 @@ export function createPetWidget(
         return {
           ...base,
           ...fPack,
-          // Never leak Normal clothes into Commander/Holiday idle_open!
+          // Never leak Normal clothes into Commander/Holiday idle, greet, cheer, or celebrate poses!
           idle_open: fPack.idle_open || fPack.greet || fPack.wink || base.idle_open,
+          cheer: fPack.cheer || fPack.greet || fPack.jump || base.cheer,
+          celebrate: fPack.celebrate || fPack.jump || fPack.greet || base.celebrate,
         };
       }
     }
@@ -3080,7 +3082,7 @@ export function createPetWidget(
       }
       const base = assetBase || '../assets/pet/';
       const el = document.createElement('script');
-      el.src = `${base}festivals/${fid}.js?v=840`;
+      el.src = `${base}festivals/${fid}.js?v=841`;
       el.async = true;
       el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
       el.onerror = () => resolve(null);
@@ -3485,14 +3487,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=840`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=840`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=841`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=841`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=840`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=840`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=841`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=841`;
     }
     return entry;
   }

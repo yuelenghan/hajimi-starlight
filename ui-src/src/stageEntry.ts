@@ -126,6 +126,8 @@ function packForPersona(pid: PersonaId): Record<string, string> {
       ...base,
       ...fPack,
       idle_open: fPack.idle_open || fPack.greet || fPack.wink || base.idle_open,
+      cheer: fPack.cheer || fPack.greet || fPack.jump || base.cheer,
+      celebrate: fPack.celebrate || fPack.jump || fPack.greet || base.celebrate,
     };
   }
   return base;
@@ -319,7 +321,7 @@ const pet = createPetWidget(document.getElementById('petMount')!, {
         return;
       }
       const el = document.createElement('script');
-      el.src = `../assets/pet/festivals/${fid}.js?v=840`;
+      el.src = `../assets/pet/festivals/${fid}.js?v=841`;
       el.async = true;
       el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
       el.onerror = () => resolve(null);
@@ -534,8 +536,8 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   stageStripCache.set(key, entry);
   if (isFile) {
     im.src = useFest
-      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=840`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=840`;
+      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=841`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=841`;
   } else {
     loadMcp();
   }

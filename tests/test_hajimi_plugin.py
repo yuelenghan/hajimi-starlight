@@ -190,6 +190,10 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         self.assertNotIn("handleActorStrokeMove", pet_view)
         self.assertIn("levelUpMessage", pet_view)
         self.assertIn("pickBondTouchLine", pet_view)
+        # Never leak daily cheer/celebrate poses into festival/commander outfits
+        self.assertIn("cheer: fPack.cheer || fPack.greet || fPack.jump || base.cheer", pet_view)
+        self.assertIn("celebrate: fPack.celebrate || fPack.jump || fPack.greet || base.celebrate", pet_view)
+        self.assertIn("cheer: fPack.cheer || fPack.greet || fPack.jump || base.cheer", stage_entry)
         bond_src = (REPO_ROOT / "ui-src/src/bondLevels.ts").read_text(encoding="utf-8")
         for tok in ("BOND_TIERS", "BOND_SECRET_LINES", "Eternal Starlight", "永恒星伴"):
             self.assertIn(tok, bond_src)
