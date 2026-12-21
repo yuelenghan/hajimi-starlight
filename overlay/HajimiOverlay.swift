@@ -37,6 +37,8 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private let pythonBin: String
     private let runDragTest: Bool
     private let runTopmostTest: Bool
+    private let ownerPid: pid_t?
+    private var ownerWatcher: DispatchSourceProcess?
 
     private var window: NonActivatingPanel!
     private var webView: WKWebView!
@@ -97,11 +99,12 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var alwaysOnTop: Bool { !anchor.followActiveOnly }
     private let pollQueue = DispatchQueue(label: "hajimi.telemetry.poll", qos: .utility)
 
-    init(pluginRoot: URL, dataDir: URL, runDragTest: Bool = false, runTopmostTest: Bool = false) {
+    init(pluginRoot: URL, dataDir: URL, runDragTest: Bool = false, runTopmostTest: Bool = false, ownerPid: pid_t? = nil) {
         self.pluginRoot = pluginRoot
         self.dataDir = dataDir
         self.runDragTest = runDragTest
         self.runTopmostTest = runTopmostTest
+        self.ownerPid = ownerPid
         self.overlayHtml = pluginRoot.appendingPathComponent("ui/overlay.html")
         self.telemetryScript = pluginRoot.appendingPathComponent("adapters/telemetry.py")
         self.anchorFile = dataDir.appendingPathComponent("overlay_anchor.json")
@@ -142,12 +145,30 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         startDataDirWatcher()
         startConfigDirWatcher()
         startAnnotationsDirWatcher()
+        startOwnerWatcher()
         if window.isVisible {
             fetchTelemetry(forceRefresh: false)
         }
     }
 
+    private func startOwnerWatcher() {
+        guard let pid = ownerPid, pid > 1 else { return }
+        if kill(pid, 0) != 0 && errno == ESRCH {
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return
+        }
+        let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        src.setEventHandler { [weak self] in
+            self?.saveAnchor()
+            NSApp.terminate(nil)
+        }
+        src.resume()
+        ownerWatcher = src
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        ownerWatcher?.cancel()
+        ownerWatcher = nil
         debounceWork?.cancel()
         configDebounceWork?.cancel()
         dirWatcher?.cancel()
@@ -1632,11 +1653,15 @@ let args = CommandLine.arguments
 let home = FileManager.default.homeDirectoryForCurrentUser
 let pluginRoot = home.appendingPathComponent(".gemini/config/plugins/hajimi-starlight")
 var dataDir = home.appendingPathComponent(".gemini/antigravity/plugin_data/hajimi-starlight")
+var ownerPid: pid_t? = nil
 
 for arg in args {
     if arg.hasPrefix("--data-dir=") {
         let raw = String(arg.dropFirst("--data-dir=".count)).trimmingCharacters(in: .whitespaces)
         if !raw.isEmpty { dataDir = URL(fileURLWithPath: raw) }
+    } else if arg.hasPrefix("--owner-pid=") {
+        let raw = String(arg.dropFirst("--owner-pid=".count)).trimmingCharacters(in: .whitespaces)
+        if let parsed = Int32(raw), parsed > 1 { ownerPid = pid_t(parsed) }
     }
 }
 
@@ -1656,6 +1681,6 @@ if args.contains("--self-test") {
 let runDragTest = args.contains("--test-drag")
 let runTopmostTest = args.contains("--test-topmost")
 let app = NSApplication.shared
-let delegate = HajimiOverlayApp(pluginRoot: pluginRoot, dataDir: dataDir, runDragTest: runDragTest, runTopmostTest: runTopmostTest)
+let delegate = HajimiOverlayApp(pluginRoot: pluginRoot, dataDir: dataDir, runDragTest: runDragTest, runTopmostTest: runTopmostTest, ownerPid: ownerPid)
 app.delegate = delegate
 app.run()

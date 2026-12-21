@@ -36,13 +36,21 @@ if [[ -z "${PYTHON_BIN}" ]]; then
   exit 1
 fi
 
-# Ensure `mcp` package is available for the Antigravity MCP sidebar stage
-MCP_PYTHON="${PYTHON_BIN}"
-if ! "${PYTHON_BIN}" -c "import mcp" >/dev/null 2>&1; then
+# Ensure `mcp` 1.x (`FastMCP`) package is available for the Antigravity MCP sidebar stage
+MCP_PYTHON=""
+if [[ -x "${TARGET_DIR}/.venv/bin/python3" ]] && "${TARGET_DIR}/.venv/bin/python3" -c "from mcp.server.fastmcp import FastMCP" >/dev/null 2>&1; then
+  MCP_PYTHON="${TARGET_DIR}/.venv/bin/python3"
+elif "${PYTHON_BIN}" -c "from mcp.server.fastmcp import FastMCP" >/dev/null 2>&1; then
+  MCP_PYTHON="${PYTHON_BIN}"
+else
   echo "✦ Setting up local Python venv with mcp package..."
-  "${PYTHON_BIN}" -m venv "${TARGET_DIR}/.venv"
-  "${TARGET_DIR}/.venv/bin/pip" install --quiet --upgrade pip
-  "${TARGET_DIR}/.venv/bin/pip" install --quiet -r "${TARGET_DIR}/requirements.txt"
+  if [[ ! -x "${TARGET_DIR}/.venv/bin/python3" ]]; then
+    "${PYTHON_BIN}" -m venv "${TARGET_DIR}/.venv"
+  fi
+  if ! "${TARGET_DIR}/.venv/bin/pip" install --quiet -r "${TARGET_DIR}/requirements.txt"; then
+    echo "✦ Retrying pip install without custom pip config..."
+    PIP_CONFIG_FILE=/dev/null "${TARGET_DIR}/.venv/bin/pip" install --quiet -r "${TARGET_DIR}/requirements.txt"
+  fi
   MCP_PYTHON="${TARGET_DIR}/.venv/bin/python3"
 fi
 
@@ -87,22 +95,78 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   if command -v swiftc >/dev/null 2>&1; then
     echo "✦ Compiling macOS floating companion (bin/hajimi-overlay)..."
     mkdir -p "${TARGET_DIR}/bin"
-    /usr/bin/swiftc -O -framework Cocoa -framework WebKit \
+    if ! /usr/bin/swiftc -O -framework Cocoa -framework WebKit \
       "${TARGET_DIR}/overlay/HajimiOverlay.swift" \
-      -o "${TARGET_DIR}/bin/hajimi-overlay"
+      -o "${TARGET_DIR}/bin/hajimi-overlay" 2>/dev/null; then
+      # Fallback for macOS CLT upgrades that leave a duplicate SwiftBridging module.modulemap
+      TMP_SWIFT_RES="$(mktemp -d)"
+      mkdir -p "${TMP_SWIFT_RES}/usr/lib" "${TMP_SWIFT_RES}/usr/include/swift"
+      ln -s /Library/Developer/CommandLineTools/usr/lib/swift "${TMP_SWIFT_RES}/usr/lib/swift"
+      for f in /Library/Developer/CommandLineTools/usr/include/swift/*; do
+        [[ "$(basename "${f}")" == "module.modulemap" ]] && continue
+        ln -s "${f}" "${TMP_SWIFT_RES}/usr/include/swift/$(basename "${f}")"
+      done
+      /usr/bin/swiftc -O -resource-dir "${TMP_SWIFT_RES}/usr/lib/swift" \
+        -framework Cocoa -framework WebKit \
+        "${TARGET_DIR}/overlay/HajimiOverlay.swift" \
+        -o "${TARGET_DIR}/bin/hajimi-overlay"
+      rm -rf "${TMP_SWIFT_RES}"
+    fi
   else
-    echo "⚠ swiftc not found. Install Xcode Command Line Tools (`xcode-select --install`) to build the macOS floating overlay."
+    echo "⚠ swiftc not found. Install Xcode Command Line Tools (\`xcode-select --install\`) to build the macOS floating overlay."
   fi
 fi
+
+# Ensure plugin is enabled in agy CLI if available
+if command -v agy >/dev/null 2>&1; then
+  agy plugin enable hajimi-starlight >/dev/null 2>&1 || true
+fi
+
+# Stop any stale overlay so the newly installed MCP server spawns & owns the fresh binary
+if [[ -x "${TARGET_DIR}/scripts/stop-overlay.sh" ]]; then
+  "${TARGET_DIR}/scripts/stop-overlay.sh" >/dev/null 2>&1 || true
+fi
+
+# Live-refresh running Antigravity MCP servers so the sidebar entry & floating pet activate automatically
+REFRESHED="$("${PYTHON_BIN}" - <<'PY'
+import json
+import os
+import urllib.request
+from pathlib import Path
+
+daemon_dir = Path.home() / ".gemini/antigravity/daemon"
+refreshed = 0
+if daemon_dir.is_dir():
+    for hub_file in sorted(daemon_dir.glob("hub_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            hub = json.loads(hub_file.read_text(encoding="utf-8"))
+            pid = int(hub.get("pid") or 0)
+            if pid > 1:
+                os.kill(pid, 0)
+            port = int(hub.get("httpPort") or hub.get("port") or 0)
+            csrf = str(hub.get("csrfToken") or "")
+            if not port:
+                continue
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RefreshMcpServers",
+                data=json.dumps({"serverName": "hajimi-starlight_stage"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-codeium-csrf-token": csrf},
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if resp.status == 200:
+                    refreshed += 1
+        except Exception:
+            continue
+print(refreshed)
+PY
+)"
 
 echo ""
 echo "✦ Hajimi Starlight installed successfully!"
 echo ""
-echo "Next steps:"
-echo "  1. Restart or reload Google Antigravity so the plugin & hooks are detected."
-echo "  2. Apply the theme in Antigravity: Settings > Appearance > Preset > Hajimi Starlight."
-echo "  3. Open the companion panel from the Antigravity sidebar ('Hajimi Starlight')."
-if [[ "$(uname -s)" == "Darwin" ]]; then
-  echo "  4. (Optional) Launch the macOS floating desktop companion:"
-  echo "       ~/.gemini/config/plugins/hajimi-starlight/scripts/start-overlay.sh"
+if [[ "${REFRESHED:-0}" -gt 0 ]]; then
+  echo "✦ Synced with running Google Antigravity — sidebar entry & floating companion are active automatically."
+else
+  echo "✦ Launch or reload Google Antigravity — sidebar entry & floating companion will start automatically."
 fi
+echo "  • Apply the theme in Antigravity: Settings > Appearance > Preset > Hajimi Starlight."

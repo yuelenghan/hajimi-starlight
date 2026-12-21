@@ -10,7 +10,9 @@ Uses adapters/telemetry.py for verified real data:
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -262,5 +264,108 @@ def get_hajimi_strip(personaId: str, actionKey: str, festivalId: str = "normal")
     )
 
 
+_OVERLAY_PROC: subprocess.Popen[bytes] | None = None
+
+
+def _is_overlay_running() -> bool:
+    """Return True if a healthy hajimi-overlay is running (ignoring one whose owner already exited)."""
+    for attempt in range(6):
+        try:
+            res = subprocess.run(
+                ["ps", "-axo", "pid=,args="],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if res.returncode != 0:
+                return False
+            exiting_found = False
+            for line in res.stdout.splitlines():
+                if "hajimi-overlay" not in line:
+                    continue
+                parts = line.strip().split(None, 1)
+                if len(parts) < 2:
+                    continue
+                args_str = parts[1]
+                if "hajimi-overlay" not in args_str.split()[0]:
+                    continue
+                owner_alive = True
+                for tok in args_str.split():
+                    if tok.startswith("--owner-pid="):
+                        try:
+                            opid = int(tok.split("=", 1)[1])
+                            os.kill(opid, 0)
+                        except ProcessLookupError:
+                            owner_alive = False
+                        except Exception:
+                            pass
+                if owner_alive:
+                    return True
+                exiting_found = True
+            if not exiting_found:
+                return False
+            if attempt < 5:
+                time.sleep(0.1)
+        except Exception:
+            return False
+    return False
+
+
+def _stop_owned_overlay() -> None:
+    global _OVERLAY_PROC
+    proc = _OVERLAY_PROC
+    _OVERLAY_PROC = None
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+    except Exception:
+        pass
+    try:
+        pid_file = DATA_DIR / "overlay.pid"
+        if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip() == str(proc.pid):
+            pid_file.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _ensure_overlay_started() -> None:
+    global _OVERLAY_PROC
+    if sys.platform != "darwin":
+        return
+    if os.environ.get("HAJIMI_NO_AUTO_OVERLAY", "").strip().lower() in {"1", "true", "yes"}:
+        return
+    bin_path = PLUGIN_ROOT / "bin" / "hajimi-overlay"
+    if not (bin_path.is_file() and os.access(bin_path, os.X_OK)):
+        return
+    if _is_overlay_running():
+        return
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen(
+            [str(bin_path), f"--data-dir={DATA_DIR}", f"--owner-pid={os.getpid()}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        _OVERLAY_PROC = proc
+        try:
+            (DATA_DIR / "overlay.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
+        except Exception:
+            pass
+        atexit.register(_stop_owned_overlay)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
+    _ensure_overlay_started()
     mcp.run(transport="stdio")
