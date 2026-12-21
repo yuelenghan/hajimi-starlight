@@ -66,12 +66,12 @@ export interface MeshDynamicState {
 
 export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
   idle: {
-    breathAmp: 0.0085, swayAmp: 0.0015, hairWaveAmp: 0.0095, pinBottom: 0.06, pinTop: 0.48, speedRad: 2.0,
-    earTwitchAmp: 0.016, earTwitchRate: 1.55, earFold: 0.0, tailAmp: 0.016, tailSpeed: 1.9, tailSide: 0, purrAmp: 0.0015, headBobAmp: 0.002,
+    breathAmp: 0.008, swayAmp: 0.0012, hairWaveAmp: 0.0085, pinBottom: 0.06, pinTop: 0.48, speedRad: 1.85,
+    earTwitchAmp: 0.014, earTwitchRate: 1.45, earFold: 0.0, tailAmp: 0.015, tailSpeed: 1.8, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0015,
   },
   sleepy: {
-    breathAmp: 0.0125, swayAmp: 0.000, hairWaveAmp: 0.005, pinBottom: 0.05, pinTop: 0.42, speedRad: 1.35,
-    earTwitchAmp: 0.011, earTwitchRate: 0.85, earFold: 0.35, tailAmp: 0.008, tailSpeed: 0.95, tailSide: 0, purrAmp: 0.0032, headBobAmp: 0.001,
+    breathAmp: 0.0095, swayAmp: 0.000, hairWaveAmp: 0.0035, pinBottom: 0.05, pinTop: 0.42, speedRad: 1.15,
+    earTwitchAmp: 0.004, earTwitchRate: 0.45, earFold: 0.30, tailAmp: 0.005, tailSpeed: 0.75, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0,
   },
   thinking: {
     breathAmp: 0.0075, swayAmp: 0.000, hairWaveAmp: 0.009, pinBottom: 0.06, pinTop: 0.50, speedRad: 2.1,
@@ -161,11 +161,11 @@ void main() {
   // 1. Ground / furniture pin mask: strictly 0 below uPinBottom (feet & desks stay 100% immovable!)
   float pin = smooth01(uPinBottom, uPinTop, h);
 
-  // 2. Natural anime ribcage breathing with volume conservation + feline purr micro-resonance
+  // 2. Natural anime ribcage breathing with volume conservation (gentle warm pulse only while actively being petted — zero idle/sleepy tremor!)
   float breath = sin(uTime);
   float chestMask = smooth01(0.28, 0.56, h) * (1.0 - smooth01(0.68, 0.86, h));
-  float petPurrBoost = (uTouchMode > 0.5 && uTouchMode < 1.5) ? (uTouchStrength * 0.0045) : 0.0;
-  float purr = uCatMode * (uPurrAmp + petPurrBoost) * sin(uRawTime * 23.0) * chestMask;
+  float petPurrBoost = (uTouchMode > 0.5 && uTouchMode < 1.5) ? (uTouchStrength * 0.0022) : 0.0;
+  float purr = uCatMode * (uPurrAmp + petPurrBoost) * sin(uRawTime * 10.0) * chestMask;
   pos.y += (breath * uBreathAmp + purr) * pin;
   pos.x += (aUv.x - 0.5) * (-breath * uBreathAmp * 0.42) * pin;
 

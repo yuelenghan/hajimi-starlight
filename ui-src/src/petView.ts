@@ -4104,8 +4104,16 @@ export function createPetWidget(
         const keys = crispKeyframesForCols(strip.cols);
         let celIdx: number;
         if (keys.length >= 15) {
-          const phase = (elapsed % strip18Ms) / strip18Ms;
-          celIdx = keys[Math.floor(phase * keys.length) % keys.length];
+          if (actionKey === 'sleepy') {
+            // Seamless inhale-exhale ping-pong breathing (~10 FPS, zero wrap jump!)
+            const ppMs = Math.round(3600 * Math.min(1.15, Math.max(0.85, tierScale)));
+            const p = (elapsed % ppMs) / ppMs;
+            const tri = 1 - Math.abs(2 * p - 1);
+            celIdx = keys[Math.min(keys.length - 1, Math.round(tri * (keys.length - 1)))];
+          } else {
+            const phase = (elapsed % strip18Ms) / strip18Ms;
+            celIdx = keys[Math.floor(phase * keys.length) % keys.length];
+          }
         } else if (keys.length >= 12) {
           const phase = (elapsed % strip12Ms) / strip12Ms;
           celIdx = keys[Math.floor(phase * keys.length) % keys.length];

@@ -1,7 +1,7 @@
 {
   "name": "hajimi-starlight",
   "displayName": "Hajimi Starlight",
-  "version": "8.3.0",
+  "version": "8.3.1",
   "description": "Dual-mode Hajimi Starlight theme + 6 model-matched companions fusing feline traits, Gemini/Antigravity DNA, and unmistakable model temperaments (hyper-impatient fast kittens Hydrogen/Helium vs. composed flagship queens Neon/Carbon/Opus): 78 studio 18-frame Veo 3.1 anime strips, 2.1x cadence & ear/tail physics spread, witty per-model EN/ZH dialogue, and 32x32 WebGL feline Live2D GPU mesh rig.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [

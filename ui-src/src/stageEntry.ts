@@ -62,7 +62,7 @@ const GALLERY_ACTIONS: GalleryActionDef[] = [
   { mood: 'sleepy', spriteKey: 'sleep', fx: 'Z' },
 ];
 
-const STAGE_VERSION = 'v8.3.0';
+const STAGE_VERSION = 'v8.3.1';
 const WARDROBE_MODES: OutfitMode[] = ['auto', 'normal', 'commander', 'christmas', 'spring', 'midautumn', 'halloween'];
 
 let currentLang: Lang = DEFAULT_LANG;
@@ -1135,17 +1135,23 @@ function galleryTickStep(now: number): void {
       const tierScale = speedMap[item.persona] ?? (tCfg.tier === 'turbo' ? 0.70 : (tCfg.tier === 'titan' ? 1.30 : 1.12));
       const keys = crispStageKeyframes(strip.cols);
       if (keys.length >= 15) {
-        const baseMs = item.stripAction === 'sleepy' ? 2800
-          : item.stripAction === 'idle' ? 2500
+        if (item.stripAction === 'sleepy') {
+          const ppMs = Math.round(3600 * Math.min(1.15, Math.max(0.85, tierScale)));
+          const p = (elapsed % ppMs) / ppMs;
+          const tri = 1 - Math.abs(2 * p - 1);
+          drawGalleryStrip(item, strip, tri, false);
+        } else {
+          const baseMs = item.stripAction === 'idle' ? 2500
             : item.stripAction === 'think' ? 2350
               : item.stripAction === 'read' ? 2100
                 : item.stripAction === 'draw' ? 2100
                   : item.stripAction === 'compact' ? 1950
                     : item.stripAction === 'coding' ? 1650
                       : item.stripAction === 'sew' ? 1750 : 1950;
-        const cyclicMs = Math.round(baseMs * tierScale);
-        const phase = (elapsed % cyclicMs) / cyclicMs;
-        drawGalleryStrip(item, strip, phase, true);
+          const cyclicMs = Math.round(baseMs * tierScale);
+          const phase = (elapsed % cyclicMs) / cyclicMs;
+          drawGalleryStrip(item, strip, phase, true);
+        }
       } else if (keys.length >= 12) {
         const baseMs = item.stripAction === 'sew' ? 880 : item.stripAction === 'coding' ? 920 : item.stripAction === 'bg' ? 1080 : 1020;
         const cyclicMs = Math.round(baseMs * tierScale);
@@ -1348,7 +1354,7 @@ btnRefresh.addEventListener('click', () => {
 applyStageLang();
 startGalleryTicker();
 
-const app = new App({ name: 'Hajimi Starlight Companion', version: '8.3.0' }, {});
+const app = new App({ name: 'Hajimi Starlight Companion', version: '8.3.1' }, {});
 app.ontoolinput = () => {};
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {
