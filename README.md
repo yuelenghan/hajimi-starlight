@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Live AI coding companion pet & dual-mode Starlight theme plugin for Google Antigravity</strong><br/>
-  6 model-matched personas · 14 live hook-driven animations · Real Context & quota telemetry · Native macOS floating overlay + MCP sidebar stage · Full EN / 中文 support
+  6 model-matched personas · 15 live hook-driven 18-frame Veo 3.1 animations (incl. `/goal` mode) · 6 complete outfits (294 strips) · Living responsive SVG wallpapers · Real Context & quota telemetry · Native macOS floating overlay + MCP sidebar stage · Full EN / 中文 support
 </p>
 
 <p align="center">
@@ -36,15 +36,15 @@ Hajimi Starlight automatically switches personas based on the active model in yo
 
 ## Live Animation Showcase
 
-Every animation is driven in real time by **official Antigravity lifecycle hooks** — no blind looping! All 6 personas have their own complete set of custom high-FPS animations:
+Every animation is driven in real time by **official Antigravity lifecycle hooks** — no blind looping! All 6 personas have their own complete set of custom 18-frame Veo 3.1 + 32×32 WebGL mesh animations (4 Hajimi catgirls with signature **Gemini 4-point star `✦`** headpieces + 2 Claude personas with **Claude starburst `✳`** headpieces):
 
 | <img src="docs/previews/action-coding.gif" width="136" alt="Coding" /> | <img src="docs/previews/action-read.gif" width="136" alt="Reading" /> | <img src="docs/previews/action-sew.gif" width="136" alt="Running Task" /> | <img src="docs/previews/action-think.gif" width="136" alt="Thinking" /> |
 | :---: | :---: | :---: | :---: |
-| **Coding** (`edit_file`)<br/>Two-hand laptop typing | **Reading** (`read_file`)<br/>Downward-gaze page flipping | **Running Task** (`run_command`)<br/>Hand-crank sewing table | **Thinking** (`PreInvocation`)<br/>Temperament-paced reasoning |
+| **Coding** (`edit_file`)<br/>Cat paws on Gemini ✦ laptop | **Reading** (`read_file`)<br/>Flipping 512K starlight codex | **Running Task** (`run_command`)<br/>Paw-spinning Gemini ✦ star-core wheel | **Thinking** (`PreInvocation`)<br/>Temperament-paced reasoning |
 | <img src="docs/previews/action-draw.gif" width="136" alt="Drawing" /> | <img src="docs/previews/action-summon.gif" width="136" alt="Summoning Clones" /> | <img src="docs/previews/action-compact.gif" width="136" alt="Compacting" /> | <img src="docs/previews/action-bg.gif" width="136" alt="Background Tasks" /> |
-| **Drawing** (`generate_image`)<br/>Nano Banana canvas painting | **Summoning** (`invoke_subagent`)<br/>Hand-seal clone summon | **Compacting** (`/compact`)<br/>Packing memory stack | **Background Tasks**<br/>Conducting parallel jobs |
-| <img src="docs/previews/action-spin.gif" width="136" alt="360° Transformation" /> | <img src="docs/previews/action-run.gif" width="136" alt="Patrol Run" /> | <img src="docs/previews/action-celebrate.gif" width="136" alt="Celebrate" /> | <img src="docs/previews/action-sonnet-coding.gif" width="136" alt="Claude Coding" /> |
-| **Role Handoff**<br/>Sailor-style 360° spin transform | **Idle Patrol**<br/>20-frame silky run cycle | **All Done** (`Stop`)<br/>Victory cheer jump | **Multi-Persona Sync**<br/>Every model has full custom art |
+| **Drawing** (`generate_image`)<br/>Nano Banana 🍌 paw-painting | **Summoning** (`invoke_subagent`)<br/>Feline ninja-crouch clone seal | **Compacting** (`/compact`)<br/>Kneading 512K memory cube | **Background Tasks**<br/>Batting floating 4-color orbs |
+| <img src="docs/previews/action-goal.gif" width="136" alt="Goal Mode" /> | <img src="docs/previews/action-spin.gif" width="136" alt="360° Transformation" /> | <img src="docs/previews/action-celebrate.gif" width="136" alt="Celebrate" /> | <img src="docs/previews/action-sonnet-coding.gif" width="136" alt="Claude Coding" /> |
+| **Goal Mode** (`/goal`)<br/>Hachimaki marathon sprint | **Role Handoff**<br/>Sailor-style 360° spin transform | **All Done** (`Stop`)<br/>Happy cat-pounce victory cheer | **Multi-Persona Sync**<br/>Claude Opus & Sonnet custom art |
 
 ---
 
@@ -61,23 +61,23 @@ Unlock **Star Commander** automatically whenever Orchestrator Planner mode takes
 ## Features
 
 - **100% Official Antigravity Plugin Spec** — Zero `app.asar` patching; survives client updates cleanly.
-- **6 Model-Matched Personas & Wardrobe**
-  - Automatic persona switching across **Gemini Neon, Carbon, Helium, Hydrogen** and **Claude Opus, Sonnet**.
+- **6 Model-Matched Personas & Full 6-Outfit Wardrobe (294 18-Frame Strips)**
+  - Automatic persona switching across **Gemini Neon, Carbon, Helium, Hydrogen** (heterochromatic catgirls with **Gemini 4-point star `✦`** headpieces) and **Claude Opus, Sonnet** (with **Claude starburst `✳`** headpieces).
   - **Star Commander** outfit activates automatically in Orchestrator Planner mode with a 360° Sailor-style spin transformation (`handoff_commander` / `handoff_executor`).
-  - **4 Festival Outfits** included: Christmas, Spring Koi, Mid-Autumn, and Halloween (auto-switch or manual preview).
-- **14 Real Hook-Driven Animations (No Blind Loops)**
-  - Driven directly by Antigravity lifecycle hooks (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`):
-  - `idle`, `thinking` (temperament-paced per model), `coding`, `reading` (downward-gaze page-flipping), `running` (hand-crank sewing table), `drawing`, `summoning` (subagent clones), `compacting`, `bg_tasks`, `handoff_commander`, `handoff_executor`, `celebrate`, `error`, and `sleepy`.
-  - Smooth 60 FPS canvas sprite rendering with head-locked stabilization.
+  - **4 Complete Festival Outfits** included: Christmas, Spring Koi, Mid-Autumn, and Halloween — all 6 characters × 7 core actions upgraded to full 18-frame Veo 3.1 animation strips (auto-switch by date or manual preview).
+- **15 Real Hook-Driven Animations (No Blind Loops)**
+  - Driven directly by Antigravity lifecycle hooks (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) and live `/goal` session detection:
+  - `idle`, `thinking` (temperament-paced per model), `coding`, `reading` (512K starlight codex), `running` (Gemini star-core wheel / Claude amber astrolabe), `drawing` (Nano Banana canvas), `summoning` (subagent clones), `compacting` (512K memory cube), `bg_tasks` (floating orbs), `goal` (`/goal` marathon mode), `handoff_commander`, `handoff_executor`, `celebrate`, `error`, and `sleepy`.
+  - Smooth 18-frame Veo 3.1 sprite strips + 32×32 WebGL Live2D feline mesh rig (subtle ear twitch, tail sway, breathing & interactive pet reactions).
 - **Real Telemetry Perch (Zero Fake Numbers)**
   - **Context bar**: Reads active session `transcript.jsonl` token usage with color transitions (75% honey gold, 90% sakura pink).
   - **5-hour & Weekly Quota**: Reads real `agy usage --json` quotas (45s cache, one-click manual refresh, live reset countdowns, and low-quota alerts).
   - **Multi-Session Switcher**: Click any active session in the detail card to pin/unpin or auto-follow.
 - **Two Companion Modes**
   1. **Native macOS Floating Desktop Overlay** (`overlay/HajimiOverlay.swift`): Transparent click-through desktop pet that tracks your Antigravity window (or stays always-on-top), remembers its dragged position, collapses into a tiny `✦` star orb, and includes a menu bar controller.
-  2. **Official MCP App Sidebar Stage** (`server/hajimi_mcp.py`): Embedded directly in Antigravity's sidebar with a full 6-persona × 14-action interactive gallery.
-- **Dual-Mode Watercolor Starlight Themes**
-  - Dark (`themes/hajimi-starlight-dark.json`) and Light (`themes/hajimi-starlight-light.json`) themes with soft falling stardust chat-column wallpapers that never obscure queued messages.
+  2. **Official MCP App Sidebar Stage** (`server/hajimi_mcp.py`): Embedded directly in Antigravity's sidebar with a full 6-persona × 15-action interactive gallery (90 live animations across all 6 outfits).
+- **Dual-Mode Living Responsive SVG Starlight Themes (WCAG AA Verified)**
+  - Dark (`themes/hajimi-starlight-dark.json`) and Light (`themes/hajimi-starlight-light.json`) themes with pure-CSS animated living SVG wallpapers (`assets/{chat,home}-{dark,light}.svg`) featuring ultrawide edge pinning, narrow-pane soft fade masks, twinkling 4-point Gemini stars, `prefers-reduced-motion` support, and automated WCAG AA (`>= 4.5:1`) contrast verification.
 - **Full Bilingual Localization** — English (default) and Simplified Chinese (`EN` / `中文`), toggleable with one click.
 
 ---

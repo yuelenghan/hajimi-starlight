@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Google Antigravity 桌面状态伴侣宠物 + 双模式星夜水彩主题插件</strong><br/>
-  6 款按模型自动切换的角色形象 · 14 种真实 Hook 驱动丝滑动画 · 真实上下文与 5h/周配额监测 · macOS 原生透明悬浮挂件 + 侧边栏图鉴舞台 · 中英文一键切换
+  6 款按模型自动切换的角色形象 · 15 种真实 Hook 驱动 18 帧 Veo 3.1 丝滑动画（含 `/goal` 模式）· 6 套完整服装（294 条动画条带）· 响应式动态 SVG 壁纸 · 真实上下文与 5h/周配额监测 · macOS 原生透明悬浮挂件 + 侧边栏图鉴舞台 · 中英文一键切换
 </p>
 
 <p align="center">
@@ -36,15 +36,15 @@
 
 ## 实时动画效果预览
 
-每一个动作都由 **Antigravity 官方生命周期 Hook** 实时驱动（拒绝机械死循环），6 位角色均拥有各自完整的专属高帧率动画：
+每一个动作都由 **Antigravity 官方生命周期 Hook** 实时驱动（拒绝机械死循环），6 位角色均拥有各自完整的 18 帧 Veo 3.1 + 32×32 WebGL 网格动画（4 位哈基米全员佩戴 **Gemini 四角星 `✦`** 头饰，2 位 Claude 角色全员佩戴 **Claude 星芒 `✳`** 头饰）：
 
 | <img src="docs/previews/action-coding.gif" width="136" alt="写代码" /> | <img src="docs/previews/action-read.gif" width="136" alt="查文件" /> | <img src="docs/previews/action-sew.gif" width="136" alt="运行任务" /> | <img src="docs/previews/action-think.gif" width="136" alt="思考中" /> |
 | :---: | :---: | :---: | :---: |
-| **写代码**（`edit_file`）<br/>双手敲击笔记本 | **查文件**（`read_file`）<br/>低头亲手翻书查找 | **运行任务**（`run_command`）<br/>手摇缝纫机桌狂踩 | **思考中**（`PreInvocation`）<br/>按模型脾气节奏推演 |
+| **写代码**（`edit_file`）<br/>猫爪轻敲星光笔记本 | **查文件**（`read_file`）<br/>亲手翻阅 512K 星光典籍 | **运行任务**（`run_command`）<br/>猫爪拨动 Gemini ✦ 星核轮盘 | **思考中**（`PreInvocation`）<br/>按模型脾气节奏推演 |
 | <img src="docs/previews/action-draw.gif" width="136" alt="画图中" /> | <img src="docs/previews/action-summon.gif" width="136" alt="召唤分身" /> | <img src="docs/previews/action-compact.gif" width="136" alt="压缩记忆" /> | <img src="docs/previews/action-bg.gif" width="136" alt="后台任务" /> |
-| **画图中**（`generate_image`）<br/>香蕉画笔挥毫创作 | **召唤分身**（`invoke_subagent`）<br/>结印召唤并行子代理 | **压缩记忆**（`/compact`）<br/>打包整理上下文 | **后台任务**<br/>看管多任务并行指挥 |
-| <img src="docs/previews/action-spin.gif" width="136" alt="转圈变身" /> | <img src="docs/previews/action-run.gif" width="136" alt="巡逻奔跑" /> | <img src="docs/previews/action-celebrate.gif" width="136" alt="任务完成" /> | <img src="docs/previews/action-sonnet-coding.gif" width="136" alt="全角色定制" /> |
-| **指挥官/执行者交接**<br/>美少女战士式 360° 转圈变身 | **空闲小巡逻**<br/>20 帧丝滑跑动循环 | **全部完成**（`Stop`）<br/>开心起跳欢呼庆祝 | **全角色独立绘制**<br/>每位模型角色都有全套动作 |
+| **画图中**（`generate_image`）<br/>Nano Banana 🍌 香蕉画笔挥毫 | **召唤分身**（`invoke_subagent`）<br/>猫系忍术结印召唤并行分身 | **压缩记忆**（`/compact`）<br/>猫爪揉压 512K 星光记忆块 | **后台任务**<br/>轻拍悬浮四色任务星光球 |
+| <img src="docs/previews/action-goal.gif" width="136" alt="目标模式" /> | <img src="docs/previews/action-spin.gif" width="136" alt="转圈变身" /> | <img src="docs/previews/action-celebrate.gif" width="136" alt="任务完成" /> | <img src="docs/previews/action-sonnet-coding.gif" width="136" alt="全角色定制" /> |
+| **目标模式**（`/goal`）<br/>头带必胜发带马拉松攻坚 | **指挥官/执行者交接**<br/>美少女战士式 360° 转圈变身 | **全部完成**（`Stop`）<br/>开心猫扑欢呼庆祝 | **全角色独立绘制**<br/>Claude Opus & Sonnet 专属动画 |
 
 ---
 
@@ -61,22 +61,22 @@ Orchestrator 规划模式下自动换装 **星夜统帅装（Commander）**，�
 ## 核心特性
 
 - **100% 遵循 Antigravity 官方插件规范**：零 `app.asar` 修改，不影响客户端升级。
-- **6 款模型定制角色 + 星夜衣橱**
-  - 自动匹配 **Gemini Neon / Carbon / Helium / Hydrogen** 与 **Claude Opus / Sonnet**。
+- **6 款模型定制角色 + 全 6 套星夜衣橱（294 条 18 帧动画条带）**
+  - 自动匹配 **Gemini Neon / Carbon / Helium / Hydrogen**（异色瞳猫娘 + **Gemini 四角星 `✦`** 头饰）与 **Claude Opus / Sonnet**（**Claude 星芒 `✳`** 头饰）。
   - **星夜统帅装（Commander）**：在 Orchestrator 规划模式自动触发美少女战士式 360° 转圈变身。
-  - 内置 **4 套节日限定服装**：圣诞星夜装、新春锦鲤装、月华桂影装（中秋）、星夜魔女装（万圣节）。
-- **14 种真实运行状态动画（拒绝盲目循环）**
-  - 由 Antigravity 生命周期 Hook 实时驱动：`idle`（待机）、`thinking`（按模型脾气节奏思考）、`coding`（双手敲键盘）、`reading`（低头亲手翻书）、`running`（手摇缝纫机桌）、`drawing`（香蕉画笔画图）、`summoning`（结印召唤并行分身）、`compacting`（整理压缩上下文）、`bg_tasks`（看管后台任务）、`handoff_commander` / `handoff_executor`（360° 转圈变身）、`celebrate`（完成欢呼）、`error`（流汗提醒）、`sleepy`（空闲打瞌睡）。
-  - 60 FPS 丝滑 Canvas 渲染与头部锁定防抖。
+  - 内置 **4 套完整节日限定服装**：圣诞星夜装、新春锦鲤装、月华桂影装（中秋）、星夜魔女装（万圣节），全员 6 角色 × 7 大核心动作均为独立 18 帧 Veo 3.1 丝滑动画。
+- **15 种真实运行状态动画（拒绝盲目循环）**
+  - 由 Antigravity 生命周期 Hook 及 `/goal` 会话实时驱动：`idle`（待机）、`thinking`（按模型脾气节奏思考）、`coding`（猫爪敲星光笔记本）、`reading`（翻阅 512K 星光典籍）、`running`（Gemini 星核轮盘 / Claude 琥珀金星盘）、`drawing`（Nano Banana 香蕉画笔）、`summoning`（猫系结印召唤并行分身）、`compacting`（揉压 512K 记忆块）、`bg_tasks`（轻拍悬浮任务星光球）、`goal`（`/goal` 目标攻坚模式）、`handoff_commander` / `handoff_executor`（360° 转圈变身）、`celebrate`（完成欢呼）、`error`（炸毛提醒）、`sleepy`（呼噜打瞌睡）。
+  - 18 帧 Veo 3.1 条带 + 32×32 WebGL 网格动态骨骼渲染（耳尖轻颤、尾羽摇摆、呼吸起伏与抚摸交互）。
 - **「星光栖息底座」真实配额遥测（零伪造数据）**
   - **上下文光带**：读取活跃会话 `transcript.jsonl` 实时 token 用量（75% 蜂蜜金、90% 樱花粉）。
   - **5h & 周配额**：读取官方 `agy usage --json`（45 秒缓存，支持手动刷新、实时倒计时与低配额提醒）。
   - **多会话切换**：详情卡列出活跃会话，支持点选锁定或自动跟随。
 - **双伴侣形态**
   1. **macOS 原生透明悬浮挂件**（`overlay/HajimiOverlay.swift`）：自动跟随 Antigravity 窗口，支持直接拖动宠物或三指拖动，空白处点击穿透，可切换全局置顶或收起为 `✦` 小星光球，附带菜单栏控制。
-  2. **官方 MCP 侧边栏舞台**（`server/hajimi_mcp.py`）：原生嵌入 Antigravity 侧边栏，内置 6 角色 × 14 动作完整交互图鉴。
-- **双模式星夜水彩主题**
-  - 深色（`themes/hajimi-starlight-dark.json`）与浅色（`themes/hajimi-starlight-light.json`）自动适配，聊天气泡区采用柔和星尘飘落壁纸，不遮挡排队消息与输入框。
+  2. **官方 MCP 侧边栏舞台**（`server/hajimi_mcp.py`）：原生嵌入 Antigravity 侧边栏，内置 6 角色 × 15 动作完整交互图鉴（90 个实时动画，支持 6 套服装一键切换）。
+- **双模式响应式动态 SVG 星夜主题（通过 WCAG AA 校验）**
+  - 深色（`themes/hajimi-starlight-dark.json`）与浅色（`themes/hajimi-starlight-light.json`）自动适配，配备纯 CSS 驱动的响应式动态 SVG 壁纸（`assets/{chat,home}-{dark,light}.svg`）：超宽屏两侧锚定、窄屏渐变遮罩自动退隐、四角星微光与 `prefers-reduced-motion` 适配，全部配色均通过 WCAG AA（`>= 4.5:1`）对比度自动化校验。
 - **完整中英双语**：默认英文，支持一键切换简体中文 / English。
 
 ---
