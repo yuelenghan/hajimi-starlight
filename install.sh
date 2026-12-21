@@ -15,6 +15,7 @@ if [[ "$(cd "${SRC_DIR}" && pwd -P)" != "$(cd "${TARGET_DIR}" && pwd -P)" ]]; th
     --exclude='.git' \
     --exclude='.data' \
     --exclude='.venv' \
+    --exclude='AGENTS.md' \
     --exclude='bin' \
     --exclude='docs' \
     --exclude='tests' \
@@ -28,6 +29,7 @@ if [[ "$(cd "${SRC_DIR}" && pwd -P)" != "$(cd "${TARGET_DIR}" && pwd -P)" ]]; th
     "${SRC_DIR}/" "${TARGET_DIR}/"
   # Prune previously installed dev/doc/source-PNG artifacts (preserves .venv, .data, bin)
   rm -rf \
+    "${TARGET_DIR}/AGENTS.md" \
     "${TARGET_DIR}/docs" \
     "${TARGET_DIR}/tests" \
     "${TARGET_DIR}/ui-src" \
