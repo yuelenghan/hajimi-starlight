@@ -3062,7 +3062,7 @@ export function createPetWidget(
       }
       const base = assetBase || '../assets/pet/';
       const el = document.createElement('script');
-      el.src = `${base}festivals/${fid}.js?v=834`;
+      el.src = `${base}festivals/${fid}.js?v=840`;
       el.async = true;
       el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
       el.onerror = () => resolve(null);
@@ -3467,14 +3467,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=834`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=834`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=840`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=840`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=834`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=834`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=840`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=840`;
     }
     return entry;
   }

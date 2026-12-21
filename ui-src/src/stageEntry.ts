@@ -63,7 +63,7 @@ const GALLERY_ACTIONS: GalleryActionDef[] = [
   { mood: 'sleepy', spriteKey: 'sleep', fx: 'Z' },
 ];
 
-const STAGE_VERSION = 'v8.3.4';
+const STAGE_VERSION = 'v8.4.0';
 const WARDROBE_MODES: OutfitMode[] = ['auto', 'normal', 'commander', 'christmas', 'spring', 'midautumn', 'halloween'];
 
 let currentLang: Lang = DEFAULT_LANG;
@@ -318,7 +318,7 @@ const pet = createPetWidget(document.getElementById('petMount')!, {
         return;
       }
       const el = document.createElement('script');
-      el.src = `../assets/pet/festivals/${fid}.js?v=834`;
+      el.src = `../assets/pet/festivals/${fid}.js?v=840`;
       el.async = true;
       el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
       el.onerror = () => resolve(null);
@@ -533,8 +533,8 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   stageStripCache.set(key, entry);
   if (isFile) {
     im.src = useFest
-      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=834`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=834`;
+      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=840`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=840`;
   } else {
     loadMcp();
   }
@@ -1357,7 +1357,7 @@ btnRefresh.addEventListener('click', () => {
 applyStageLang();
 startGalleryTicker();
 
-const app = new App({ name: 'Hajimi Starlight Companion', version: '8.3.4' }, {});
+const app = new App({ name: 'Hajimi Starlight Companion', version: '8.4.0' }, {});
 app.ontoolinput = () => {};
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {

@@ -190,12 +190,12 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertNotIn("strips/neon/think.webp", install_sh)
 
-        # Verify all 6 personas x 14 daily actions + 4 non-daily outfits (commander, christmas, spring, midautumn) x 7 actions
+        # Verify ALL 6 outfits: 6 personas x 14 daily actions (84) + 5 non-daily outfits x 6 personas x 7 actions (210) = 294 strips
         for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
             for act in ("idle", "think", "coding", "read", "sew", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "sleepy", "error"):
                 sp = REPO_ROOT / "assets/pet/strips" / pid / f"{act}.webp"
                 self.assertTrue(sp.is_file() and sp.stat().st_size > 40_000, f"missing/tiny strip {pid}/{act}")
-            for outfit in ("commander", "christmas", "spring", "midautumn"):
+            for outfit in ("commander", "christmas", "spring", "midautumn", "halloween"):
                 for act in ("sew", "coding", "read", "think", "compact", "bg", "draw"):
                     csp = REPO_ROOT / "assets/pet/strips" / outfit / pid / f"{act}.webp"
                     self.assertTrue(csp.is_file() and csp.stat().st_size > 40_000, f"missing/tiny {outfit} strip {pid}/{act}")
@@ -450,6 +450,46 @@ class TestThemeContrastAndLivingWallpapers(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertFalse(telemetry._detect_goal_mode_from_transcript(tr))
+
+    def test_bg_task_scanner_prunes_fired_timers_and_reconciles_list(self) -> None:
+        cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
+        with tempfile.TemporaryDirectory() as td:
+            tr = Path(td) / "transcript.jsonl"
+            lines = [
+                json.dumps({
+                    "type": "PLANNER_RESPONSE", "step_index": 10,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"toolSummary": "Build app"}},
+                        {"name": "schedule", "args": {"DurationSeconds": 60, "Prompt": "Check build"}},
+                    ],
+                }),
+                json.dumps({
+                    "type": "GENERIC", "step_index": 11, "status": "RUNNING", "created_at": now_iso,
+                    "content": f"Tool is running as a background task with task id: {cid}/task-11",
+                }),
+                json.dumps({
+                    "type": "GENERIC", "step_index": 12, "status": "RUNNING", "created_at": now_iso,
+                    "content": f"Tool is running as a background task with task id: {cid}/task-12",
+                }),
+                # Timer fires -> must be removed from active BG tasks!
+                json.dumps({
+                    "type": "SYSTEM_MESSAGE", "step_index": 13,
+                    "content": f"[Message] timestamp={now_iso} sender={cid}/task-12 priority=HIGH content=Check build",
+                }),
+            ]
+            tr.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tasks, _ = telemetry._extract_bg_tasks_from_transcript(tr, {})
+            self.assertEqual([t["taskId"] for t in tasks], [f"{cid}/task-11"])
+
+            # Authoritative manage_task(list) returning 0 clears all remaining
+            lines.append(json.dumps({
+                "type": "GENERIC", "step_index": 14,
+                "content": "You have 0 background task(s) currently running.",
+            }))
+            tr.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tasks2, _ = telemetry._extract_bg_tasks_from_transcript(tr, {})
+            self.assertEqual(tasks2, [])
 
 
 if __name__ == "__main__":
