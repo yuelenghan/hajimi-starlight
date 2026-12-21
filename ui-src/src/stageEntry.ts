@@ -62,7 +62,7 @@ const GALLERY_ACTIONS: GalleryActionDef[] = [
   { mood: 'sleepy', spriteKey: 'sleep', fx: 'Z' },
 ];
 
-const STAGE_VERSION = 'v8.3.1';
+const STAGE_VERSION = 'v8.3.2';
 const WARDROBE_MODES: OutfitMode[] = ['auto', 'normal', 'commander', 'christmas', 'spring', 'midautumn', 'halloween'];
 
 let currentLang: Lang = DEFAULT_LANG;
@@ -1354,7 +1354,7 @@ btnRefresh.addEventListener('click', () => {
 applyStageLang();
 startGalleryTicker();
 
-const app = new App({ name: 'Hajimi Starlight Companion', version: '8.3.1' }, {});
+const app = new App({ name: 'Hajimi Starlight Companion', version: '8.3.2' }, {});
 app.ontoolinput = () => {};
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {
