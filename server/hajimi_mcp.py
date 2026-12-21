@@ -242,13 +242,15 @@ def get_hajimi_strip(personaId: str, actionKey: str, festivalId: str = "normal")
     fid = str(festivalId or "normal").strip().lower()
     valid_p = {"neon", "carbon", "helium", "hydrogen", "opus", "sonnet"}
     valid_a = {"idle", "sleepy", "error", "coding", "read", "sew", "think", "draw", "compact", "bg", "summon", "celebrate", "greet", "blink", "run", "spin"}
+    valid_f = {"commander", "christmas", "spring", "midautumn", "halloween"}
+    fest_actions = {"read", "sew", "bg", "coding", "draw", "think", "compact"}
     if pid not in valid_p or act not in valid_a:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="invalid")],
             structuredContent={"dataUri": None},
         )
-    if fid == "commander" and act in {"read", "sew", "bg", "coding", "draw"}:
-        sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / "commander" / pid / f"{act}.webp"
+    if fid in valid_f and act in fest_actions:
+        sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / fid / pid / f"{act}.webp"
     else:
         sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / pid / f"{act}.webp"
     if not sp.is_file():

@@ -190,11 +190,14 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertNotIn("strips/neon/think.webp", install_sh)
 
-        # Verify all 6 personas x 13 core actions exist as 18-frame WebP strips
+        # Verify all 6 personas x 13 core daily actions + 7 Star Commander actions exist as 18-frame WebP strips
         for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
             for act in ("idle", "think", "coding", "read", "sew", "draw", "compact", "bg", "summon", "celebrate", "greet", "sleepy", "error"):
                 sp = REPO_ROOT / "assets/pet/strips" / pid / f"{act}.webp"
                 self.assertTrue(sp.is_file() and sp.stat().st_size > 40_000, f"missing/tiny strip {pid}/{act}")
+            for act in ("sew", "coding", "read", "think", "compact", "bg", "draw"):
+                csp = REPO_ROOT / "assets/pet/strips/commander" / pid / f"{act}.webp"
+                self.assertTrue(csp.is_file() and csp.stat().st_size > 40_000, f"missing/tiny commander strip {pid}/{act}")
 
         # Ensure rebuilt bundles exist and are non-empty
         self.assertGreater((REPO_ROOT / "ui/overlay.html").stat().st_size, 500_000)

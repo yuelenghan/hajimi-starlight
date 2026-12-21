@@ -3383,15 +3383,17 @@ export function createPetWidget(
     celebrate: 18, greet: 18, blink: 10, run: 20, spin: 16,
   };
 
-  const COMMANDER_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw']);
+  const FESTIVAL_STRIP_OUTFITS = new Set<FestivalId>(['commander', 'christmas', 'spring', 'midautumn', 'halloween']);
+  const FESTIVAL_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw', 'think', 'compact']);
 
   function getStripFor(pid: PersonaId, actionKey: string, forceBase = false): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
     if (!assetBase && !opts?.loadStripUri) return null;
     const defaultCols = STRIP_COLS_BY_ACTION[actionKey];
     if (!defaultCols) return null;
-    const useFest = !forceBase && currentFestival === 'commander' && COMMANDER_STRIP_ACTIONS.has(actionKey);
+    const useFest = !forceBase && FESTIVAL_STRIP_OUTFITS.has(currentFestival) && FESTIVAL_STRIP_ACTIONS.has(actionKey);
     if (!forceBase && !useFest && currentFestival !== 'normal' && actionKey !== 'spin') return null;
-    const key = useFest ? `commander:${pid}:${actionKey}` : `${pid}:${actionKey}`;
+    const festId: FestivalId = useFest ? currentFestival : 'normal';
+    const key = useFest ? `${festId}:${pid}:${actionKey}` : `${pid}:${actionKey}`;
     const existing = stripCache.get(key);
     if (existing) {
       // Refresh LRU recency
@@ -3429,7 +3431,7 @@ export function createPetWidget(
         return;
       }
       triedMcp = true;
-      void opts.loadStripUri(pid, actionKey, useFest ? 'commander' : 'normal').then((uri) => {
+      void opts.loadStripUri(pid, actionKey, festId).then((uri) => {
         if (uri) {
           im.src = uri;
         } else {
@@ -3452,14 +3454,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=820`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=820`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=830`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=830`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=820`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=820`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=830`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=830`;
     }
     return entry;
   }
@@ -4526,7 +4528,12 @@ export function createPetWidget(
       }
       case 'drawing': {
         if (currentFestival !== 'normal' && fPack) {
-          // Single coherent pose (Commander uses 12-frame smooth draw.webp; holiday uses 60fps WebGL mesh breathing!)
+          if (fPack.draw1 && fPack.draw2) {
+            return { beat: 'drawing', frames: [fPack.draw1, fPack.draw2], frameMs: t.drawMs, forceBase: false };
+          }
+          if (fPack.draw1) {
+            return { beat: 'drawing', frames: [fPack.draw1], frameMs: t.drawMs, forceBase: false };
+          }
           return { beat: 'drawing', frames: [fPack.greet || openIdle], frameMs: t.drawMs, forceBase: false };
         }
         const dFrames = [base.draw1 || base.read1 || openIdle, base.draw2 || base.greet || openIdle].filter(Boolean) as string[];
@@ -4534,8 +4541,12 @@ export function createPetWidget(
       }
       case 'bg_tasks': {
         if (currentFestival !== 'normal' && fPack) {
-          // Single coherent commanding pose (Commander uses 12-frame smooth bg.webp; holiday uses 60fps WebGL mesh!)
-          // NEVER alternate between standing salute and sitting laptop!
+          if (fPack.bg1 && fPack.bg2) {
+            return { beat: 'bg_tasks', frames: [fPack.bg1, fPack.bg2], frameMs: t.bgMs, forceBase: false };
+          }
+          if (fPack.bg1) {
+            return { beat: 'bg_tasks', frames: [fPack.bg1], frameMs: t.bgMs, forceBase: false };
+          }
           return { beat: 'bg_tasks', frames: [fPack.greet || openIdle], frameMs: t.bgMs, forceBase: false };
         }
         const bFrames = [base.bg1 || base.greet || base.wink, base.bg2 || base.read1 || base.think1].filter(Boolean) as string[];

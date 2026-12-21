@@ -62,7 +62,7 @@ const GALLERY_ACTIONS: GalleryActionDef[] = [
   { mood: 'sleepy', spriteKey: 'sleep', fx: 'Z' },
 ];
 
-const STAGE_VERSION = 'v8.2.1';
+const STAGE_VERSION = 'v8.3.0';
 const WARDROBE_MODES: OutfitMode[] = ['auto', 'normal', 'commander', 'christmas', 'spring', 'midautumn', 'halloween'];
 
 let currentLang: Lang = DEFAULT_LANG;
@@ -338,6 +338,10 @@ const pet = createPetWidget(document.getElementById('petMount')!, {
     activeFestivalPack = pack;
     refreshAllGallerySprites();
     updateWardrobeButtons();
+    for (const item of runTileImgs) {
+      if (item.visible && item.stripAction) getStageStrip(item.persona, item.stripAction);
+    }
+    startGalleryTicker();
   },
 });
 
@@ -469,12 +473,14 @@ function fetchStripUriViaMcp(pid: PersonaId, actionKey: string, fid: FestivalId)
   return p;
 }
 
-const COMMANDER_STAGE_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw']);
+const FESTIVAL_STAGE_STRIP_OUTFITS = new Set<FestivalId>(['commander', 'christmas', 'spring', 'midautumn', 'halloween']);
+const FESTIVAL_STAGE_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw', 'think', 'compact']);
 
 function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
-  const useCmd = activeFestival === 'commander' && COMMANDER_STAGE_STRIP_ACTIONS.has(actionKey);
-  if (activeFestival !== 'normal' && !useCmd) return null;
-  const key = useCmd ? `commander:${pid}:${actionKey}` : `${pid}:${actionKey}`;
+  const useFest = FESTIVAL_STAGE_STRIP_OUTFITS.has(activeFestival) && FESTIVAL_STAGE_STRIP_ACTIONS.has(actionKey);
+  if (activeFestival !== 'normal' && !useFest) return null;
+  const festId: FestivalId = useFest ? activeFestival : 'normal';
+  const key = useFest ? `${festId}:${pid}:${actionKey}` : `${pid}:${actionKey}`;
   const hit = stageStripCache.get(key);
   if (hit) {
     stageStripCache.delete(key);
@@ -513,7 +519,7 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
       return;
     }
     triedMcp = true;
-    void fetchStripUriViaMcp(pid, actionKey, useCmd ? 'commander' : 'normal').then((uri) => {
+    void fetchStripUriViaMcp(pid, actionKey, festId).then((uri) => {
       if (uri) im.src = uri;
       else entry.failed = true;
     });
@@ -525,9 +531,9 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   im.onerror = () => loadMcp();
   stageStripCache.set(key, entry);
   if (isFile) {
-    im.src = useCmd
-      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=821`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=821`;
+    im.src = useFest
+      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=830`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=830`;
   } else {
     loadMcp();
   }
@@ -670,7 +676,7 @@ function refreshAllGallerySprites(): void {
       }
     } else if (entry.mood === 'bg_tasks') {
       entry.frames = (activeFestival !== 'normal' && fPack)
-        ? [fPack.greet || openIdle]
+        ? ((fPack.bg1 && fPack.bg2) ? [fPack.bg1, fPack.bg2] : [fPack.bg1 || fPack.greet || openIdle])
         : ([base.bg1, base.bg2].filter(Boolean) as string[]);
     } else if (entry.mood === 'celebrate') {
       entry.frames = [pack.jump, pack.cheer || pack.greet].filter(Boolean) as string[];
@@ -678,7 +684,7 @@ function refreshAllGallerySprites(): void {
       entry.frames = [pack.summon1, pack.summon2].filter(Boolean) as string[];
     } else if (entry.mood === 'drawing') {
       entry.frames = (activeFestival !== 'normal' && fPack)
-        ? [fPack.greet || openIdle]
+        ? ((fPack.draw1 && fPack.draw2) ? [fPack.draw1, fPack.draw2] : [fPack.draw1 || fPack.greet || openIdle])
         : ([base.draw1, base.draw2].filter(Boolean) as string[]);
     } else if (entry.mood === 'compacting') {
       entry.frames = [pack.compact1, pack.compact2].filter(Boolean) as string[];
@@ -961,7 +967,7 @@ function buildGallery(): void {
         } else if (act.mood === 'thinking') {
           const fPack = activeFestival !== 'normal' ? activeFestivalPack?.[pid] : null;
           let frames: string[];
-          const useThinkStrip = activeFestival === 'normal';
+          const useThinkStrip = activeFestival === 'normal' || FESTIVAL_STAGE_STRIP_OUTFITS.has(activeFestival);
           if (pid === 'neon') {
             frames = [(fPack?.think) ? fPack.think : (base.think1 || base.think || pack.wink)];
           } else if (fPack?.think1 && fPack?.think2) {
@@ -1342,7 +1348,7 @@ btnRefresh.addEventListener('click', () => {
 applyStageLang();
 startGalleryTicker();
 
-const app = new App({ name: 'Hajimi Starlight Companion', version: '8.2.1' }, {});
+const app = new App({ name: 'Hajimi Starlight Companion', version: '8.3.0' }, {});
 app.ontoolinput = () => {};
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {
