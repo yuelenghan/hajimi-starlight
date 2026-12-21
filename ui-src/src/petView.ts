@@ -3513,6 +3513,7 @@ export function createPetWidget(
   // 60 FPS Retina Canvas Renderer + Pre-Decoded Optical-Flow Strip Cache
   // =========================================================================
   const imgCache = new Map<string, HTMLImageElement>();
+  const MAX_STRIP_CACHE = 18;
   const stripCache = new Map<string, { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean }>();
   let clipRaf: number | null = null;
   let fpsRenderedFrames = 0;
@@ -3550,7 +3551,24 @@ export function createPetWidget(
     if (!forceBase && !useFest && currentFestival !== 'normal' && actionKey !== 'spin') return null;
     const key = useFest ? `commander:${pid}:${actionKey}` : `${pid}:${actionKey}`;
     const existing = stripCache.get(key);
-    if (existing) return existing;
+    if (existing) {
+      // Refresh LRU recency
+      stripCache.delete(key);
+      stripCache.set(key, existing);
+      return existing;
+    }
+    while (stripCache.size >= MAX_STRIP_CACHE) {
+      const oldestKey = stripCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldEntry = stripCache.get(oldestKey);
+      stripCache.delete(oldestKey);
+      if (oldEntry) {
+        oldEntry.ready = false;
+        oldEntry.img.onload = null;
+        oldEntry.img.onerror = null;
+        oldEntry.img.src = '';
+      }
+    }
     const im = new Image();
     im.decoding = 'async';
     const entry = { img: im, cols: defaultCols, cyclic: actionKey === 'run' || actionKey === 'spin', ready: false, failed: false };
@@ -3590,14 +3608,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=710`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=710`;
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=720`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=720`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=710`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=710`;
+        ? `${assetBase}strips/commander/${pid}/${actionKey}.webp?v=720`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=720`;
     }
     return entry;
   }

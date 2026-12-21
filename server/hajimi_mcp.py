@@ -203,13 +203,24 @@ def get_hajimi_festival_pack(festivalId: str) -> types.CallToolResult:
             content=[types.TextContent(type="text", text="invalid")],
             structuredContent={"festivalId": fid, "pack": None},
         )
-    pack_path = PLUGIN_ROOT / "assets" / "pet" / "festivals" / f"{fid}.json"
-    if not pack_path.is_file():
+    fest_dir = PLUGIN_ROOT / "assets" / "pet" / "festivals"
+    json_path = fest_dir / f"{fid}.json"
+    js_path = fest_dir / f"{fid}.js"
+    data = None
+    if json_path.is_file():
+        data = _json.loads(json_path.read_text(encoding="utf-8"))
+    elif js_path.is_file():
+        raw = js_path.read_text(encoding="utf-8").strip()
+        marker = f'["{fid}"]='
+        idx = raw.find(marker)
+        if idx != -1:
+            payload = raw[idx + len(marker):].strip().rstrip(";")
+            data = _json.loads(payload)
+    if data is None:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="missing")],
             structuredContent={"festivalId": fid, "pack": None},
         )
-    data = _json.loads(pack_path.read_text(encoding="utf-8"))
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=f"ok:{fid}")],
         structuredContent={"festivalId": fid, "pack": data},
