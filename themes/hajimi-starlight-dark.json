@@ -23,7 +23,7 @@
     "cardBorderStrong": "#C4B5FD66"
   },
   "syntax": {
-    "comment": "#7A82A8",
+    "comment": "#7E86AC",
     "punctuation": "#949CC2",
     "property": "#93C5FD",
     "deleted": "#FB7185",
@@ -44,14 +44,14 @@
   },
   "wallpapers": {
     "home": {
-      "src": "assets/home-wallpaper.webp",
+      "src": "assets/home-dark.svg",
       "rendering": "auto",
-      "opacity": 0.92
+      "opacity": 0.94
     },
     "chat": {
-      "src": "assets/chat-dark.webp",
+      "src": "assets/chat-dark.svg",
       "rendering": "auto",
-      "opacity": 0.85
+      "opacity": 0.92
     },
     "chatColumn": {
       "src": "assets/starlight-snow.svg",

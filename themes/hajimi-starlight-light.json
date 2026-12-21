@@ -44,14 +44,14 @@
   },
   "wallpapers": {
     "home": {
-      "src": "assets/chat-light.webp",
+      "src": "assets/home-light.svg",
       "rendering": "auto",
-      "opacity": 0.92
+      "opacity": 0.94
     },
     "chat": {
-      "src": "assets/chat-light.webp",
+      "src": "assets/chat-light.svg",
       "rendering": "auto",
-      "opacity": 0.88
+      "opacity": 0.92
     },
     "chatColumn": {
       "src": "assets/starlight-snow-light.svg",

@@ -190,14 +190,15 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertNotIn("strips/neon/think.webp", install_sh)
 
-        # Verify all 6 personas x 14 core daily actions (incl. goal) + 7 Star Commander actions exist as 18-frame WebP strips
+        # Verify all 6 personas x 14 daily actions + 4 non-daily outfits (commander, christmas, spring, midautumn) x 7 actions
         for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
             for act in ("idle", "think", "coding", "read", "sew", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "sleepy", "error"):
                 sp = REPO_ROOT / "assets/pet/strips" / pid / f"{act}.webp"
                 self.assertTrue(sp.is_file() and sp.stat().st_size > 40_000, f"missing/tiny strip {pid}/{act}")
-            for act in ("sew", "coding", "read", "think", "compact", "bg", "draw"):
-                csp = REPO_ROOT / "assets/pet/strips/commander" / pid / f"{act}.webp"
-                self.assertTrue(csp.is_file() and csp.stat().st_size > 40_000, f"missing/tiny commander strip {pid}/{act}")
+            for outfit in ("commander", "christmas", "spring", "midautumn"):
+                for act in ("sew", "coding", "read", "think", "compact", "bg", "draw"):
+                    csp = REPO_ROOT / "assets/pet/strips" / outfit / pid / f"{act}.webp"
+                    self.assertTrue(csp.is_file() and csp.stat().st_size > 40_000, f"missing/tiny {outfit} strip {pid}/{act}")
 
         # Ensure rebuilt bundles exist and are non-empty
         self.assertGreater((REPO_ROOT / "ui/overlay.html").stat().st_size, 500_000)
@@ -365,6 +366,90 @@ class TestMcpFestivalAndStripTools(unittest.TestCase):
 
         res_bad = hajimi_mcp.get_hajimi_strip("../etc", "read", "normal")
         self.assertIsNone(res_bad.structuredContent["dataUri"])
+
+
+class TestThemeContrastAndLivingWallpapers(unittest.TestCase):
+    @staticmethod
+    def _parse_hex(hex_str: str) -> tuple[tuple[int, int, int], float]:
+        h = hex_str.lstrip("#")
+        rgb = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+        alpha = int(h[6:8], 16) / 255.0 if len(h) == 8 else 1.0
+        return rgb, alpha
+
+    @staticmethod
+    def _blend(fg: tuple[int, int, int], bg: tuple[int, int, int], alpha: float) -> tuple[float, float, float]:
+        return tuple(fg[i] * alpha + bg[i] * (1.0 - alpha) for i in range(3))
+
+    @staticmethod
+    def _contrast(c1: tuple[float, float, float], c2: tuple[float, float, float]) -> float:
+        def lum(rgb: tuple[float, float, float]) -> float:
+            vals = []
+            for c in rgb:
+                s = c / 255.0
+                vals.append(s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4)
+            return 0.2126 * vals[0] + 0.7152 * vals[1] + 0.0722 * vals[2]
+
+        l1, l2 = lum(c1), lum(c2)
+        if l1 < l2:
+            l1, l2 = l2, l1
+        return (l1 + 0.05) / (l2 + 0.05)
+
+    def test_wcag_aa_contrast_and_living_svg_wallpapers(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        for fname in ("hajimi-starlight-dark.json", "hajimi-starlight-light.json"):
+            theme = json.loads((REPO_ROOT / "themes" / fname).read_text(encoding="utf-8"))
+            bg, _ = self._parse_hex(theme["seeds"]["background"])
+            card_raw, card_a = self._parse_hex(theme["seeds"]["cardStrong"])
+            card = self._blend(card_raw, bg, card_a)
+
+            # Primary button text contrast >= 4.5:1
+            p_rgb, _ = self._parse_hex(theme["seeds"]["primary"])
+            pf_rgb, _ = self._parse_hex(theme["seeds"]["primaryForeground"])
+            self.assertGreaterEqual(self._contrast(pf_rgb, p_rgb), 4.5, f"{fname} primaryForeground vs primary")
+
+            # Core foreground & semantic accent seeds >= 4.5:1 on both background and cardStrong
+            for key in ("foreground", "primary", "codeForeground", "link", "success", "warning", "error"):
+                rgb, alpha = self._parse_hex(theme["seeds"][key])
+                eff = self._blend(rgb, bg, alpha)
+                self.assertGreaterEqual(self._contrast(eff, bg), 4.5, f"{fname} seed.{key} vs bg")
+                self.assertGreaterEqual(self._contrast(eff, card), 4.5, f"{fname} seed.{key} vs cardStrong")
+
+            # Every syntax token >= 4.5:1 on both background and cardStrong
+            for tok, val in theme["syntax"].items():
+                rgb, _ = self._parse_hex(val)
+                self.assertGreaterEqual(self._contrast(rgb, bg), 4.5, f"{fname} syntax.{tok} vs bg")
+                self.assertGreaterEqual(self._contrast(rgb, card), 4.5, f"{fname} syntax.{tok} vs cardStrong")
+
+            # Wallpapers must exist, parse as valid XML SVGs, and honor prefers-reduced-motion
+            for slot in ("home", "chat", "chatColumn"):
+                src = theme["wallpapers"][slot]["src"]
+                self.assertTrue(src.endswith(".svg"), f"{fname} wallpapers.{slot} must be SVG: {src}")
+                wp_path = REPO_ROOT / src
+                self.assertTrue(wp_path.is_file(), f"missing wallpaper {wp_path}")
+                svg_text = wp_path.read_text(encoding="utf-8")
+                ET.fromstring(svg_text)
+                self.assertIn("prefers-reduced-motion", svg_text, f"{src} missing reduced-motion media query")
+                if slot == "chat":
+                    self.assertIn("min-aspect-ratio: 14/9", svg_text)
+                    self.assertIn("edgeMask", svg_text)
+
+    def test_goal_mode_transcript_detector_ignores_backticked_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tr = Path(td) / "transcript.jsonl"
+            tr.write_text(
+                json.dumps({"type": "USER_INPUT", "content": "<USER_REQUEST>/goal ship all 6 outfits</USER_REQUEST>"}) + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "content": "Will not emit `<!-- GOAL_COMPLETE -->` yet."}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(telemetry._detect_goal_mode_from_transcript(tr))
+
+            tr.write_text(
+                tr.read_text(encoding="utf-8")
+                + json.dumps({"type": "PLANNER_RESPONSE", "content": "All done!\n<!-- GOAL_COMPLETE -->"}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(telemetry._detect_goal_mode_from_transcript(tr))
 
 
 if __name__ == "__main__":
