@@ -62,6 +62,7 @@ const GALLERY_ACTIONS: GalleryActionDef[] = [
   { mood: 'sleepy', spriteKey: 'sleep', fx: 'Z' },
 ];
 
+const STAGE_VERSION = 'v8.2.1';
 const WARDROBE_MODES: OutfitMode[] = ['auto', 'normal', 'commander', 'christmas', 'spring', 'midautumn', 'halloween'];
 
 let currentLang: Lang = DEFAULT_LANG;
@@ -171,6 +172,7 @@ root.innerHTML = `
       <div class="hud-l">
         <span class="star">✦</span>
         <span class="title" id="stageTitle"></span>
+        <span class="badge" id="versionBadge">${STAGE_VERSION}</span>
         <span class="badge" id="badge"></span>
       </div>
       <div class="hud-r">
@@ -415,7 +417,7 @@ interface GalleryAnimTile {
 const runTileImgs: GalleryAnimTile[] = [];
 const tileElemToAnim = new WeakMap<Element, GalleryAnimTile>();
 let galleryObserver: IntersectionObserver | null = null;
-const MAX_STAGE_STRIP_CACHE = 24;
+const MAX_STAGE_STRIP_CACHE = 120;
 const stageStripCache = new Map<string, { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean }>();
 const mcpStripUriCache = new Map<string, Promise<string | null>>();
 let mcpStripInFlight = 0;
@@ -438,9 +440,13 @@ function fetchStripUriViaMcp(pid: PersonaId, actionKey: string, fid: FestivalId)
           .callServerTool({ name: 'get_hajimi_strip', arguments: { personaId: pid, actionKey, festivalId: fid } })
           .then((res) => {
             const sc = res?.structuredContent as { dataUri?: string | null } | undefined;
+            if (!sc?.dataUri) mcpStripUriCache.delete(key);
             resolve(sc?.dataUri || null);
           })
-          .catch(() => resolve(null))
+          .catch(() => {
+            mcpStripUriCache.delete(key);
+            resolve(null);
+          })
           .finally(() => {
             mcpStripInFlight = Math.max(0, mcpStripInFlight - 1);
             const next = mcpStripQueue.shift();
@@ -520,8 +526,8 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   stageStripCache.set(key, entry);
   if (isFile) {
     im.src = useCmd
-      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=820`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=820`;
+      ? `../assets/pet/strips/commander/${pid}/${actionKey}.webp?v=821`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=821`;
   } else {
     loadMcp();
   }
@@ -1336,7 +1342,7 @@ btnRefresh.addEventListener('click', () => {
 applyStageLang();
 startGalleryTicker();
 
-const app = new App({ name: 'Hajimi Starlight Companion', version: '6.4.0' }, {});
+const app = new App({ name: 'Hajimi Starlight Companion', version: '8.2.1' }, {});
 app.ontoolinput = () => {};
 app.ontoolresult = (result) => {
   if (result?.structuredContent) {
@@ -1383,6 +1389,14 @@ async function poll(): Promise<void> {
     canCallTools = Boolean(app.getHostCapabilities()?.serverTools);
     resolveMcpReady?.();
     if (canCallTools) {
+      // Clear any pre-connect failed entries and immediately warm visible gallery strips
+      for (const [k, v] of stageStripCache) {
+        if (v.failed) stageStripCache.delete(k);
+      }
+      for (const item of runTileImgs) {
+        if (item.visible && item.stripAction) getStageStrip(item.persona, item.stripAction);
+      }
+      startGalleryTicker();
       await poll();
       window.addEventListener('focus', () => void poll());
     }

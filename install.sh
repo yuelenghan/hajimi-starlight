@@ -21,7 +21,6 @@ if [[ "$(cd "${SRC_DIR}" && pwd -P)" != "$(cd "${TARGET_DIR}" && pwd -P)" ]]; th
     --exclude='ui-src' \
     --exclude='assets/pet/personas' \
     --exclude='assets/pet/*.png' \
-    --exclude='assets/pet/strips/neon/think.webp' \
     --exclude='assets/chat-wallpaper.svg' \
     --exclude='__pycache__' \
     --exclude='*.pyc' \
@@ -33,7 +32,6 @@ if [[ "$(cd "${SRC_DIR}" && pwd -P)" != "$(cd "${TARGET_DIR}" && pwd -P)" ]]; th
     "${TARGET_DIR}/tests" \
     "${TARGET_DIR}/ui-src" \
     "${TARGET_DIR}/assets/pet/personas" \
-    "${TARGET_DIR}/assets/pet/strips/neon/think.webp" \
     "${TARGET_DIR}/assets/chat-wallpaper.svg"
   rm -f "${TARGET_DIR}/assets/pet/"*.png
 fi

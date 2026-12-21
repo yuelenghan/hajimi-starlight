@@ -3351,7 +3351,7 @@ export function createPetWidget(
   // 60 FPS Retina Canvas Renderer + Pre-Decoded Optical-Flow Strip Cache
   // =========================================================================
   const imgCache = new Map<string, HTMLImageElement>();
-  const MAX_STRIP_CACHE = 18;
+  const MAX_STRIP_CACHE = 48;
   const stripCache = new Map<string, { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean }>();
   let clipRaf: number | null = null;
   let fpsRenderedFrames = 0;
@@ -3434,9 +3434,11 @@ export function createPetWidget(
           im.src = uri;
         } else {
           entry.failed = true;
+          stripCache.delete(key);
         }
       }).catch(() => {
         entry.failed = true;
+        stripCache.delete(key);
       });
     };
     im.onload = () => {
