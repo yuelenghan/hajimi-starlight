@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import fcntl
 import os
 import subprocess
 import sys
@@ -266,8 +267,38 @@ def get_hajimi_strip(personaId: str, actionKey: str, festivalId: str = "normal")
 _OVERLAY_PROC: subprocess.Popen[bytes] | None = None
 
 
-def _is_overlay_running() -> bool:
+def _is_overlay_lock_held(overlay_data_dir: Path) -> bool:
+    """Return True if a live hajimi-overlay holds overlay.lock via flock."""
+    lock_path = overlay_data_dir / "overlay.lock"
+    if not lock_path.is_file():
+        return False
+    fd = -1
+    try:
+        fd = os.open(str(lock_path), os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        return False
+    except Exception:
+        return False
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+
+
+def _is_overlay_running(overlay_data_dir: Path | None = None) -> bool:
     """Return True if a healthy hajimi-overlay is running (ignoring one whose owner already exited)."""
+    target_dir = overlay_data_dir or (DEFAULT_DATA_DIR if shared_io.is_cli_data_dir(DATA_DIR) else DATA_DIR)
+    if _is_overlay_lock_held(target_dir):
+        return True
     for attempt in range(6):
         try:
             res = subprocess.run(
@@ -301,7 +332,7 @@ def _is_overlay_running() -> bool:
                             owner_alive = False
                         except Exception:
                             pass
-                if owner_alive:
+                if owner_alive or _has_other_mcp_server_running():
                     return True
                 exiting_found = True
             if not exiting_found:
@@ -381,25 +412,51 @@ def _ensure_overlay_started() -> None:
     bin_path = PLUGIN_ROOT / "bin" / "hajimi-overlay"
     if not (bin_path.is_file() and os.access(bin_path, os.X_OK)):
         return
-    if _is_overlay_running():
-        return
+    launch_fd = -1
     try:
         overlay_data_dir = DEFAULT_DATA_DIR if shared_io.is_cli_data_dir(DATA_DIR) else DATA_DIR
         overlay_data_dir.mkdir(parents=True, exist_ok=True)
+        launch_lock = overlay_data_dir / "overlay.launch.lock"
+        launch_fd = os.open(
+            str(launch_lock),
+            os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0),
+            0o600,
+        )
+        fcntl.flock(launch_fd, fcntl.LOCK_EX)
+        if _is_overlay_running(overlay_data_dir):
+            return
         proc = subprocess.Popen(
             [str(bin_path), f"--plugin-root={PLUGIN_ROOT}", f"--data-dir={overlay_data_dir}", f"--owner-pid={os.getpid()}"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        _OVERLAY_PROC = proc
-        try:
-            (overlay_data_dir / "overlay.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
-        except Exception:
-            pass
-        atexit.register(_stop_owned_overlay)
+        for _ in range(15):
+            if _is_overlay_lock_held(overlay_data_dir) or proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        if proc.poll() is None:
+            _OVERLAY_PROC = proc
+            pid_file = overlay_data_dir / "overlay.pid"
+            try:
+                cur = pid_file.read_text(encoding="utf-8").strip() if pid_file.is_file() else ""
+                if cur != str(proc.pid):
+                    pid_file.write_text(f"{proc.pid}\n", encoding="utf-8")
+            except Exception:
+                pass
+            atexit.register(_stop_owned_overlay)
     except Exception:
         pass
+    finally:
+        if launch_fd >= 0:
+            try:
+                fcntl.flock(launch_fd, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                os.close(launch_fd)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -463,7 +463,8 @@ export const PET_SHARED_CSS = `
     transform: translateX(-50%) translateY(0) scale(1);
   }
   .pet-stage:not(.collapsed).has-clones .pet-bubble,
-  .pet-stage:not(.collapsed).has-bg-tasks .pet-bubble {
+  .pet-stage:not(.collapsed).has-bg-tasks .pet-bubble,
+  .pet-stage:not(.collapsed).has-goal .pet-bubble {
     bottom: 175px;
   }
   .pet-stage:not(.collapsed).has-bg-elevated .pet-bubble {
@@ -495,8 +496,8 @@ export const PET_SHARED_CSS = `
     animation: hjBubbleSwap 0.24s cubic-bezier(0.22, 1, 0.36, 1) 1;
   }
   @keyframes hjBubbleSwap {
-    0%   { opacity: 0.45; transform: translateX(calc(-50% + var(--card-shift-x, 0px))) translateY(3px) scale(0.96); }
-    100% { opacity: 1; transform: translateX(calc(-50% + var(--card-shift-x, 0px))) translateY(0) scale(1); }
+    0%   { opacity: 0.45; transform: translateX(-50%) translateY(3px) scale(0.96); }
+    100% { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
   }
 
   /* Living pixel-anime character anchor */
@@ -1296,16 +1297,20 @@ export const PET_SHARED_CSS = `
     display: flex;
     align-items: center;
     justify-content: center;
-    animation: hjBuddyFloat 3.1s ease-in-out infinite;
-    transform-origin: 50% 60%;
+    animation: hjBuddyFloat 3.4s ease-in-out infinite;
+    transform-origin: 50% 58%;
+    transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
   }
-  .pet-buddy-btn:hover .bf-wrap { transform: scale(1.12); }
-  .pet-buddy-btn:active .bf-wrap { transform: scale(0.92); }
+  .pet-buddy-btn:hover .bf-wrap { transform: scale(1.14) rotate(-8deg); }
+  .pet-buddy-btn:active .bf-wrap { transform: scale(0.90) rotate(6deg); }
+  .pet-buddy-btn:hover .bf-twinkles i { animation-duration: 1.5s; }
   .pet-buddy-svg {
     width: 34px;
     height: 34px;
     overflow: visible;
     pointer-events: none;
+    transform-origin: 24px 24px;
+    animation: hjStarBreathe 3.6s ease-in-out infinite;
     filter: drop-shadow(0 2px 4px rgba(8, 10, 26, 0.35));
     transition: filter 0.3s ease, transform 0.36s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.3s ease;
   }
@@ -1315,15 +1320,89 @@ export const PET_SHARED_CSS = `
     stroke-linejoin: round;
     stroke-linecap: round;
   }
+  .bf-inner-facet {
+    transform-origin: 24px 24px;
+    animation: hjStarFacet 2.8s ease-in-out infinite;
+    transition: opacity 0.25s ease;
+  }
+  .pet-buddy-btn.is-claude .bf-inner-facet,
+  .pet-buddy-btn.is-jelly .bf-inner-facet {
+    opacity: 0 !important;
+    animation: none;
+  }
+  .bf-claude-spokes {
+    transform-origin: 24px 24px;
+    animation: hjClaudeSpokesIdle 5.8s ease-in-out infinite;
+  }
+  .bf-glint {
+    transform-origin: 31px 14.5px;
+    opacity: 0;
+    animation: hjStarGlint 4.6s ease-in-out infinite;
+  }
+  .pet-buddy-btn.is-claude .bf-glint,
+  .pet-stage[data-mood="sleepy"] .bf-glint {
+    opacity: 0 !important;
+    animation: none;
+  }
+  .bf-spec {
+    transition: opacity 0.22s ease;
+  }
+  .pet-buddy-btn.is-claude .bf-spec {
+    opacity: 0.45;
+  }
+  .bf-face {
+    transform-origin: 24px 24px;
+    animation: hjBfFaceLook 7.2s ease-in-out infinite;
+  }
+  .pet-stage[data-mood="sleepy"] .bf-face,
+  .pet-stage[data-mood="error"] .bf-face {
+    animation: none;
+  }
+  .bf-cheeks {
+    opacity: 0;
+    transition: opacity 0.2s ease;
+  }
+  .pet-buddy-btn.face-happy .bf-cheeks,
+  .pet-buddy-btn.shy .bf-cheeks,
+  .pet-buddy-btn.trick-shimmer .bf-cheeks {
+    opacity: 0.72;
+  }
   .bf-eyes-happy, .bf-eyes-sleep, .bf-eyes-warn, .bf-sweat { opacity: 0; transition: opacity 0.16s ease; }
   .bf-eyes-normal { transform-origin: 24px 23.5px; animation: hjBfBlink 3.9s ease-in-out infinite; transition: opacity 0.16s ease; }
   .pet-buddy-btn.face-happy .bf-eyes-normal,
   .pet-buddy-btn.face-sleep .bf-eyes-normal,
-  .pet-buddy-btn.face-warn .bf-eyes-normal { opacity: 0; }
-  .pet-buddy-btn.face-happy .bf-eyes-happy { opacity: 1; }
+  .pet-buddy-btn.face-warn .bf-eyes-normal,
+  .pet-buddy-btn.trick-shimmer .bf-eyes-normal { opacity: 0; }
+  .pet-buddy-btn.face-happy .bf-eyes-happy,
+  .pet-buddy-btn.trick-shimmer .bf-eyes-happy { opacity: 1; }
   .pet-buddy-btn.face-sleep .bf-eyes-sleep { opacity: 1; }
   .pet-buddy-btn.face-warn .bf-eyes-warn,
   .pet-buddy-btn.face-warn .bf-sweat { opacity: 1; }
+  .bf-twinkles {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .bf-twinkles i {
+    position: absolute;
+    font-style: normal;
+    line-height: 1;
+    opacity: 0;
+    transform-origin: center;
+    animation: hjMiniTwinkle 3.2s ease-in-out infinite;
+  }
+  .bf-twinkles i:nth-child(1) { left: -4px; top: 2px; font-size: 7.5px; color: #60A5FA; animation-duration: 3.2s; animation-delay: 0s; }
+  .bf-twinkles i:nth-child(2) { left: 30px; top: -4px; font-size: 8.5px; color: #C4A7FF; animation-duration: 4.1s; animation-delay: 1.1s; }
+  .bf-twinkles i:nth-child(3) { left: 32px; top: 24px; font-size: 7px; color: #F6C177; animation-duration: 3.7s; animation-delay: 2.0s; }
+  .pet-buddy-btn.is-claude .bf-twinkles i:nth-child(1) { color: #EA9672; }
+  .pet-buddy-btn.is-claude .bf-twinkles i:nth-child(2) { color: #F6C177; }
+  .pet-buddy-btn.is-claude .bf-twinkles i:nth-child(3) { color: #FDE68A; }
+  .pet-stage[data-mood="sleepy"] .bf-twinkles i { opacity: 0.16; animation-duration: 6.4s; }
+  .pet-stage[data-beat="celebrate"] .bf-twinkles i,
+  .pet-stage[data-beat="summoning"] .bf-twinkles i,
+  .pet-stage[data-beat="goal"] .bf-twinkles i,
+  .pet-stage[data-beat="handoff_commander"] .bf-twinkles i,
+  .pet-stage[data-beat="handoff_executor"] .bf-twinkles i { animation-duration: 1.45s; }
   .bf-mini-hearts {
     position: absolute;
     inset: -10px -8px 0 -8px;
@@ -1345,34 +1424,78 @@ export const PET_SHARED_CSS = `
   .pet-buddy-btn.show-hearts .bf-mini-hearts i:nth-child(1) { animation: hjHeartRise 1.6s ease-out infinite; }
   .pet-buddy-btn.show-hearts .bf-mini-hearts i:nth-child(2) { animation: hjHeartRise 1.6s ease-out 0.65s infinite; }
 
-  /* Choreographed companion spots — always stay strictly OUTSIDE character's hand/laptop/slate zone (x >= +59px) */
+  /* Choreographed companion spots — always stay strictly OUTSIDE character's hand/laptop/slate zone (x >= +57px) */
   .pet-stage[data-beat="celebrate"] .pet-buddy-btn { transform: translate(-2px, -58px); }
-  .pet-stage[data-beat="celebrate"] .bf-wrap { animation: hjBuddyCheer 0.68s ease-in-out infinite; }
+  .pet-stage[data-beat="celebrate"] .bf-wrap { animation: hjBuddyCheer 0.72s ease-in-out infinite; }
+  .pet-stage[data-beat="celebrate"] .pet-buddy-btn.is-claude .bf-claude-spokes { animation: hjOrbitSpin 2.6s linear infinite; }
   .pet-stage[data-beat="coding"] .pet-buddy-btn { transform: translate(4px, -6px); }
   .pet-stage[data-beat="coding"] .bf-wrap { animation: hjBuddyType 0.44s ease-in-out infinite; }
+  .pet-stage[data-beat="coding"] .pet-buddy-svg { animation: hjStarTiltBeat 0.88s ease-in-out infinite; }
+  .pet-stage[data-beat="coding"] .pet-buddy-btn.is-claude .bf-claude-spokes { animation: hjClaudeSpokesWork 1.4s ease-in-out infinite; }
+  .pet-stage[data-beat="reading"] .pet-buddy-btn { transform: translate(3px, -16px); }
+  .pet-stage[data-beat="reading"] .bf-wrap { animation: hjBuddyRead 2.7s ease-in-out infinite; }
   .pet-stage[data-beat="sleepy"] .pet-buddy-btn { transform: translate(0px, 14px); }
+  .pet-stage[data-beat="sleepy"] .bf-wrap { animation: hjBuddySleep 4.6s ease-in-out infinite; }
   .pet-stage[data-beat="thinking"] .pet-buddy-btn { transform: translate(4px, -28px); }
+  .pet-stage[data-beat="thinking"] .bf-wrap { animation: hjBuddyThink 2.5s ease-in-out infinite; }
+  .pet-stage[data-beat="thinking"] .pet-buddy-btn.is-claude .bf-claude-spokes { animation: hjOrbitSpin 7.5s linear infinite; }
   .pet-stage[data-beat="running"] .pet-buddy-btn { transform: translate(4px, -12px); }
-  .pet-stage[data-beat="running"] .bf-wrap { animation: hjBuddyType 0.54s ease-in-out infinite; }
+  .pet-stage[data-beat="running"] .bf-wrap { animation: hjBuddyType 0.50s ease-in-out infinite; }
+  .pet-stage[data-beat="running"] .pet-buddy-svg { transform: rotate(7deg); }
   .pet-stage[data-beat="bg_tasks"] .pet-buddy-btn { transform: translate(4px, -10px); }
   .pet-stage[data-beat="bg_tasks"] .bf-wrap { animation: hjBuddyType 0.62s ease-in-out infinite; }
+  .pet-stage[data-beat="bg_tasks"] .bf-twinkles i { animation-duration: 2.0s; }
+  .pet-stage[data-beat="happy"] .pet-buddy-btn,
+  .pet-stage[data-beat="greet"] .pet-buddy-btn { transform: translate(2px, -20px); }
+  .pet-stage[data-beat="happy"] .bf-wrap,
+  .pet-stage[data-beat="greet"] .bf-wrap { animation: hjBuddyGreet 1.3s ease-in-out infinite; }
+  .pet-stage[data-beat="goal"] .pet-buddy-btn { transform: translate(3px, -22px); }
+  .pet-stage[data-beat="goal"] .bf-wrap { animation: hjBuddyGoal 1.8s ease-in-out infinite; }
+  .pet-stage[data-beat="goal"] .bf-inner-facet { animation-duration: 1.5s; }
+  .pet-stage[data-beat="compacting"] .pet-buddy-btn { transform: translate(4px, -14px); }
+  .pet-stage[data-beat="compacting"] .bf-wrap { animation: hjBuddyCompact 1.15s ease-in-out infinite; }
+  .pet-stage[data-beat="summoning"] .pet-buddy-btn { transform: translate(5px, -30px); }
+  .pet-stage[data-beat="summoning"] .bf-wrap { animation: hjBuddySummon 1.25s ease-in-out infinite; }
+  .pet-stage[data-beat="handoff_commander"] .bf-wrap,
+  .pet-stage[data-beat="handoff_executor"] .bf-wrap { animation: hjBuddyHandoff 0.95s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
 
   .buddy-ring {
     display: none !important;
   }
+  .pet-buddy-btn.trick-twirl .bf-wrap {
+    animation: hjTrickTwirl 1.05s cubic-bezier(0.22, 1, 0.36, 1) 1;
+  }
+  .pet-buddy-btn.trick-hop .bf-wrap {
+    animation: hjTrickHop 0.95s ease-in-out 1;
+  }
+  .pet-buddy-btn.trick-shimmer .pet-buddy-svg {
+    animation: hjTrickShimmer 1.05s ease-in-out 1;
+  }
+  .pet-buddy-btn.trick-shimmer .bf-glint {
+    animation: hjGlintBurst 0.9s ease-out 1;
+  }
+  .pet-buddy-btn.trick-peek .bf-wrap {
+    animation: hjTrickPeek 1.15s ease-in-out 1;
+  }
   .pet-buddy-btn.spinning .bf-wrap {
-    animation: hjMagicSpin 0.65s cubic-bezier(0.22, 1, 0.36, 1) 1;
+    animation: hjMagicSpin 0.68s cubic-bezier(0.22, 1, 0.36, 1) 1;
   }
   .pet-buddy-btn.bubble-muted .pet-buddy-svg {
     opacity: 0.80;
   }
 
+  .pet-stage[data-mood="error"] .bf-wrap,
+  .pet-stage[data-mood="surprised"] .bf-wrap {
+    animation: hjBuddyStartle 1.35s ease-in-out infinite;
+  }
+  .pet-stage[data-mood="quota_warn"] .bf-wrap {
+    animation: hjBuddyWarn 2.2s ease-in-out infinite;
+  }
   .pet-stage[data-mood="error"] .pet-buddy-svg,
   .pet-stage[data-mood="quota_warn"] .pet-buddy-svg {
     animation: hjWarnPulse 1.6s ease-in-out infinite;
   }
   .pet-stage[data-mood="sleepy"] .pet-buddy-btn { opacity: 0.78; }
-  .pet-stage[data-mood="sleepy"] .bf-wrap { animation-duration: 5.2s; }
 
   /* Starlight burst sparks & shy Easter-egg heart */
   .buddy-sparks { position: absolute; inset: 0; pointer-events: none; }
@@ -1388,10 +1511,20 @@ export const PET_SHARED_CSS = `
   .buddy-sparks i:nth-child(2) { color: #C4A7FF; font-size: 8px; }
   .buddy-sparks i:nth-child(3) { color: #60A5FA; font-size: 8px; }
   .buddy-sparks i:nth-child(4) { color: #8EEAC5; font-size: 9px; }
-  .pet-buddy-btn.burst .buddy-sparks i:nth-child(1) { animation: hjBurstTL 0.65s ease-out 1; }
-  .pet-buddy-btn.burst .buddy-sparks i:nth-child(2) { animation: hjBurstTR 0.65s ease-out 1; }
-  .pet-buddy-btn.burst .buddy-sparks i:nth-child(3) { animation: hjBurstBL 0.65s ease-out 1; }
-  .pet-buddy-btn.burst .buddy-sparks i:nth-child(4) { animation: hjBurstBR 0.65s ease-out 1; }
+  .buddy-sparks i:nth-child(5) { color: #F472B6; font-size: 7.5px; }
+  .buddy-sparks i:nth-child(6) { color: #FDE68A; font-size: 8px; }
+  .pet-buddy-btn.is-claude .buddy-sparks i:nth-child(1) { color: #D97757; }
+  .pet-buddy-btn.is-claude .buddy-sparks i:nth-child(2) { color: #EA9672; }
+  .pet-buddy-btn.is-claude .buddy-sparks i:nth-child(3) { color: #F6C177; }
+  .pet-buddy-btn.is-claude .buddy-sparks i:nth-child(4) { color: #FDE68A; }
+  .pet-buddy-btn.is-claude .buddy-sparks i:nth-child(5) { color: #FDA4AF; }
+  .pet-buddy-btn.is-claude .buddy-sparks i:nth-child(6) { color: #C25A39; }
+  .pet-buddy-btn.burst .buddy-sparks i:nth-child(1) { animation: hjBurstTL 0.68s ease-out 1; }
+  .pet-buddy-btn.burst .buddy-sparks i:nth-child(2) { animation: hjBurstTR 0.68s ease-out 1; }
+  .pet-buddy-btn.burst .buddy-sparks i:nth-child(3) { animation: hjBurstBL 0.68s ease-out 1; }
+  .pet-buddy-btn.burst .buddy-sparks i:nth-child(4) { animation: hjBurstBR 0.68s ease-out 1; }
+  .pet-buddy-btn.burst .buddy-sparks i:nth-child(5) { animation: hjBurstT 0.72s ease-out 1; }
+  .pet-buddy-btn.burst .buddy-sparks i:nth-child(6) { animation: hjBurstR 0.72s ease-out 1; }
 
   .buddy-heart {
     position: absolute;
@@ -1733,12 +1866,20 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-beat="drawing"] .fx-paint-dot-1 { animation: hjSparkUp calc(var(--draw-dur, 1.2s) * 1.1) ease-out infinite; }
   .pet-stage[data-beat="drawing"] .fx-paint-dot-2 { animation: hjSparkUp calc(var(--draw-dur, 1.2s) * 1.25) ease-out calc(var(--draw-dur, 1.2s) * 0.28) infinite; }
   .pet-stage[data-beat="drawing"] .fx-paint-dot-3 { animation: hjSparkUp calc(var(--draw-dur, 1.2s) * 1.15) ease-out calc(var(--draw-dur, 1.2s) * 0.56) infinite; }
-  /* Nano Banana: floating 4-point star flies into her hand and morphs into the yellow banana brush! */
-  .pet-stage[data-beat="drawing"] .pet-buddy-btn .pet-buddy-svg {
+  /* Nano Banana: floating 4-point star flies into her hand and morphs into the yellow banana brush (Gemini only)! */
+  .pet-stage[data-beat="drawing"]:not([data-persona="opus"]):not([data-persona="sonnet"]) .pet-buddy-btn .pet-buddy-svg {
     transform: translate(-34px, 10px) scale(0.28) rotate(-35deg);
     opacity: 0.08;
     filter: none;
     transition: transform 0.36s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.3s ease;
+  }
+  .pet-stage[data-beat="drawing"][data-persona="opus"] .pet-buddy-btn .bf-wrap,
+  .pet-stage[data-beat="drawing"][data-persona="sonnet"] .pet-buddy-btn .bf-wrap {
+    animation: hjBuddyPaint 1.6s ease-in-out infinite;
+  }
+  .pet-stage[data-beat="drawing"][data-persona="opus"] .pet-buddy-btn .bf-claude-spokes,
+  .pet-stage[data-beat="drawing"][data-persona="sonnet"] .pet-buddy-btn .bf-claude-spokes {
+    animation: hjOrbitSpin 4.8s linear infinite;
   }
 
   /* Subtle facing flip helper */
@@ -1877,6 +2018,17 @@ export const PET_SHARED_CSS = `
     animation: hjOrbPulse 2.8s ease-in-out infinite;
   }
   .pet-orb:active { cursor: grabbing; }
+  .orb-emblem {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+  .orb-emblem svg {
+    width: 22px;
+    height: 22px;
+    display: block;
+  }
   .orb-dot {
     position: absolute;
     top: 2px; right: 2px;
@@ -1947,10 +2099,12 @@ export const PET_SHARED_CSS = `
   .hover-card::-webkit-scrollbar-thumb:hover { background: rgba(196, 181, 253, 0.55); }
   .pet-stage[data-theme="light"] .hover-card::-webkit-scrollbar-thumb { background: rgba(109, 92, 231, 0.28); }
   .pet-stage:not(.collapsed).has-clones .hover-card,
-  .pet-stage:not(.collapsed).has-bg-tasks .hover-card { bottom: 176px; }
+  .pet-stage:not(.collapsed).has-bg-tasks .hover-card,
+  .pet-stage:not(.collapsed).has-goal .hover-card { bottom: 176px; }
   .pet-stage:not(.collapsed).has-bubble .hover-card { bottom: calc(160px + var(--bubble-h, 24px)); }
   .pet-stage:not(.collapsed).has-clones.has-bubble .hover-card,
-  .pet-stage:not(.collapsed).has-bg-tasks.has-bubble .hover-card { bottom: calc(182px + var(--bubble-h, 24px)); }
+  .pet-stage:not(.collapsed).has-bg-tasks.has-bubble .hover-card,
+  .pet-stage:not(.collapsed).has-goal.has-bubble .hover-card { bottom: calc(182px + var(--bubble-h, 24px)); }
   .pet-stage:not(.collapsed).has-bg-elevated .hover-card { bottom: 226px; }
   .pet-stage:not(.collapsed).has-bg-elevated.has-bubble .hover-card { bottom: calc(232px + var(--bubble-h, 24px)); }
   .pet-stage:not(.collapsed).has-bg-elevated.has-bg-tall .hover-card { bottom: 270px; }
@@ -1989,9 +2143,11 @@ export const PET_SHARED_CSS = `
   .pet-stage.card-below .hover-card,
   .pet-stage.card-below:not(.collapsed).has-clones .hover-card,
   .pet-stage.card-below:not(.collapsed).has-bg-tasks .hover-card,
+  .pet-stage.card-below:not(.collapsed).has-goal .hover-card,
   .pet-stage.card-below:not(.collapsed).has-bubble .hover-card,
   .pet-stage.card-below:not(.collapsed).has-clones.has-bubble .hover-card,
   .pet-stage.card-below:not(.collapsed).has-bg-tasks.has-bubble .hover-card,
+  .pet-stage.card-below:not(.collapsed).has-goal.has-bubble .hover-card,
   .pet-stage.card-below:not(.collapsed).has-bg-elevated .hover-card,
   .pet-stage.card-below:not(.collapsed).has-bg-elevated.has-bubble .hover-card,
   .pet-stage.card-below:not(.collapsed).has-bg-elevated.has-bg-tall .hover-card,
@@ -2008,6 +2164,7 @@ export const PET_SHARED_CSS = `
   .pet-stage.bubble-below .pet-bubble,
   .pet-stage.bubble-below:not(.collapsed).has-clones .pet-bubble,
   .pet-stage.bubble-below:not(.collapsed).has-bg-tasks .pet-bubble,
+  .pet-stage.bubble-below:not(.collapsed).has-goal .pet-bubble,
   .pet-stage.bubble-below:not(.collapsed).has-bg-elevated .pet-bubble,
   .pet-stage.bubble-below:not(.collapsed).has-bg-elevated.has-bg-tall .pet-bubble {
     bottom: auto;
@@ -2025,11 +2182,13 @@ export const PET_SHARED_CSS = `
     top: calc(100% + var(--bubble-h, 24px) + 12px);
   }
   .pet-stage.card-below.bubble-below:not(.collapsed).has-clones .hover-card,
-  .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-tasks .hover-card {
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-tasks .hover-card,
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-goal .hover-card {
     top: calc(100% + 36px);
   }
   .pet-stage.card-below.bubble-below:not(.collapsed).has-clones.has-bubble .hover-card,
   .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-tasks.has-bubble .hover-card,
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-goal.has-bubble .hover-card,
   .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-elevated.has-bubble .hover-card,
   .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-elevated.has-bg-tall.has-bubble .hover-card {
     top: calc(100% + var(--bubble-h, 24px) + 36px);
@@ -2411,6 +2570,48 @@ export const PET_SHARED_CSS = `
     0%, 44%, 49%, 91%, 96%, 100% { transform: scaleY(1); }
     46.5%, 93.5% { transform: scaleY(0.1); }
   }
+  @keyframes hjBfFaceLook {
+    0%, 26%, 54%, 80%, 100% { transform: translate(0px, 0px); }
+    32%, 44% { transform: translate(-1.1px, -0.3px); }
+    62%, 72% { transform: translate(1.0px, -0.2px); }
+  }
+  @keyframes hjStarBreathe {
+    0%, 100% { transform: scale(1) rotate(0deg); filter: drop-shadow(0 2px 4px rgba(8, 10, 26, 0.35)); }
+    50%      { transform: scale(1.045) rotate(1.5deg); filter: drop-shadow(0 3px 6px rgba(8, 10, 26, 0.44)); }
+  }
+  @keyframes hjStarFacet {
+    0%, 100% { opacity: 0.14; transform: scale(0.92) rotate(0deg); }
+    50%      { opacity: 0.36; transform: scale(1.06) rotate(4deg); }
+  }
+  @keyframes hjStarGlint {
+    0%, 72%, 100% { opacity: 0; transform: scale(0.25) rotate(0deg); }
+    80%           { opacity: 0.96; transform: scale(1.08) rotate(35deg); }
+    88%           { opacity: 0.52; transform: scale(0.82) rotate(68deg); }
+    95%           { opacity: 0; transform: scale(0.2) rotate(90deg); }
+  }
+  @keyframes hjGlintBurst {
+    0%   { opacity: 0; transform: scale(0.2) rotate(0deg); }
+    35%  { opacity: 1; transform: scale(1.42) rotate(45deg); }
+    72%  { opacity: 0.72; transform: scale(1.05) rotate(82deg); }
+    100% { opacity: 0; transform: scale(0.2) rotate(115deg); }
+  }
+  @keyframes hjClaudeSpokesIdle {
+    0%, 100% { transform: rotate(-4deg) scale(0.98); }
+    50%      { transform: rotate(8deg) scale(1.04); }
+  }
+  @keyframes hjClaudeSpokesWork {
+    0%, 100% { transform: rotate(-10deg) scale(1.0); }
+    50%      { transform: rotate(12deg) scale(1.05); }
+  }
+  @keyframes hjMiniTwinkle {
+    0%, 100% { opacity: 0; transform: translateY(2px) scale(0.45) rotate(0deg); }
+    38%      { opacity: 0.92; transform: translateY(-2px) scale(1.05) rotate(22deg); }
+    62%      { opacity: 0.45; transform: translateY(-4px) scale(0.82) rotate(45deg); }
+  }
+  @keyframes hjStarTiltBeat {
+    0%, 100% { transform: rotate(-4deg) scale(1); }
+    50%      { transform: rotate(4deg) scale(1.04); }
+  }
   @keyframes hjHeartRise {
     0%   { opacity: 0; transform: translateY(4px) scale(0.7); }
     28%  { opacity: 0.95; transform: translateY(-4px) scale(1.05); }
@@ -2418,27 +2619,120 @@ export const PET_SHARED_CSS = `
   }
   @keyframes hjBuddyFloat {
     0%, 100% { transform: translateY(0px); }
-    50%      { transform: translateY(-3px); }
+    25%      { transform: translate(1.8px, -3.2px) rotate(3.2deg) scale(1.025, 0.985); }
+    50%      { transform: translate(0px, -5px) rotate(0deg) scale(0.985, 1.03); }
+    75%      { transform: translate(-1.8px, -2.6px) rotate(-3.5deg) scale(1.02, 0.985); }
   }
   @keyframes hjBuddyCheer {
-    0%, 100% { transform: translateY(0px) scale(1.03, 0.97); }
-    45%      { transform: translateY(-6.5px) scale(0.975, 1.035); }
+    0%, 100% { transform: translateY(0px) rotate(0deg) scale(1.06, 0.94); }
+    25%      { transform: translateY(-7px) rotate(-10deg) scale(0.95, 1.06); }
+    50%      { transform: translateY(-10px) rotate(11deg) scale(1.02, 1.04); }
+    75%      { transform: translateY(-3px) rotate(-6deg) scale(0.98, 1.02); }
   }
   @keyframes hjBuddyType {
     0%, 100% { transform: translateY(0px) scale(1.02, 0.98); }
-    50%      { transform: translateY(-3.5px) scale(0.97, 1.04); }
+    28%      { transform: translateY(-3.2px) rotate(-4deg) scale(0.98, 1.03); }
+    55%      { transform: translateY(-0.5px) rotate(3.5deg) scale(1.03, 0.97); }
+    80%      { transform: translateY(-3.8px) rotate(4deg) scale(0.97, 1.04); }
+  }
+  @keyframes hjBuddyThink {
+    0%, 100% { transform: translate(0px, 0px) rotate(-6deg); }
+    25%      { transform: translate(2.8px, -4.2px) rotate(4deg); }
+    50%      { transform: translate(0px, -1.8px) rotate(8deg); }
+    75%      { transform: translate(-2.8px, -4.4px) rotate(-8deg); }
+  }
+  @keyframes hjBuddyRead {
+    0%, 100% { transform: translate(0px, 0px) rotate(-2deg); }
+    35%      { transform: translate(-1.6px, -3px) rotate(-4.5deg); }
+    58%      { transform: translate(1.0px, -1.5px) rotate(3deg); }
+    76%      { transform: translate(1.2px, -3.5px) rotate(1.5deg); }
+  }
+  @keyframes hjBuddyGreet {
+    0%, 100% { transform: translateY(0px) rotate(0deg) scale(1.04, 0.96); }
+    22%      { transform: translateY(-6px) rotate(-8deg) scale(0.96, 1.05); }
+    44%      { transform: translateY(0px) rotate(5deg) scale(1.03, 0.97); }
+    66%      { transform: translateY(-5px) rotate(8deg) scale(0.97, 1.04); }
+    86%      { transform: translateY(0px) rotate(-2deg) scale(1, 1); }
+  }
+  @keyframes hjBuddyGoal {
+    0%, 100% { transform: translateY(0px) scale(1, 1); }
+    50%      { transform: translateY(-4.5px) scale(1.07, 1.07); }
+  }
+  @keyframes hjBuddyCompact {
+    0%, 100% { transform: scale(1, 1) translateY(0px); }
+    36%      { transform: scale(1.12, 0.84) translateY(2px); }
+    58%      { transform: scale(0.88, 1.14) translateY(-5px); }
+    80%      { transform: scale(1.04, 0.97) translateY(-1px); }
+  }
+  @keyframes hjBuddySummon {
+    0%, 100% { transform: translate(0px, 0px) rotate(-6deg) scale(0.98); }
+    33%      { transform: translate(3px, -6px) rotate(8deg) scale(1.06); }
+    66%      { transform: translate(-3px, -3px) rotate(-10deg) scale(1.03); }
+  }
+  @keyframes hjBuddyHandoff {
+    0%   { transform: rotate(0deg) scale(0.96) translateY(0px); }
+    50%  { transform: rotate(180deg) scale(1.12) translateY(-5px); }
+    100% { transform: rotate(360deg) scale(0.96) translateY(0px); }
+  }
+  @keyframes hjBuddyPaint {
+    0%, 100% { transform: translate(-2px, 0px) rotate(-10deg); }
+    35%      { transform: translate(3px, -5px) rotate(8deg); }
+    70%      { transform: translate(1px, -2px) rotate(-4deg); }
+  }
+  @keyframes hjBuddySleep {
+    0%, 100% { transform: translateY(0px) rotate(-7deg) scale(1.02, 0.96); }
+    50%      { transform: translateY(3.2px) rotate(6deg) scale(0.98, 1.02); }
+  }
+  @keyframes hjBuddyStartle {
+    0%, 100% { transform: translateX(0px) rotate(0deg); }
+    14%      { transform: translateX(-2.6px) translateY(-3px) rotate(-11deg) scale(1.04, 0.96); }
+    28%      { transform: translateX(2.6px) translateY(-1.5px) rotate(10deg); }
+    42%      { transform: translateX(-1.6px) translateY(-2px) rotate(-6deg); }
+    56%      { transform: translateX(0px) rotate(0deg); }
+  }
+  @keyframes hjBuddyWarn {
+    0%, 100% { transform: rotate(-4deg) translateY(0px); }
+    50%      { transform: rotate(4deg) translateY(-2.5px); }
+  }
+  @keyframes hjTrickTwirl {
+    0%   { transform: translateY(0px) rotate(0deg) scale(1); }
+    20%  { transform: translateY(1.5px) rotate(-18deg) scale(1.06, 0.92); }
+    62%  { transform: translateY(-9px) rotate(260deg) scale(1.12); }
+    100% { transform: translateY(0px) rotate(360deg) scale(1); }
+  }
+  @keyframes hjTrickHop {
+    0%, 100% { transform: translateY(0px) scale(1, 1); }
+    16%      { transform: translateY(1.5px) scale(1.08, 0.90); }
+    36%      { transform: translateY(-9px) rotate(-7deg) scale(0.95, 1.07); }
+    54%      { transform: translateY(0px) scale(1.06, 0.92); }
+    72%      { transform: translateY(-7px) rotate(7deg) scale(0.96, 1.05); }
+    88%      { transform: translateY(0px) scale(1.02, 0.98); }
+  }
+  @keyframes hjTrickShimmer {
+    0%, 100% { transform: scale(1) rotate(0deg); }
+    30%      { transform: scale(1.16) rotate(-10deg); }
+    60%      { transform: scale(1.08) rotate(8deg); }
+  }
+  @keyframes hjTrickPeek {
+    0%, 100% { transform: translate(0px, 0px) rotate(0deg); }
+    30%, 62% { transform: translate(-6.5px, -3.5px) rotate(-16deg) scale(1.05); }
+    82%      { transform: translate(1.2px, -1px) rotate(4deg); }
   }
   @keyframes hjOrbitSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   @keyframes hjMagicSpin {
     0%   { transform: rotate(0deg) scale(1); }
-    45%  { transform: rotate(210deg) scale(1.22); }
+    14%  { transform: rotate(-22deg) scale(1.08, 0.88); }
+    52%  { transform: rotate(225deg) scale(1.26); }
+    82%  { transform: rotate(372deg) scale(0.96); }
     100% { transform: rotate(360deg) scale(1); }
   }
   @keyframes hjWarnPulse { 0%, 100% { opacity: 0.82; } 50% { opacity: 1; } }
-  @keyframes hjBurstTL { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.7); } 100% { opacity: 0; transform: translate(-26px,-26px) scale(1.1); } }
-  @keyframes hjBurstTR { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.7); } 100% { opacity: 0; transform: translate(18px,-24px) scale(1.1); } }
-  @keyframes hjBurstBL { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.7); } 100% { opacity: 0; transform: translate(-24px,16px) scale(1.1); } }
-  @keyframes hjBurstBR { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.7); } 100% { opacity: 0; transform: translate(18px,18px) scale(1.1); } }
+  @keyframes hjBurstTL { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.6); } 100% { opacity: 0; transform: translate(-27px,-26px) scale(1.12) rotate(-35deg); } }
+  @keyframes hjBurstTR { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.6); } 100% { opacity: 0; transform: translate(20px,-24px) scale(1.12) rotate(35deg); } }
+  @keyframes hjBurstBL { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.6); } 100% { opacity: 0; transform: translate(-25px,18px) scale(1.12) rotate(28deg); } }
+  @keyframes hjBurstBR { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.6); } 100% { opacity: 0; transform: translate(20px,19px) scale(1.12) rotate(-28deg); } }
+  @keyframes hjBurstT  { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.5); } 100% { opacity: 0; transform: translate(-2px,-31px) scale(1.08) rotate(50deg); } }
+  @keyframes hjBurstR  { 0% { opacity: 1; transform: translate(-50%,-50%) scale(0.5); } 100% { opacity: 0; transform: translate(28px,-1px) scale(1.08) rotate(-50deg); } }
   @keyframes hjFloatBob { 0%, 100% { transform: translateY(0px); } 50% { transform: translateY(-5px); } }
   @keyframes hjSparkUp {
     0%   { opacity: 0; transform: translateY(4px) scale(0.75); }
@@ -2554,7 +2848,7 @@ export const PET_SHARED_CSS = `
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .pet-img, .pet-actor, .pet-buddy-btn, .buddy-ring, .fx-item, .fx-seal-floor, .fx-poof, .fx-ghost, .fx-pack-effort, .fx-pack-snap, .fx-pack-note, .fx-handoff-aura .hf-ribbon, .fx-handoff-aura .hf-ring, .fx-crank-puff, .fx-crank-spark, .fx-crank-spark-2, .fx-think-dot, .fx-tangle, .fx-brain-steam, .fx-meditate-halo, .fx-deep-mote, .pet-orb, .bg-drone, .bg-gear-svg, .bg-gear-ic, .pet-holo-ring { animation: none !important; }
+    .pet-img, .pet-actor, .pet-buddy-btn, .bf-wrap, .pet-buddy-svg, .bf-inner-facet, .bf-glint, .bf-face, .bf-twinkles i, .bf-claude-spokes, .bf-eyes-normal, .buddy-sparks i, .bf-mini-hearts i, .buddy-ring, .fx-item, .fx-seal-floor, .fx-poof, .fx-ghost, .fx-pack-effort, .fx-pack-snap, .fx-pack-note, .fx-handoff-aura .hf-ribbon, .fx-handoff-aura .hf-ring, .fx-crank-puff, .fx-crank-spark, .fx-crank-spark-2, .fx-think-dot, .fx-tangle, .fx-brain-steam, .fx-meditate-halo, .fx-deep-mote, .pet-orb, .bg-drone, .bg-gear-svg, .bg-gear-ic, .pet-holo-ring { animation: none !important; }
   }
 `;
 
@@ -2786,7 +3080,8 @@ export function createPetWidget(
           <svg class="buddy-ring" viewBox="0 0 46 46" aria-hidden="true">
             <circle cx="23" cy="23" r="20" fill="none" stroke-width="1.3" stroke-dasharray="4 4" stroke-linecap="round" />
           </svg>
-          <span class="buddy-sparks" aria-hidden="true"><i>✦</i><i>✦</i><i>✦</i><i>✦</i></span>
+          <span class="buddy-sparks" aria-hidden="true"><i>✦</i><i>✦</i><i>✦</i><i>✦</i><i>✧</i><i>✦</i></span>
+          <span class="bf-twinkles" aria-hidden="true"><i>✦</i><i>✧</i><i>✦</i></span>
           <span class="buddy-heart" aria-hidden="true">♡</span>
           <span class="bf-mini-hearts" aria-hidden="true"><i>♡</i><i>♡</i></span>
           <span class="buddy-toast" id="buddyToast">Syncing…</span>
@@ -2799,43 +3094,57 @@ export function createPetWidget(
                   <stop offset="76%" stop-color="#9B72CB" />
                   <stop offset="100%" stop-color="#D96570" />
                 </linearGradient>
-                <linearGradient id="bfGradCla" x1="12%" y1="8%" x2="88%" y2="92%">
-                  <stop offset="0%" stop-color="#FDBA74" />
-                  <stop offset="52%" stop-color="#FDA4AF" />
-                  <stop offset="100%" stop-color="#FDE68A" />
+                <linearGradient id="bfGradCla" x1="14%" y1="10%" x2="86%" y2="90%">
+                  <stop offset="0%" stop-color="#EA9672" />
+                  <stop offset="50%" stop-color="#D97757" />
+                  <stop offset="100%" stop-color="#C25A39" />
                 </linearGradient>
               </defs>
               <path class="bf-body" id="bfBody" fill="url(#bfGradGem)" d="M24,2.5 C25.8,15.4 32.6,22.2 45.5,24 C32.6,25.8 25.8,32.6 24,45.5 C22.2,32.6 15.4,25.8 2.5,24 C15.4,22.2 22.2,15.4 24,2.5 Z" />
+              <path class="bf-inner-facet" d="M24,9.5 C25.1,18.2 29.8,22.9 38.5,24 C29.8,25.1 25.1,29.8 24,38.5 C22.9,29.8 18.2,25.1 9.5,24 C18.2,22.9 22.9,18.2 24,9.5 Z" fill="rgba(255,255,255,0.22)" />
               <g class="bf-claude-rays" id="bfClaudeRays" fill="url(#bfGradCla)" opacity="0">
-                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(0 24 24)" />
-                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(45 24 24)" />
-                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(90 24 24)" />
-                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(135 24 24)" />
-                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(180 24 24)" />
-                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(225 24 24)" />
-                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(270 24 24)" />
-                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(315 24 24)" />
-                <circle cx="24" cy="24" r="7.2" />
+                <g class="bf-claude-spokes">
+                  <rect x="22.1" y="3.4" width="3.8" height="17.6" rx="1.9" transform="rotate(-3 24 24)" />
+                  <rect x="22.3" y="5.0" width="3.4" height="16.0" rx="1.7" transform="rotate(28 24 24)" />
+                  <rect x="22.0" y="3.8" width="4.0" height="17.2" rx="2.0" transform="rotate(59 24 24)" />
+                  <rect x="22.2" y="4.8" width="3.6" height="16.2" rx="1.8" transform="rotate(91 24 24)" />
+                  <rect x="22.1" y="3.6" width="3.8" height="17.4" rx="1.9" transform="rotate(121 24 24)" />
+                  <rect x="22.3" y="5.2" width="3.4" height="15.8" rx="1.7" transform="rotate(152 24 24)" />
+                  <rect x="22.0" y="3.5" width="4.0" height="17.5" rx="2.0" transform="rotate(182 24 24)" />
+                  <rect x="22.3" y="4.9" width="3.4" height="16.1" rx="1.7" transform="rotate(213 24 24)" />
+                  <rect x="22.1" y="3.9" width="3.8" height="17.1" rx="1.9" transform="rotate(243 24 24)" />
+                  <rect x="22.2" y="5.1" width="3.6" height="15.9" rx="1.8" transform="rotate(274 24 24)" />
+                  <rect x="22.0" y="3.7" width="4.0" height="17.3" rx="2.0" transform="rotate(304 24 24)" />
+                  <rect x="22.3" y="4.7" width="3.4" height="16.3" rx="1.7" transform="rotate(334 24 24)" />
+                </g>
+                <circle class="bf-claude-core" cx="24" cy="24" r="8.5" />
               </g>
-              <ellipse cx="20.4" cy="18.8" rx="2.4" ry="1.2" transform="rotate(-32 20.4 18.8)" fill="rgba(255,255,255,0.58)" />
-              <g class="bf-eyes-normal" fill="#FFFFFF" opacity="0.92">
-                <ellipse cx="21.0" cy="23.5" rx="1.15" ry="1.45" />
-                <ellipse cx="27.0" cy="23.5" rx="1.15" ry="1.45" />
+              <ellipse class="bf-spec" cx="20.4" cy="18.8" rx="2.4" ry="1.2" transform="rotate(-32 20.4 18.8)" fill="rgba(255,255,255,0.58)" />
+              <path class="bf-glint" d="M31,11 L31.9,13.6 L34.5,14.5 L31.9,15.4 L31,18 L30.1,15.4 L27.5,14.5 L30.1,13.6 Z" fill="#FFFFFF" />
+              <g class="bf-face">
+                <g class="bf-cheeks">
+                  <ellipse cx="18.4" cy="25.6" rx="1.5" ry="0.9" fill="#FDA4AF" />
+                  <ellipse cx="29.6" cy="25.6" rx="1.5" ry="0.9" fill="#FDA4AF" />
+                </g>
+                <g class="bf-eyes-normal" fill="#FFFFFF" opacity="0.92">
+                  <ellipse cx="21.0" cy="23.5" rx="1.15" ry="1.45" />
+                  <ellipse cx="27.0" cy="23.5" rx="1.15" ry="1.45" />
+                </g>
+                <g class="bf-eyes-happy" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+                  <path d="M19.5,23.8 Q21.0,21.8 22.5,23.8" />
+                  <path d="M25.5,23.8 Q27.0,21.8 28.5,23.8" />
+                </g>
+                <g class="bf-eyes-sleep" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" opacity="0.88">
+                  <path d="M19.6,23.6 Q21.0,25.0 22.4,23.6" />
+                  <path d="M25.6,23.6 Q27.0,25.0 28.4,23.6" />
+                </g>
+                <g class="bf-eyes-warn" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M19.6,22.4 L22.0,23.6 L19.6,24.8" />
+                  <path d="M28.4,22.4 L26.0,23.6 L28.4,24.8" />
+                </g>
+                <path class="bf-sweat" d="M33.2,14.0 C33.2,14.0 35.4,17.0 35.4,18.2 C35.4,19.3 34.4,20.2 33.2,20.2 C32.0,20.2 31.0,19.3 31.0,18.2 C31.0,17.0 33.2,14.0 33.2,14.0 Z" fill="#E0F2FE" stroke="#4285F4" stroke-width="0.9" />
+                <path d="M22.2,26.2 Q24,27.8 25.8,26.2" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" opacity="0.92" />
               </g>
-              <g class="bf-eyes-happy" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
-                <path d="M19.5,23.8 Q21.0,21.8 22.5,23.8" />
-                <path d="M25.5,23.8 Q27.0,21.8 28.5,23.8" />
-              </g>
-              <g class="bf-eyes-sleep" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" opacity="0.88">
-                <path d="M19.6,23.6 Q21.0,25.0 22.4,23.6" />
-                <path d="M25.6,23.6 Q27.0,25.0 28.4,23.6" />
-              </g>
-              <g class="bf-eyes-warn" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M19.6,22.4 L22.0,23.6 L19.6,24.8" />
-                <path d="M28.4,22.4 L26.0,23.6 L28.4,24.8" />
-              </g>
-              <path class="bf-sweat" d="M33.2,14.0 C33.2,14.0 35.4,17.0 35.4,18.2 C35.4,19.3 34.4,20.2 33.2,20.2 C32.0,20.2 31.0,19.3 31.0,18.2 C31.0,17.0 33.2,14.0 33.2,14.0 Z" fill="#E0F2FE" stroke="#4285F4" stroke-width="0.9" />
-              <path d="M22.2,26.2 Q24,27.8 25.8,26.2" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" opacity="0.92" />
             </svg>
           </span>
         </button>
@@ -2897,6 +3206,8 @@ export function createPetWidget(
   const bfBody = container.querySelector('#bfBody') as SVGPathElement;
   const bfClaudeRays = container.querySelector('#bfClaudeRays') as SVGGElement;
   const buddySparkIcons = Array.from(container.querySelectorAll('.buddy-sparks i')) as HTMLElement[];
+  const buddyTwinkleIcons = Array.from(container.querySelectorAll('.bf-twinkles i')) as HTMLElement[];
+  const wbNormalBtn = container.querySelector('.wb-btn[data-om="normal"]') as HTMLButtonElement | null;
   const fxStar1 = container.querySelector('.fx-star-1') as HTMLElement | null;
   const fxDeepMote1 = container.querySelector('.fx-deep-mote-1') as HTMLElement | null;
   const fxCrankSpark = container.querySelector('.fx-crank-spark') as HTMLElement | null;
@@ -3228,20 +3539,26 @@ export function createPetWidget(
     stage.style.setProperty('--sleep-dur', `${t.sleepDurSec}s`);
   }
 
+  const ORB_GEMINI_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="orbGemGrad" x1="10%" y1="10%" x2="90%" y2="90%"><stop offset="0%" stop-color="#4285F4"/><stop offset="48%" stop-color="#9B72CB"/><stop offset="100%" stop-color="#F6C177"/></linearGradient></defs><path fill="url(#orbGemGrad)" d="M12,1.6 C13.0,8.2 15.8,11.0 22.4,12 C15.8,13.0 13.0,15.8 12,22.4 C11.0,15.8 8.2,13.0 1.6,12 C8.2,11.0 11.0,8.2 12,1.6 Z"/></svg>`;
+  const ORB_CLAUDE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="#D97757"><rect x="11.05" y="1.7" width="1.9" height="8.8" rx="0.95" transform="rotate(-3 12 12)"/><rect x="11.15" y="2.5" width="1.7" height="8.0" rx="0.85" transform="rotate(28 12 12)"/><rect x="11.0" y="1.9" width="2.0" height="8.6" rx="1.0" transform="rotate(59 12 12)"/><rect x="11.1" y="2.4" width="1.8" height="8.1" rx="0.9" transform="rotate(91 12 12)"/><rect x="11.05" y="1.8" width="1.9" height="8.7" rx="0.95" transform="rotate(121 12 12)"/><rect x="11.15" y="2.6" width="1.7" height="7.9" rx="0.85" transform="rotate(152 12 12)"/><rect x="11.0" y="1.75" width="2.0" height="8.75" rx="1.0" transform="rotate(182 12 12)"/><rect x="11.15" y="2.45" width="1.7" height="8.05" rx="0.85" transform="rotate(213 12 12)"/><rect x="11.05" y="1.95" width="1.9" height="8.55" rx="0.95" transform="rotate(243 12 12)"/><rect x="11.1" y="2.55" width="1.8" height="7.95" rx="0.9" transform="rotate(274 12 12)"/><rect x="11.0" y="1.85" width="2.0" height="8.65" rx="1.0" transform="rotate(304 12 12)"/><rect x="11.15" y="2.35" width="1.7" height="8.15" rx="0.85" transform="rotate(334 12 12)"/><circle cx="12" cy="12" r="4.25"/></g></svg>`;
+
   function applyPersonaUi(active: PersonaId): void {
     applyPersonaTemperament(active);
     const meta = PERSONA_I18N[currentLang][active];
     const ui = UI_STRINGS[currentLang];
     const claude = isClaudePersona(active);
     const emblem = claude ? '✳' : '✦';
+    buddyBtn.classList.toggle('is-claude', claude);
     bfBody.setAttribute('fill', claude ? 'url(#bfGradCla)' : 'url(#bfGradGem)');
     syncFamiliarGeometry(morphCurrent);
-    if (orbEmblem) orbEmblem.textContent = emblem;
+    if (orbEmblem) orbEmblem.innerHTML = claude ? ORB_CLAUDE_SVG : ORB_GEMINI_SVG;
+    if (wbNormalBtn) wbNormalBtn.textContent = emblem;
     if (fxStar1) fxStar1.textContent = emblem;
     if (fxDeepMote1) fxDeepMote1.textContent = emblem;
     if (fxCrankSpark) fxCrankSpark.textContent = emblem;
     if (fxPackSnap) fxPackSnap.textContent = emblem;
-    buddySparkIcons.forEach((el) => { el.textContent = emblem; });
+    buddySparkIcons.forEach((el, idx) => { el.textContent = idx === 4 ? '✧' : emblem; });
+    buddyTwinkleIcons.forEach((el, idx) => { el.textContent = idx === 1 ? '✧' : emblem; });
     const gradCols = claude
       ? ['#D97757', '#F6C177', '#FDA4AF', '#FDE68A']
       : ['#4285F4', '#FBBC04', '#34A853', '#EA4335'];
@@ -3353,13 +3670,17 @@ export function createPetWidget(
   let morphFrom = 0;
 
   function syncFamiliarGeometry(t: number): void {
-    bfBody.setAttribute('d', buildMorphPath(t));
     if (isClaudePersona(currentPersona)) {
-      bfClaudeRays.setAttribute('opacity', Math.max(0, 1 - t).toFixed(3));
-      bfBody.setAttribute('opacity', Math.max(0.18, t).toFixed(3));
+      bfBody.setAttribute('opacity', '0');
+      bfBody.style.display = 'none';
+      bfClaudeRays.style.display = '';
+      bfClaudeRays.setAttribute('opacity', '1');
     } else {
-      bfClaudeRays.setAttribute('opacity', '0');
+      bfBody.style.display = '';
+      bfBody.setAttribute('d', buildMorphPath(t));
       bfBody.setAttribute('opacity', '1');
+      bfClaudeRays.setAttribute('opacity', '0');
+      bfClaudeRays.style.display = 'none';
     }
   }
 
@@ -3396,6 +3717,10 @@ export function createPetWidget(
   let idleBlinkTimer: number | null = null;
   let idleChoreoTimer: number | null = null;
   let idleRestoreTimer: number | null = null;
+  let buddyTrickTimer: number | null = null;
+  let buddyTrickClearTimer: number | null = null;
+  let lastBuddyTrickIdx = -1;
+  const BUDDY_IDLE_TRICKS = ['trick-twirl', 'trick-hop', 'trick-shimmer', 'trick-peek'] as const;
   let patrolHitTick = 0;
   let gaitX = 0;
   let gaitDir = 1; // 1 = right, -1 = left
@@ -3406,10 +3731,49 @@ export function createPetWidget(
   let buddyFollowY = 0;
   let buddyFollowInit = false;
 
+  function clearBuddyTrick(): void {
+    if (buddyTrickClearTimer !== null) {
+      window.clearTimeout(buddyTrickClearTimer);
+      buddyTrickClearTimer = null;
+    }
+    buddyBtn.classList.remove(...BUDDY_IDLE_TRICKS);
+  }
+
+  function scheduleBuddyIdleTrick(): void {
+    if (buddyTrickTimer !== null) {
+      window.clearTimeout(buddyTrickTimer);
+      buddyTrickTimer = null;
+    }
+    if (paused || collapsed || document.hidden || lastMood !== 'idle') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const delay = 5800 + Math.random() * 4600;
+    buddyTrickTimer = window.setTimeout(() => {
+      buddyTrickTimer = null;
+      if (lastMood !== 'idle' || paused || collapsed || document.hidden) return;
+      if (!buddyBtn.classList.contains('spinning')) {
+        let idx = Math.floor(Math.random() * BUDDY_IDLE_TRICKS.length);
+        if (idx === lastBuddyTrickIdx && BUDDY_IDLE_TRICKS.length > 1) {
+          idx = (idx + 1 + Math.floor(Math.random() * (BUDDY_IDLE_TRICKS.length - 1))) % BUDDY_IDLE_TRICKS.length;
+        }
+        lastBuddyTrickIdx = idx;
+        clearBuddyTrick();
+        void buddyBtn.offsetWidth;
+        buddyBtn.classList.add(BUDDY_IDLE_TRICKS[idx]);
+        buddyTrickClearTimer = window.setTimeout(() => {
+          buddyTrickClearTimer = null;
+          buddyBtn.classList.remove(...BUDDY_IDLE_TRICKS);
+        }, 1200);
+      }
+      scheduleBuddyIdleTrick();
+    }, delay);
+  }
+
   function stopIdleTimers(): void {
     if (idleBlinkTimer !== null) { window.clearTimeout(idleBlinkTimer); idleBlinkTimer = null; }
     if (idleChoreoTimer !== null) { window.clearTimeout(idleChoreoTimer); idleChoreoTimer = null; }
     if (idleRestoreTimer !== null) { window.clearTimeout(idleRestoreTimer); idleRestoreTimer = null; }
+    if (buddyTrickTimer !== null) { window.clearTimeout(buddyTrickTimer); buddyTrickTimer = null; }
+    clearBuddyTrick();
   }
 
   function resetActorAndBuddyTransforms(): void {
@@ -4940,6 +5304,7 @@ export function createPetWidget(
         setPetFrame(openIdle);
         if (blinkSrc) scheduleIdleChoreo(pack);
       }
+      scheduleBuddyIdleTrick();
       return;
     }
     if (mood === 'sleepy') {
@@ -5079,6 +5444,7 @@ export function createPetWidget(
   }
 
   function playBuddyFx(shy = false): void {
+    clearBuddyTrick();
     buddyBtn.classList.remove('spinning', 'burst', 'shy');
     void buddyBtn.offsetWidth;
     buddyBtn.classList.add('spinning', 'burst');
@@ -6721,6 +7087,7 @@ export function createPetWidget(
     }
 
     const goalActive = Boolean(snap.goalMode?.active || previewMood === 'goal');
+    stage.classList.toggle('has-goal', goalActive);
     if (goalActive) {
       goalModePill.textContent = currentLang === 'zh' ? '🎯 目标模式' : '🎯 Goal';
       goalModePill.classList.add('show');

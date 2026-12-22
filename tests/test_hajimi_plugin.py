@@ -251,6 +251,11 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         self.assertIn("function syncBubbleHeight(", pet_view)
         self.assertIn("--bubble-h", pet_view)
 
+        swap_kf = css_block.split("@keyframes hjBubbleSwap {", 1)[1].split("}\n", 1)[0]
+        self.assertNotIn("--card-shift-x", swap_kf)
+        self.assertIn(".pet-stage:not(.collapsed).has-goal .pet-bubble", css_block)
+        self.assertIn("stage.classList.toggle('has-goal', goalActive);", pet_view)
+
         overlay_entry = (REPO_ROOT / "ui-src/src/overlayEntry.ts").read_text(encoding="utf-8")
         self.assertNotIn("petBubble", overlay_entry)
         self.assertNotIn(".pet-bubble", overlay_entry)
@@ -554,6 +559,47 @@ class TestMcpFestivalAndStripTools(unittest.TestCase):
 
         res_bad = hajimi_mcp.get_hajimi_strip("../etc", "read", "normal")
         self.assertIsNone(res_bad.structuredContent["dataUri"])
+
+    def test_overlay_single_instance_flock_and_reparent_detection(self) -> None:
+        swift_src = (REPO_ROOT / "overlay/HajimiOverlay.swift").read_text(encoding="utf-8")
+        for tok in (
+            "import Darwin",
+            "acquireOverlayInstanceLock",
+            "O_CLOEXEC",
+            "FD_CLOEXEC",
+            "LOCK_EX | LOCK_NB",
+            "overlay.lock",
+        ):
+            self.assertIn(tok, swift_src)
+
+        mcp_src = (REPO_ROOT / "server/hajimi_mcp.py").read_text(encoding="utf-8")
+        for tok in (
+            "_is_overlay_lock_held",
+            "overlay.launch.lock",
+            "if owner_alive or _has_other_mcp_server_running():",
+        ):
+            self.assertIn(tok, mcp_src)
+
+        try:
+            import mcp  # noqa: F401
+        except ImportError:
+            self.skipTest("mcp package not installed in system Python")
+        import fcntl
+        sys.path.insert(0, str(REPO_ROOT / "server"))
+        import hajimi_mcp  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            lock_path = d / "overlay.lock"
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertTrue(hajimi_mcp._is_overlay_lock_held(d))
+                self.assertTrue(hajimi_mcp._is_overlay_running(d))
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                self.assertFalse(hajimi_mcp._is_overlay_lock_held(d))
+            finally:
+                os.close(fd)
 
 
 class TestThemeContrastAndLivingWallpapers(unittest.TestCase):
@@ -885,6 +931,35 @@ class TestAnimationAuditRegressions(unittest.TestCase):
         self.assertNotIn('[data-temperament="turbo"][data-beat="thinking"]', pet_view)
         self.assertIn('[data-persona="hydrogen"][data-beat="thinking"]', pet_view)
         self.assertIn("bfClaudeRays", pet_view)
+        self.assertIn("bf-claude-spokes", pet_view)
+        self.assertIn("#D97757", pet_view)
+        self.assertIn("bfBody.setAttribute('opacity', '0');", pet_view)
+        self.assertIn("bfBody.style.display = 'none';", pet_view)
+        self.assertIn("bfClaudeRays.setAttribute('opacity', '1');", pet_view)
+        self.assertNotIn("Math.max(0.18, t)", pet_view)
+        self.assertIn(
+            '.pet-stage[data-beat="drawing"]:not([data-persona="opus"]):not([data-persona="sonnet"]) .pet-buddy-btn .pet-buddy-svg',
+            pet_view,
+        )
+        for tok in (
+            "bf-twinkles",
+            "bf-glint",
+            "bf-inner-facet",
+            "hjBuddyThink",
+            "hjBuddyRead",
+            "hjBuddySleep",
+            "hjBuddyStartle",
+            "scheduleBuddyIdleTrick",
+            "trick-twirl",
+            "trick-hop",
+            "trick-shimmer",
+            "trick-peek",
+        ):
+            self.assertIn(tok, pet_view)
+        reduced_motion_line = [ln for ln in pet_view.splitlines() if ".bf-wrap" in ln and "animation: none !important;" in ln]
+        self.assertTrue(reduced_motion_line, "Expected prefers-reduced-motion rule covering .bf-wrap")
+        self.assertIn(".bf-twinkles i", reduced_motion_line[0])
+        self.assertIn(".bf-claude-spokes", reduced_motion_line[0])
         self.assertIn("var(--pet-lean", pet_view)
         self.assertNotIn("Slide horizontally to pet", pet_view)
         self.assertNotIn("blink: 10", pet_view)

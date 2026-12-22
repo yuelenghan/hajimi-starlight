@@ -1,4 +1,5 @@
 import Cocoa
+import Darwin
 import Foundation
 import WebKit
 
@@ -153,6 +154,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private let pythonBin: String
     private let runDragTest: Bool
     private let runTopmostTest: Bool
+    private let instanceLockFd: Int32
     private var currentOwnerPid: pid_t?
     private var ownerWatcher: DispatchSourceProcess?
 
@@ -236,7 +238,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         dataDir: dataDir
     )
 
-    init(pluginRoot: URL, dataDir: URL, runDragTest: Bool = false, runTopmostTest: Bool = false, ownerPid: pid_t? = nil) {
+    init(pluginRoot: URL, dataDir: URL, runDragTest: Bool = false, runTopmostTest: Bool = false, ownerPid: pid_t? = nil, instanceLockFd: Int32 = -1) {
         self.pluginRoot = pluginRoot
         self.dataDir = dataDir
         let homeDir = FileManager.default.homeDirectoryForCurrentUser
@@ -249,6 +251,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         self.enableCliHost = !runDragTest && !runTopmostTest && (resolvedData == defaultAppData || resolvedData == defaultCliData)
         self.runDragTest = runDragTest
         self.runTopmostTest = runTopmostTest
+        self.instanceLockFd = instanceLockFd
         self.currentOwnerPid = ownerPid
         self.overlayHtml = pluginRoot.appendingPathComponent("ui/overlay.html")
         self.telemetryScript = pluginRoot.appendingPathComponent("adapters/telemetry.py")
@@ -400,6 +403,15 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
         if let g = globalMouseMonitor { NSEvent.removeMonitor(g) }
         saveAnchor()
+        let pidFile = dataDir.appendingPathComponent("overlay.pid")
+        if let txt = try? String(contentsOf: pidFile, encoding: .utf8),
+           txt.trimmingCharacters(in: .whitespacesAndNewlines) == "\(getpid())" {
+            try? FileManager.default.removeItem(at: pidFile)
+        }
+        if instanceLockFd >= 0 {
+            _ = posixFlock(instanceLockFd, LOCK_UN)
+            Darwin.close(instanceLockFd)
+        }
     }
 
     private func loadAnchor() {
@@ -2247,6 +2259,39 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 }
 
+@_silgen_name("flock")
+private func posixFlock(_ fd: Int32, _ operation: Int32) -> Int32
+
+private enum OverlayLockResult {
+    case acquired(Int32)
+    case alreadyRunning
+    case unavailable
+}
+
+private func acquireOverlayInstanceLock(in dataDir: URL) -> OverlayLockResult {
+    try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+    let lockPath = dataDir.appendingPathComponent("overlay.lock").path
+    let fd = Darwin.open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    if fd < 0 { return .unavailable }
+    _ = Darwin.fcntl(fd, F_SETFD, FD_CLOEXEC)
+    if posixFlock(fd, LOCK_EX | LOCK_NB) != 0 {
+        let err = errno
+        Darwin.close(fd)
+        if err == EWOULDBLOCK || err == EAGAIN {
+            return .alreadyRunning
+        }
+        return .unavailable
+    }
+    _ = Darwin.ftruncate(fd, 0)
+    _ = Darwin.lseek(fd, 0, SEEK_SET)
+    let pidStr = "\(getpid())\n"
+    _ = pidStr.withCString { ptr in
+        Darwin.write(fd, ptr, strlen(ptr))
+    }
+    try? pidStr.write(to: dataDir.appendingPathComponent("overlay.pid"), atomically: true, encoding: .utf8)
+    return .acquired(fd)
+}
+
 signal(SIGPIPE, SIG_IGN)
 
 let args = CommandLine.arguments
@@ -2316,7 +2361,18 @@ if args.contains("--test-worker") {
 
 let runDragTest = args.contains("--test-drag")
 let runTopmostTest = args.contains("--test-topmost")
+var instanceLockFd: Int32 = -1
+if !runDragTest && !runTopmostTest {
+    switch acquireOverlayInstanceLock(in: dataDir) {
+    case .acquired(let fd):
+        instanceLockFd = fd
+    case .alreadyRunning:
+        exit(0)
+    case .unavailable:
+        break
+    }
+}
 let app = NSApplication.shared
-let delegate = HajimiOverlayApp(pluginRoot: pluginRoot, dataDir: dataDir, runDragTest: runDragTest, runTopmostTest: runTopmostTest, ownerPid: ownerPid)
+let delegate = HajimiOverlayApp(pluginRoot: pluginRoot, dataDir: dataDir, runDragTest: runDragTest, runTopmostTest: runTopmostTest, ownerPid: ownerPid, instanceLockFd: instanceLockFd)
 app.delegate = delegate
 app.run()
