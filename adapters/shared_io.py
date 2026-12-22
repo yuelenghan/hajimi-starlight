@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_DATA_DIR = Path.home() / ".gemini/antigravity/plugin_data/hajimi-starlight"
+DEFAULT_ANNOTATIONS_DIR = Path.home() / ".gemini/antigravity/annotations"
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -89,20 +90,25 @@ def fetch_conversation_title_via_ls(conv_id: str, timeout: float = 0.35) -> str:
         return ""
 
 
-def read_annotation_full(conv_id: str) -> tuple[bool | None, str, float, bool]:
-    """Read-only lookup of ~/.gemini/antigravity/annotations/<convId>.pbtxt.
+def read_annotation_with_mtime(
+    conv_id: str, annotations_dir: Path | None = None
+) -> tuple[bool | None, str, float, bool, int]:
+    """Read-only lookup of `<annotations_dir>/<convId>.pbtxt` with file mtime_ns.
 
-    Returns (is_plan_execute, title, last_user_view_time, is_archived).
+    Returns (is_plan_execute, title, last_user_view_time, is_archived, mtime_ns).
     """
     if not conv_id:
-        return None, "", 0.0, False
-    ann_path = Path.home() / f".gemini/antigravity/annotations/{conv_id}.pbtxt"
+        return None, "", 0.0, False, 0
+    ann_root = annotations_dir if annotations_dir is not None else DEFAULT_ANNOTATIONS_DIR
+    ann_path = ann_root / f"{conv_id}.pbtxt"
     if not ann_path.is_file():
-        return None, "", 0.0, False
+        return None, "", 0.0, False, 0
     try:
+        st = ann_path.stat()
+        mtime_ns = int(st.st_mtime_ns)
         txt = ann_path.read_text(encoding="utf-8", errors="ignore")
     except Exception:
-        return None, "", 0.0, False
+        return None, "", 0.0, False, 0
     is_pe = "plan_execute:true" in txt
     title = ""
     m = re.search(r'title:"((?:[^"\\]|\\.)*)"', txt)
@@ -118,7 +124,46 @@ def read_annotation_full(conv_id: str) -> tuple[bool | None, str, float, bool]:
     if mv:
         last_view = float(mv.group(1)) + float(mv.group(2) or 0) * 1e-9
     is_archived = bool(re.search(r"\barchived:true\b", txt))
+    return is_pe, title, last_view, is_archived, mtime_ns
+
+
+def read_annotation_full(
+    conv_id: str, annotations_dir: Path | None = None
+) -> tuple[bool | None, str, float, bool]:
+    """Read-only lookup of ~/.gemini/antigravity/annotations/<convId>.pbtxt.
+
+    Returns (is_plan_execute, title, last_user_view_time, is_archived).
+    """
+    is_pe, title, last_view, is_archived, _ = read_annotation_with_mtime(
+        conv_id, annotations_dir=annotations_dir
+    )
     return is_pe, title, last_view, is_archived
+
+
+def scan_recent_annotations(
+    annotations_dir: Path | None = None, limit: int = 12
+) -> list[tuple[str, bool | None, str, float, bool, int]]:
+    """Return up to `limit` most recently modified annotation pbtxt entries."""
+    ann_root = annotations_dir if annotations_dir is not None else DEFAULT_ANNOTATIONS_DIR
+    if not ann_root.is_dir():
+        return []
+    entries: list[tuple[int, Path]] = []
+    try:
+        for p in ann_root.glob("*.pbtxt"):
+            try:
+                entries.append((int(p.stat().st_mtime_ns), p))
+            except Exception:
+                continue
+    except Exception:
+        return []
+    entries.sort(key=lambda pair: pair[0], reverse=True)
+    out: list[tuple[str, bool | None, str, float, bool, int]] = []
+    for _, p in entries[: max(0, limit)]:
+        is_pe, title, lv, is_archived, mtime_ns = read_annotation_with_mtime(
+            p.stem, annotations_dir=ann_root
+        )
+        out.append((p.stem, is_pe, title, lv, is_archived, mtime_ns))
+    return out
 
 
 def read_annotation_metadata(conv_id: str) -> tuple[bool | None, str]:

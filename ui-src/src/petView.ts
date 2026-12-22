@@ -110,7 +110,7 @@ export const PERSONA_TEMPERAMENT: Record<PersonaId, PersonaTemperament> = {
     codeMs: 115, codeBeatSec: 1.00, drawMs: 185, compactMs: 540, summonMs: 225,
     bgMs: 225, bgGearSec: 2.6, exploreSpeed: 54, exploreCycleSec: 0.58,
     celCycleMs: 1040, celHeightPx: 7.0, errDurSec: 2.4, idleDurSec: 3.2,
-    idleStrollMinMs: 9500, sleepDurSec: 4.4, thinkBubble: '努力动脑中… 💦',
+    idleStrollMinMs: 9500, sleepDurSec: 4.4, thinkBubble: '灵感飞速串联中… ✳',
   },
   neon: {
     tier: 'sage', badge: '✦ 从容星图',
@@ -213,32 +213,11 @@ export interface TelemetrySnapshot {
   persona?: { id: string; name: string; subtitle: string; accent: string; accent2: string };
   activeConversationId?: string;
   activeSessionTitle?: string;
-  pinnedConversationId?: string;
   subagents?: SubagentClone[];
   subagentCount?: number;
   bgTasks?: BackgroundTaskItem[];
   bgTaskCount?: number;
   goalMode?: { active: boolean };
-  sessions?: Array<{
-    conversationId: string;
-    shortId: string;
-    title?: string;
-    workspaceName?: string;
-    effectiveState: string;
-    actionLabel: string;
-    model: string;
-    modelShort: string;
-    groupType: string;
-    personaId?: PersonaId;
-    usedTokens: number;
-    limitTokens: number;
-    usedRatio: number;
-    usedPercent: number;
-    contextAvailable: boolean;
-    ageSeconds: number;
-    isActive: boolean;
-    isPinned: boolean;
-  }>;
   updatedAt: number;
   serverNow: number;
   ageSeconds: number;
@@ -246,7 +225,7 @@ export interface TelemetrySnapshot {
   settleAfterSeconds?: number;
   toolCount: number;
   history: Array<{ ts: number; state: string; event: string; toolName: string; actionLabel?: string; bubble: string }>;
-  profile: { affection: number; pats: number; treats: number; plays: number; showBubble?: boolean; alwaysOnTop?: boolean; pinnedConversationId?: string; outfitMode?: OutfitMode; lang?: Lang };
+  profile: { affection: number; pats: number; treats: number; plays: number; showBubble?: boolean; alwaysOnTop?: boolean; outfitMode?: OutfitMode; lang?: Lang };
   festival?: {
     outfitMode: OutfitMode;
     detectedToday: FestivalId;
@@ -576,10 +555,10 @@ export const PET_SHARED_CSS = `
     100% { transform: scale(1, 1) translateY(0); }
   }
   @keyframes hjTouchPurr {
-    0%   { transform: scale(1, 1); }
-    30%  { transform: scale(1.02, 0.98); }
-    65%  { transform: scale(1.01, 0.99); }
-    100% { transform: scale(1, 1); }
+    0%   { transform: scale(1, 1) rotate(0deg); }
+    32%  { transform: scale(1.025, 0.975) rotate(var(--pet-lean, 3.2deg)); }
+    68%  { transform: scale(1.01, 0.99) rotate(calc(var(--pet-lean, 3.2deg) * 0.45)); }
+    100% { transform: scale(1, 1) rotate(0deg); }
   }
   .pet-touch-layer {
     position: absolute;
@@ -775,7 +754,8 @@ export const PET_SHARED_CSS = `
     backface-visibility: hidden;
     transition: left 0.34s cubic-bezier(0.22, 1, 0.36, 1), right 0.34s cubic-bezier(0.22, 1, 0.36, 1), bottom 0.34s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .pet-clone.entering img {
+  .pet-clone.entering img,
+  .pet-clone.entering .c-cv {
     animation: hjCloneReveal 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   .pet-clone.entering .c-fx,
@@ -786,6 +766,7 @@ export const PET_SHARED_CSS = `
     animation: none;
   }
   .pet-clone.leaving img,
+  .pet-clone.leaving .c-cv,
   .pet-clone.leaving .c-fx,
   .pet-clone.leaving .c-spark {
     animation: hjCloneVanish 0.21s ease-in forwards;
@@ -824,7 +805,20 @@ export const PET_SHARED_CSS = `
     transition: filter 0.32s ease;
     -webkit-user-drag: none;
   }
-  .pet-stage[data-theme="light"] .pet-clone img {
+  .pet-clone .c-cv {
+    position: absolute;
+    bottom: 0;
+    left: 2px;
+    width: 54px;
+    height: 54px;
+    display: none;
+    opacity: 0.94;
+    filter: drop-shadow(0 4px 6px rgba(8, 10, 26, 0.42));
+    pointer-events: none;
+  }
+  .pet-clone .c-cv.active { display: block; }
+  .pet-stage[data-theme="light"] .pet-clone img,
+  .pet-stage[data-theme="light"] .pet-clone .c-cv {
     filter: drop-shadow(0 3px 6px rgba(86, 92, 148, 0.20));
   }
   .pet-clone .c-spark {
@@ -940,6 +934,12 @@ export const PET_SHARED_CSS = `
   .fx-paint-dot-1 { left: calc(50% + 36px); bottom: 108px; background: #4285F4; box-shadow: 0 0 8px #4285F4; }
   .fx-paint-dot-2 { left: calc(50% + 52px); bottom: 92px; background: #FBBC04; box-shadow: 0 0 8px #FBBC04; }
   .fx-paint-dot-3 { left: calc(50% + 28px); bottom: 76px; background: #34A853; box-shadow: 0 0 8px #34A853; }
+  .pet-stage[data-persona="opus"] .fx-paint-dot-1,
+  .pet-stage[data-persona="sonnet"] .fx-paint-dot-1 { background: #D97757; box-shadow: 0 0 8px #D97757; }
+  .pet-stage[data-persona="opus"] .fx-paint-dot-2,
+  .pet-stage[data-persona="sonnet"] .fx-paint-dot-2 { background: #F6C177; box-shadow: 0 0 8px #F6C177; }
+  .pet-stage[data-persona="opus"] .fx-paint-dot-3,
+  .pet-stage[data-persona="sonnet"] .fx-paint-dot-3 { background: #FDA4AF; box-shadow: 0 0 8px #FDA4AF; }
   @keyframes hjPaintStroke {
     0%   { stroke-dashoffset: 56; opacity: 0.2; }
     45%  { stroke-dashoffset: 0; opacity: 1; }
@@ -1547,13 +1547,24 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-beat="thinking"] .fx-think-dot-1 { animation: hjThinkDot 1.7s ease-in-out 0.1s infinite; }
   .pet-stage[data-beat="thinking"] .fx-think-dot-2 { animation: hjThinkDot 1.7s ease-in-out 0.32s infinite; }
 
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-think-dot-1,
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-think-dot-2 { opacity: 0 !important; animation: none; }
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-q { color: #FB7185; animation: hjThinkQStress 0.95s ease-in-out infinite; }
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-tangle { opacity: 1; animation: hjTangleSpin 1.45s linear infinite; }
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-brain-steam-1 { animation: hjBrainSteam 1.25s ease-out infinite; }
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-brain-steam-2 { animation: hjBrainSteam 1.25s ease-out 0.55s infinite; }
-  .pet-stage[data-temperament="turbo"][data-beat="thinking"] .fx-sweat { opacity: 1; animation: hjSweatDrop 1.30s ease-in infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .fx-think-dot-1,
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .fx-think-dot-2 { opacity: 0 !important; animation: none; }
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .fx-q { color: #FB7185; animation: hjThinkQStress 0.95s ease-in-out infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .fx-tangle { opacity: 1; animation: hjTangleSpin 1.45s linear infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .fx-brain-steam-1 { animation: hjBrainSteam 1.25s ease-out infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .fx-brain-steam-2 { animation: hjBrainSteam 1.25s ease-out 0.55s infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .fx-sweat { opacity: 1; animation: hjSweatDrop 1.30s ease-in infinite; }
+
+  .pet-stage[data-persona="sonnet"][data-beat="thinking"] .fx-q { color: #FDBA74; animation: hjFloatBob 1.45s ease-in-out infinite; }
+  .pet-stage[data-persona="sonnet"][data-beat="thinking"] .fx-think-dot { background: #F6C177; box-shadow: 0 0 7px rgba(246, 193, 119, 0.85); }
+  .pet-stage[data-persona="sonnet"][data-beat="thinking"] .fx-think-dot-1 { animation: hjThinkDot 1.35s ease-in-out 0.08s infinite; }
+  .pet-stage[data-persona="sonnet"][data-beat="thinking"] .fx-think-dot-2 { animation: hjThinkDot 1.35s ease-in-out 0.26s infinite; }
+  .pet-stage[data-persona="sonnet"][data-beat="thinking"] .fx-deep-mote-1 { animation: hjDeepMote 2.2s ease-in-out infinite; }
+
+  .pet-stage[data-persona="helium"][data-beat="thinking"] .fx-q { color: #6EE7B7; animation: hjFloatBob 1.3s ease-in-out infinite; }
+  .pet-stage[data-persona="helium"][data-beat="thinking"] .fx-think-dot { background: #38BDF8; box-shadow: 0 0 7px rgba(56, 189, 248, 0.85); }
+  .pet-stage[data-persona="helium"][data-beat="thinking"] .fx-think-dot-1 { animation: hjThinkDot 1.2s ease-in-out 0.06s infinite; }
+  .pet-stage[data-persona="helium"][data-beat="thinking"] .fx-think-dot-2 { animation: hjThinkDot 1.2s ease-in-out 0.22s infinite; }
 
   .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-deep-mote-1 { animation: hjDeepMote 3.2s ease-in-out infinite; }
   .pet-stage[data-temperament="titan"][data-beat="thinking"] .fx-deep-mote-2 { animation: hjDeepMote 3.6s ease-in-out 1.4s infinite; }
@@ -1617,21 +1628,10 @@ export const PET_SHARED_CSS = `
   /* Reading: real Flow hand-drawn page-flip sprite pair (read1/read2), temperament-paced */
   .pet-stage[data-beat="reading"] .fx-star-1 { animation: hjSparkUp var(--read-dur, 1.25s) ease-out infinite; }
 
-  /* Running Task: real Flow hand-drawn vintage hand-crank sewing machine (sew1/sew2) + gentle steam/sparks */
+  /* Running Task: star-core wheel / astrolabe spark accents (legacy sewing-machine steam puffs retired) */
   .fx-crank-puff {
-    position: absolute;
-    left: calc(50% - 46px);
-    bottom: 72px;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: radial-gradient(circle, rgba(255, 253, 245, 0.96), rgba(196, 224, 255, 0.65));
-    border: 1px solid rgba(42, 37, 80, 0.22);
-    opacity: 0;
-    pointer-events: none;
-    z-index: 7;
+    display: none;
   }
-  .fx-crank-puff-2 { left: calc(50% - 38px); bottom: 76px; width: 5.5px; height: 5.5px; }
   .fx-crank-spark {
     position: absolute;
     left: calc(50% + 34px);
@@ -1654,10 +1654,6 @@ export const PET_SHARED_CSS = `
     z-index: 7;
   }
   .pet-stage[data-temperament="turbo"][data-beat="running"] .fx-crank-spark-2 { animation: hjSparkUp 0.45s ease-out 0.18s infinite; }
-  .pet-stage[data-beat="running"] .fx-crank-puff-1,
-  .pet-stage[data-beat="working"] .fx-crank-puff-1 { animation: hjCrankPuff calc(var(--task-beat, 0.88s) * 1.4) ease-out infinite; }
-  .pet-stage[data-beat="running"] .fx-crank-puff-2,
-  .pet-stage[data-beat="working"] .fx-crank-puff-2 { animation: hjCrankPuff calc(var(--task-beat, 0.88s) * 1.4) ease-out calc(var(--task-beat, 0.88s) * 0.65) infinite; }
   .pet-stage[data-beat="running"] .fx-crank-spark,
   .pet-stage[data-beat="working"] .fx-crank-spark { animation: hjSparkUp calc(var(--task-beat, 0.88s) * 1.1) ease-out infinite; }
 
@@ -1901,16 +1897,11 @@ export const PET_SHARED_CSS = `
     scrollbar-width: thin;
     scrollbar-color: rgba(167, 155, 255, 0.35) transparent;
   }
-  .hover-card::-webkit-scrollbar,
-  .hc-sessions::-webkit-scrollbar { width: 4px; }
-  .hover-card::-webkit-scrollbar-track,
-  .hc-sessions::-webkit-scrollbar-track { background: transparent; }
-  .hover-card::-webkit-scrollbar-thumb,
-  .hc-sessions::-webkit-scrollbar-thumb { background: rgba(167, 155, 255, 0.35); border-radius: 999px; }
-  .hover-card::-webkit-scrollbar-thumb:hover,
-  .hc-sessions::-webkit-scrollbar-thumb:hover { background: rgba(196, 181, 253, 0.55); }
-  .pet-stage[data-theme="light"] .hover-card::-webkit-scrollbar-thumb,
-  .pet-stage[data-theme="light"] .hc-sessions::-webkit-scrollbar-thumb { background: rgba(109, 92, 231, 0.28); }
+  .hover-card::-webkit-scrollbar { width: 4px; }
+  .hover-card::-webkit-scrollbar-track { background: transparent; }
+  .hover-card::-webkit-scrollbar-thumb { background: rgba(167, 155, 255, 0.35); border-radius: 999px; }
+  .hover-card::-webkit-scrollbar-thumb:hover { background: rgba(196, 181, 253, 0.55); }
+  .pet-stage[data-theme="light"] .hover-card::-webkit-scrollbar-thumb { background: rgba(109, 92, 231, 0.28); }
   .pet-stage:not(.collapsed).has-clones .hover-card,
   .pet-stage:not(.collapsed).has-bg-tasks .hover-card { bottom: 176px; }
   .pet-stage:not(.collapsed).has-bubble .hover-card { bottom: 184px; }
@@ -2068,19 +2059,6 @@ export const PET_SHARED_CSS = `
     border-color: rgba(5, 150, 105, 0.42);
     color: #047857;
   }
-  .hc-pin-badge {
-    font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
-    background: rgba(139, 124, 255, 0.18); color: #C4B5FD;
-    border: 1px solid rgba(139, 124, 255, 0.30);
-    white-space: nowrap;
-  }
-  .hc-pin-badge.pinned {
-    background: rgba(246, 193, 119, 0.20); color: #F6C177;
-    border-color: rgba(246, 193, 119, 0.48);
-  }
-  .pet-stage[data-theme="light"] .hc-pin-badge { background: rgba(109, 92, 231, 0.12); color: #5B4BD6; border-color: rgba(109, 92, 231, 0.24); }
-  .pet-stage[data-theme="light"] .hc-pin-badge.pinned { background: rgba(217, 119, 6, 0.14); color: #B45309; border-color: rgba(217, 119, 6, 0.34); }
-
   .hc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px; padding: 1px 0; }
   .hc-label { color: #949CC2; font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hc-val { font-weight: 600; font-variant-numeric: tabular-nums; font-size: 9.2px; text-align: right; white-space: nowrap; }
@@ -2099,7 +2077,6 @@ export const PET_SHARED_CSS = `
     display: flex; align-items: center; justify-content: space-between; gap: 4px;
     font-size: 9px; font-weight: 600; color: #949CC2; margin-bottom: 3px;
   }
-  .hc-sec-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
   .hc-groups { display: grid; grid-template-columns: 1fr; gap: 4px; }
   .hc-group-box {
     padding: 3.5px 7px; border-radius: 8px;
@@ -2124,31 +2101,6 @@ export const PET_SHARED_CSS = `
   .hc-g-row .g-pct.low { color: #FB7185; }
   .hc-g-row .g-rst { color: #949CC2; text-align: right; font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  .hc-auto-btn {
-    border: 1px solid rgba(184, 174, 255, 0.28);
-    background: rgba(139, 124, 255, 0.12);
-    color: #C4B5FD; font-size: 8.5px; font-weight: 600;
-    padding: 1px 6px; border-radius: 999px; cursor: pointer;
-  }
-  .hc-auto-btn:hover { border-color: rgba(196, 181, 253, 0.6); color: #E8EAF6; }
-  .hc-auto-btn.is-auto { display: none; }
-  .pet-stage[data-theme="light"] .hc-auto-btn { color: #5B4BD6; border-color: rgba(109, 92, 231, 0.24); }
-
-  .hc-sessions { display: flex; flex-direction: column; gap: 3px; max-height: 118px; overflow-y: auto; scrollbar-width: thin; }
-  .sess-row {
-    width: 100%; text-align: left;
-    display: grid; grid-template-columns: 7px minmax(0, 1fr) auto; align-items: center; gap: 6px;
-    padding: 3px 6px; border-radius: 7px;
-    border: 1px solid rgba(167, 155, 255, 0.14);
-    background: rgba(255, 255, 255, 0.03);
-    color: #E8EAF6; font-size: 9.5px; cursor: pointer;
-    transition: border-color 0.15s ease, background 0.15s ease;
-  }
-  .sess-row:hover { border-color: rgba(196, 181, 253, 0.5); background: rgba(139, 124, 255, 0.12); }
-  .sess-row.active { border-color: rgba(139, 124, 255, 0.45); background: rgba(139, 124, 255, 0.14); }
-  .sess-row.pinned { border-color: rgba(246, 193, 119, 0.62); background: rgba(246, 193, 119, 0.12); }
-  .pet-stage[data-theme="light"] .sess-row { color: #1E2242; background: rgba(109, 92, 231, 0.04); border-color: rgba(109, 92, 231, 0.12); }
-  .pet-stage[data-theme="light"] .sess-row.pinned { background: rgba(217, 119, 6, 0.10); border-color: rgba(217, 119, 6, 0.42); }
   .hc-swatches {
     display: flex; align-items: center; justify-content: space-between; gap: 4px;
     padding: 2px 0 1px;
@@ -2304,28 +2256,6 @@ export const PET_SHARED_CSS = `
     padding: 1px 4px; border-radius: 999px; cursor: pointer;
   }
   .sw-auto.active { color: #E8EAF6; border-color: var(--p-accent); background: rgba(139, 124, 255, 0.18); }
-
-  .s-dot { width: 6px; height: 6px; border-radius: 50%; }
-  .s-dot.neon   { background: #8B7CFF; }
-  .s-dot.helium   { background: #34D399; }
-  .s-dot.hydrogen { background: #38BDF8; }
-  .s-dot.carbon { background: #F59E0B; }
-  .s-dot.opus   { background: #D97757; }
-  .s-dot.sonnet { background: #E8836B; }
-  .s-dot.gemini { background: #8B7CFF; }
-  .s-dot.claude { background: #F6C177; }
-  .s-col { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
-  .s-title { font-size: 10px; font-weight: 600; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .s-meta { color: #949CC2; font-size: 8.5px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .s-ctx { font-weight: 700; font-size: 9.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-
-  .perch-pin {
-    position: absolute; top: 3px; right: 4px;
-    width: 5px; height: 5px; border-radius: 50%;
-    background: #F6C177; box-shadow: 0 0 6px rgba(246, 193, 119, 0.95);
-    display: none; pointer-events: none;
-  }
-  .perch.is-pinned .perch-pin { display: block; }
 
   .hc-foot {
     margin-top: 4px; padding-top: 4px;
@@ -2616,7 +2546,6 @@ export function createPetWidget(
     onLangChange?: (lang: Lang) => void;
     onToggleAlwaysOnTop?: (alwaysOnTop: boolean) => void;
     onRefreshQuota?: () => void;
-    onPinSession?: (conversationId: string) => void;
     onOutfitChange?: (mode: OutfitMode) => void;
     onInteract?: (action: 'pet' | 'poke', detail: { zone: 'head' | 'cheek' | 'body'; streak: number }) => void;
     loadFestivalPack?: (festivalId: FestivalId) => Promise<FestivalPackMap | null>;
@@ -2678,17 +2607,6 @@ export function createPetWidget(
         <div class="hc-section">
           <div class="hc-sec-head"><span id="hcPoolHead">Quota Pools</span></div>
           <div class="hc-groups" id="hcGroups"></div>
-        </div>
-
-        <div class="hc-section" id="hcSessSection">
-          <div class="hc-sec-head">
-            <span id="hcSessHead">Sessions · Click to pin</span>
-            <span class="hc-sec-actions">
-              <span class="hc-pin-badge" id="hcPinBadge">Auto</span>
-              <button class="hc-auto-btn is-auto" id="hcAutoBtn" type="button">Auto</button>
-            </span>
-          </div>
-          <div class="hc-sessions" id="hcSessions"></div>
         </div>
 
         <div class="hc-sub-row" id="hcSubRow"></div>
@@ -2790,7 +2708,7 @@ export function createPetWidget(
 
         <div class="pet-shadow" id="petShadow" aria-hidden="true"></div>
 
-        <div class="pet-actor" id="petActor" title="Tap to interact · Slide horizontally to pet">
+        <div class="pet-actor" id="petActor" title="Click to interact">
           <div class="pet-touch-wrap" id="petTouchWrap">
             <div class="pet-flip" id="petFlip">
               <canvas class="pet-gl-canvas" id="petGlCanvas" width="256" height="256" aria-hidden="true"></canvas>
@@ -2826,6 +2744,17 @@ export function createPetWidget(
                 </linearGradient>
               </defs>
               <path class="bf-body" id="bfBody" fill="url(#bfGradGem)" d="M24,2.5 C25.8,15.4 32.6,22.2 45.5,24 C32.6,25.8 25.8,32.6 24,45.5 C22.2,32.6 15.4,25.8 2.5,24 C15.4,22.2 22.2,15.4 24,2.5 Z" />
+              <g class="bf-claude-rays" id="bfClaudeRays" fill="url(#bfGradCla)" opacity="0">
+                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(0 24 24)" />
+                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(45 24 24)" />
+                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(90 24 24)" />
+                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(135 24 24)" />
+                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(180 24 24)" />
+                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(225 24 24)" />
+                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(270 24 24)" />
+                <rect x="21.6" y="4.5" width="4.8" height="17" rx="2.4" transform="rotate(315 24 24)" />
+                <circle cx="24" cy="24" r="7.2" />
+              </g>
               <ellipse cx="20.4" cy="18.8" rx="2.4" ry="1.2" transform="rotate(-32 20.4 18.8)" fill="rgba(255,255,255,0.58)" />
               <g class="bf-eyes-normal" fill="#FFFFFF" opacity="0.92">
                 <ellipse cx="21.0" cy="23.5" rx="1.15" ry="1.45" />
@@ -2860,7 +2789,6 @@ export function createPetWidget(
       <!-- Frosted Starlight Perch: 5h & Weekly Quotas + Top Context Aura -->
       <div class="perch" id="petPerch">
         <div class="ctx-aura"><i id="ctxAuraFill"></i></div>
-        <span class="perch-pin" id="perchPin" title="Session pinned"></span>
         <span class="perch-aot-badge" id="perchAotBadge" title="Always on top">📌</span>
         <div class="q-cell">
           <span class="q-dot gold" id="dot5h"></span>
@@ -2879,7 +2807,7 @@ export function createPetWidget(
 
       <!-- Collapsed Starlight Orb -->
       <div class="pet-orb" id="petOrb">
-        ✦
+        <span class="orb-emblem" id="orbEmblem">✦</span>
         <span class="orb-dot" id="orbDot"></span>
       </div>
     </div>
@@ -2901,8 +2829,16 @@ export function createPetWidget(
   const buddyBtn = container.querySelector('#petBuddyBtn') as HTMLButtonElement;
   const buddyWheel = container.querySelector('#buddyWheel') as HTMLElement;
   const bfBody = container.querySelector('#bfBody') as SVGPathElement;
+  const bfClaudeRays = container.querySelector('#bfClaudeRays') as SVGGElement;
+  const buddySparkIcons = Array.from(container.querySelectorAll('.buddy-sparks i')) as HTMLElement[];
+  const fxStar1 = container.querySelector('.fx-star-1') as HTMLElement | null;
+  const fxDeepMote1 = container.querySelector('.fx-deep-mote-1') as HTMLElement | null;
+  const fxCrankSpark = container.querySelector('.fx-crank-spark') as HTMLElement | null;
+  const fxPackSnap = container.querySelector('.fx-pack-snap') as HTMLElement | null;
+  const paintGradStops = Array.from(container.querySelectorAll('#paintGrad stop')) as SVGStopElement[];
   const buddyToast = container.querySelector('#buddyToast') as HTMLElement;
   const orb = container.querySelector('#petOrb') as HTMLElement;
+  const orbEmblem = container.querySelector('#orbEmblem') as HTMLElement | null;
   const orbDot = container.querySelector('#orbDot') as HTMLElement;
   const petImgPrev = container.querySelector('#petImgPrev') as HTMLImageElement;
   const petImg = container.querySelector('#petImg') as HTMLImageElement;
@@ -2923,14 +2859,11 @@ export function createPetWidget(
   const hcLangBtn = container.querySelector('#hcLangBtn') as HTMLButtonElement;
   const hcBubbleBtn = container.querySelector('#hcBubbleBtn') as HTMLButtonElement;
   const hcTopPinBtn = container.querySelector('#hcTopPinBtn') as HTMLButtonElement;
-  const hcPinBadge = container.querySelector('#hcPinBadge') as HTMLElement;
   const hcCtxLabel = container.querySelector('#hcCtxLabel') as HTMLElement;
   const hcWbLbl = container.querySelector('#hcWbLbl') as HTMLElement;
   const hcPoolHead = container.querySelector('#hcPoolHead') as HTMLElement;
-  const hcSessHead = container.querySelector('#hcSessHead') as HTMLElement;
   const hoverCard = container.querySelector('#hoverCard') as HTMLElement;
   const perchWkLbl = container.querySelector('#perchWkLbl') as HTMLElement;
-  const perchPin = container.querySelector('#perchPin') as HTMLElement;
   const perchAotBadge = container.querySelector('#perchAotBadge') as HTMLElement;
   const hcAffLv = container.querySelector('#hcAffLv') as HTMLElement;
   const hcAffFill = container.querySelector('#hcAffFill') as HTMLElement;
@@ -2940,9 +2873,6 @@ export function createPetWidget(
   const hcCtxPct = container.querySelector('#hcCtxPct') as HTMLElement;
   const hcCtxBar = container.querySelector('#hcCtxBar') as HTMLElement;
   const hcGroups = container.querySelector('#hcGroups') as HTMLElement;
-  const hcSessSection = container.querySelector('#hcSessSection') as HTMLElement;
-  const hcSessions = container.querySelector('#hcSessions') as HTMLElement;
-  const hcAutoBtn = container.querySelector('#hcAutoBtn') as HTMLButtonElement;
   const hcPersonaName = container.querySelector('#hcPersonaName') as HTMLElement;
   const hcSwList = container.querySelector('#hcSwList') as HTMLElement;
   const hcSwAuto = container.querySelector('#hcSwAuto') as HTMLButtonElement;
@@ -2984,8 +2914,6 @@ export function createPetWidget(
   let cloneExpireTimer: number | null = null;
   let lastCloneSig = '';
   let localBubbleOverrideUntil = 0;
-  let localPinOverrideUntil = 0;
-  let localPinnedId = '';
   let currentPersona: PersonaId = 'neon';
   let overridePersona: PersonaId | null = null;
   let currentFestival: FestivalId = 'normal';
@@ -3024,8 +2952,6 @@ export function createPetWidget(
     }, 230);
   }
 
-  const RUN_FRAMES = [SPRITES.run1, SPRITES.run2, SPRITES.run3, SPRITES.run4];
-
   // Strict 1-to-1 pose mapping matching Antigravity's actual live run state (zero cross-pose mixing)
   interface BeatSpec {
     beat: string;
@@ -3062,6 +2988,7 @@ export function createPetWidget(
           idle_open: fPack.idle_open || fPack.greet || fPack.wink || base.idle_open,
           cheer: fPack.cheer || fPack.greet || fPack.jump || base.cheer,
           celebrate: fPack.celebrate || fPack.jump || fPack.greet || base.celebrate,
+          goal: fPack.goal || fPack.greet || base.goal,
         };
       }
     }
@@ -3073,6 +3000,17 @@ export function createPetWidget(
     return festivalCache[currentFestival]?.[personaId] || window.__HAJIMI_FESTIVAL_PACKS__?.[currentFestival]?.[personaId] || null;
   }
 
+  function getCompatibleBlinkSprite(personaId: PersonaId = currentPersona): string | undefined {
+    if (currentFestival === 'normal') {
+      const base = PERSONA_SPRITES[personaId] || PERSONA_SPRITES.neon;
+      return base.wink && base.wink !== base.idle_open ? base.wink : undefined;
+    }
+    const fPack = getFestivalOnlyPack(personaId);
+    return fPack?.idle_blink && fPack?.idle_open && fPack.idle_blink !== fPack.idle_open
+      ? fPack.idle_blink
+      : undefined;
+  }
+
   function loadFestivalScript(fid: FestivalId): Promise<FestivalPackMap | null> {
     return new Promise((resolve) => {
       const existing = window.__HAJIMI_FESTIVAL_PACKS__?.[fid];
@@ -3082,7 +3020,7 @@ export function createPetWidget(
       }
       const base = assetBase || '../assets/pet/';
       const el = document.createElement('script');
-      el.src = `${base}festivals/${fid}.js?v=841`;
+      el.src = `${base}festivals/${fid}.js?v=842`;
       el.async = true;
       el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
       el.onerror = () => resolve(null);
@@ -3222,7 +3160,21 @@ export function createPetWidget(
     const meta = PERSONA_I18N[currentLang][active];
     const ui = UI_STRINGS[currentLang];
     const claude = isClaudePersona(active);
+    const emblem = claude ? '✳' : '✦';
     bfBody.setAttribute('fill', claude ? 'url(#bfGradCla)' : 'url(#bfGradGem)');
+    syncFamiliarGeometry(morphCurrent);
+    if (orbEmblem) orbEmblem.textContent = emblem;
+    if (fxStar1) fxStar1.textContent = emblem;
+    if (fxDeepMote1) fxDeepMote1.textContent = emblem;
+    if (fxCrankSpark) fxCrankSpark.textContent = emblem;
+    if (fxPackSnap) fxPackSnap.textContent = emblem;
+    buddySparkIcons.forEach((el) => { el.textContent = emblem; });
+    const gradCols = claude
+      ? ['#D97757', '#F6C177', '#FDA4AF', '#FDE68A']
+      : ['#4285F4', '#FBBC04', '#34A853', '#EA4335'];
+    paintGradStops.forEach((st, idx) => {
+      if (gradCols[idx]) st.setAttribute('stop-color', gradCols[idx]);
+    });
     const fBadge = currentFestival !== 'normal' ? ` ${FESTIVAL_META[currentFestival].emoji}` : '';
     hcTitleText.textContent = (claude ? (currentLang === 'zh' ? '✳ Claude 伴侣' : '✳ Claude') : (currentLang === 'zh' ? '✦ 哈基米星夜' : '✦ Hajimi')) + fBadge;
     const orchRole = lastSnap?.orchestrator?.role;
@@ -3231,11 +3183,12 @@ export function createPetWidget(
       : orchRole === 'executor' && lastSnap?.orchestrator?.enabled
         ? `<span class="hc-role-pill executor">⚡ ${escHtml(ui.roleExecutor)}</span>`
         : '';
-    hcPersonaName.innerHTML = `<span class="hc-sw-title">${claude ? '✳' : '✦'} ${escHtml(meta.name)}</span>${rolePill}`;
+    hcPersonaName.innerHTML = `<span class="hc-sw-title">${emblem} ${escHtml(meta.name)}</span>${rolePill}`;
     hcSwAuto.classList.toggle('active', overridePersona === null);
     hcSwList.querySelectorAll<HTMLButtonElement>('.sw-dot').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.pid === active);
     });
+    if (activeCloneDom.size > 0) updateClonePillsAndSlots(activeCloneDom.size);
     if (lastMood) applyBubble(lastMood);
   }
 
@@ -3321,6 +3274,17 @@ export function createPetWidget(
   let morphStartT = 0;
   let morphFrom = 0;
 
+  function syncFamiliarGeometry(t: number): void {
+    bfBody.setAttribute('d', buildMorphPath(t));
+    if (isClaudePersona(currentPersona)) {
+      bfClaudeRays.setAttribute('opacity', Math.max(0, 1 - t).toFixed(3));
+      bfBody.setAttribute('opacity', Math.max(0.18, t).toFixed(3));
+    } else {
+      bfClaudeRays.setAttribute('opacity', '0');
+      bfBody.setAttribute('opacity', '1');
+    }
+  }
+
   function setFamiliarShape(isJelly: boolean, face: 'normal' | 'happy' | 'sleep' | 'warn', showHearts: boolean): void {
     morphTarget = isJelly ? 1 : 0;
     buddyBtn.classList.toggle('is-jelly', isJelly);
@@ -3330,7 +3294,7 @@ export function createPetWidget(
     buddyBtn.classList.toggle('show-hearts', showHearts);
     if (Math.abs(morphCurrent - morphTarget) < 0.01) {
       morphCurrent = morphTarget;
-      bfBody.setAttribute('d', buildMorphPath(morphCurrent));
+      syncFamiliarGeometry(morphCurrent);
       return;
     }
     if (morphRaf !== null) cancelAnimationFrame(morphRaf);
@@ -3340,7 +3304,7 @@ export function createPetWidget(
       const p = Math.min(1, (now - morphStartT) / 320);
       const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
       morphCurrent = morphFrom + (morphTarget - morphFrom) * e;
-      bfBody.setAttribute('d', buildMorphPath(morphCurrent));
+      syncFamiliarGeometry(morphCurrent);
       if (p < 1) {
         morphRaf = requestAnimationFrame(step);
       } else {
@@ -3413,17 +3377,26 @@ export function createPetWidget(
   const STRIP_COLS_BY_ACTION: Record<string, number> = {
     idle: 18, sleepy: 18, error: 18, goal: 18,
     read: 18, sew: 18, draw: 18, coding: 18, think: 18, compact: 18, summon: 18, bg: 18,
-    celebrate: 18, greet: 18, blink: 10, run: 20, spin: 16,
+    celebrate: 18, greet: 18, run: 18, spin: 18,
   };
 
   const FESTIVAL_STRIP_OUTFITS = new Set<FestivalId>(['commander', 'christmas', 'spring', 'midautumn', 'halloween']);
-  const FESTIVAL_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw', 'think', 'compact']);
+  const FESTIVAL_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw', 'think', 'compact', 'goal']);
+  const FESTIVAL_EXTRA_STRIP_ACTIONS: Partial<Record<FestivalId, Set<string>>> = {
+    halloween: new Set(['celebrate', 'summon']),
+    commander: new Set(['idle', 'sleepy']),
+  };
+
+  function hasFestivalStrip(fid: FestivalId, actionKey: string): boolean {
+    if (!FESTIVAL_STRIP_OUTFITS.has(fid)) return false;
+    return FESTIVAL_STRIP_ACTIONS.has(actionKey) || Boolean(FESTIVAL_EXTRA_STRIP_ACTIONS[fid]?.has(actionKey));
+  }
 
   function getStripFor(pid: PersonaId, actionKey: string, forceBase = false): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
     if (!assetBase && !opts?.loadStripUri) return null;
     const defaultCols = STRIP_COLS_BY_ACTION[actionKey];
     if (!defaultCols) return null;
-    const useFest = !forceBase && FESTIVAL_STRIP_OUTFITS.has(currentFestival) && FESTIVAL_STRIP_ACTIONS.has(actionKey);
+    const useFest = !forceBase && hasFestivalStrip(currentFestival, actionKey);
     if (!forceBase && !useFest && currentFestival !== 'normal' && actionKey !== 'spin') return null;
     const festId: FestivalId = useFest ? currentFestival : 'normal';
     const key = useFest ? `${festId}:${pid}:${actionKey}` : `${pid}:${actionKey}`;
@@ -3487,14 +3460,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=841`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=841`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=842`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=842`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=841`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=841`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=842`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=842`;
     }
     return entry;
   }
@@ -3613,7 +3586,7 @@ export function createPetWidget(
         meshTouchMode = 0;
       }
     }
-    const earFoldBias = (isCatgirl && profileKey === 'thinking' && tCfg.tier === 'turbo') ? 0.65 : 0.0;
+    const earFoldBias = (currentPersona === 'hydrogen' && profileKey === 'thinking') ? 0.65 : 0.0;
     const tailSpeedMult = currentPersona === 'hydrogen' ? 1.80
       : currentPersona === 'helium' ? 1.65
         : currentPersona === 'neon' ? 0.78
@@ -3647,18 +3620,18 @@ export function createPetWidget(
   ): boolean {
     if (!meshRenderer.supported) return false;
     const profile = MESH_PROFILES[profileKey] || MESH_PROFILES.idle;
-    const ok = meshRenderer.draw(img, frameIdx, totalCols, timeSec, profile, buildMeshDynamic(profileKey));
+    const dyn = buildMeshDynamic(profileKey);
+    const damp = (totalCols >= 15 && dyn.touchStrength <= 0.001) ? 0.35 : 1.0;
+    const effProfile = damp < 1.0
+      ? { ...profile, tailAmp: (profile.tailAmp ?? 0.014) * damp, earTwitchAmp: (profile.earTwitchAmp ?? 0.014) * damp }
+      : profile;
+    const ok = meshRenderer.draw(img, frameIdx, totalCols, timeSec, effProfile, dyn);
     if (ok) {
       petFlip.classList.remove('use-canvas');
       petFlip.classList.add('use-webgl');
       fpsRenderedFrames += 1;
     }
     return ok;
-  }
-
-  function drawCanvasImagePair(srcA: string, srcB: string, blend: number): boolean {
-    const chosen = (!srcB || srcA === srcB || blend < 0.5) ? srcA : srcB;
-    return drawCanvasSingleImage(chosen);
   }
 
   function disableCanvasLayer(): void {
@@ -3792,8 +3765,9 @@ export function createPetWidget(
     ch: number,
     glowTint: number,
     preferFallback = false,
+    useOutfitFlip = false,
   ): void {
-    const strip = preferFallback ? null : getStripFor(pid, 'spin', true);
+    const strip = (preferFallback || useOutfitFlip) ? null : getStripFor(pid, 'spin', true);
     const charW = cw * 0.86;
     const charH = ch * 0.86;
     const dx = (cw - charW) * 0.5;
@@ -3805,20 +3779,31 @@ export function createPetWidget(
     if (preferFallback && fallbackSrc) {
       const im = getCachedImage(fallbackSrc);
       if (im) ctx.drawImage(im, dx, dy, charW, charH);
+    } else if (useOutfitFlip && fallbackSrc) {
+      const im = getCachedImage(fallbackSrc);
+      if (im) {
+        const squashX = Math.max(0.06, Math.abs(Math.cos(angleNorm * Math.PI * 2)));
+        ctx.translate(cw * 0.5, dy + charH * 0.5);
+        ctx.scale(squashX, 1);
+        ctx.drawImage(im, -charW * 0.5, -charH * 0.5, charW, charH);
+      }
     } else if (strip && strip.ready && !strip.failed) {
-      // ONLY use the 4 crisp hand-drawn turnaround keyframes [0, 4, 8, 12] (front/right/back/left)
-      // + smooth 60 FPS perspective foreshortening so ZERO ghost face bleeds through the back of her head!
       const keys = crispKeyframesForCols(strip.cols);
       const wrapped = (((angleNorm % 1) + 1) % 1) * keys.length;
       const kIdx = Math.round(wrapped) % keys.length;
       const idx = keys[kIdx];
-      const fracFromKey = Math.abs(wrapped - Math.round(wrapped));
-      const squashX = Math.max(0.76, 1 - fracFromKey * 0.42);
       const sw = strip.img.naturalWidth / strip.cols;
       const sh = strip.img.naturalHeight;
-      ctx.translate(cw * 0.5, dy + charH * 0.5);
-      ctx.scale(squashX, 1);
-      ctx.drawImage(strip.img, idx * sw, 0, sw, sh, -charW * 0.5, -charH * 0.5, charW, charH);
+      if (keys.length >= 12) {
+        // True 18-frame hand-drawn 360° turnaround: no artificial horizontal squash needed!
+        ctx.drawImage(strip.img, idx * sw, 0, sw, sh, dx, dy, charW, charH);
+      } else {
+        const fracFromKey = Math.abs(wrapped - Math.round(wrapped));
+        const squashX = Math.max(0.76, 1 - fracFromKey * 0.42);
+        ctx.translate(cw * 0.5, dy + charH * 0.5);
+        ctx.scale(squashX, 1);
+        ctx.drawImage(strip.img, idx * sw, 0, sw, sh, -charW * 0.5, -charH * 0.5, charW, charH);
+      }
     } else {
       const b = PERSONA_SPRITES[pid] || PERSONA_SPRITES.neon;
       const a4 = [
@@ -3865,8 +3850,11 @@ export function createPetWidget(
     }
     lastCanvasDrawKey = '';
     activeHandoffTarget = { src: toSrc, pid: toPid };
-    getStripFor(fromPid, 'spin', true);
-    getStripFor(toPid, 'spin', true);
+    const useOutfitFlip = currentFestival !== 'normal';
+    if (!useOutfitFlip) {
+      getStripFor(fromPid, 'spin', true);
+      getStripFor(toPid, 'spin', true);
+    }
     getCachedImage(fromSrc);
     getCachedImage(toSrc);
     stage.dataset.handoffDir = dir;
@@ -3936,10 +3924,11 @@ export function createPetWidget(
 
       if (p >= 0.49 && !particlesBurst) {
         particlesBurst = true;
-        spawnTouchParticles(0.5, 0.42, isCmd ? ['✦', '☾', '✨', '♡'] : ['⚡', '✦', '✨', '☾'], 7);
+        const sym = isClaudePersona(toPid) ? '✳' : '✦';
+        spawnTouchParticles(0.5, 0.42, isCmd ? [sym, '☾', '✨', '♡'] : ['⚡', sym, '✨', '☾'], 7);
       }
 
-      drawTurnaroundAngle(petCtx, activePid, activeFallback, spinAngle, liftY, cw, ch, 0, preferFallback);
+      drawTurnaroundAngle(petCtx, activePid, activeFallback, spinAngle, liftY, cw, ch, 0, preferFallback, useOutfitFlip);
 
       drawHelicalRibbonHalf(petCtx, cw, ch, p, 0, colA, colB, true);
       drawHelicalRibbonHalf(petCtx, cw, ch, p, Math.PI, colC, colA, true);
@@ -4137,9 +4126,10 @@ export function createPetWidget(
         const keys = crispKeyframesForCols(strip.cols);
         let celIdx: number;
         if (keys.length >= 15) {
-          if (actionKey === 'sleepy') {
-            // Seamless inhale-exhale ping-pong breathing (~10 FPS, zero wrap jump!)
-            const ppMs = Math.round(3600 * Math.min(1.15, Math.max(0.85, tierScale)));
+          if (actionKey === 'sleepy' || actionKey === 'think') {
+            // Seamless ping-pong breathing / pondering (~10 FPS, zero wrap seam jump!)
+            const basePp = actionKey === 'sleepy' ? 3600 : 3760;
+            const ppMs = Math.round(basePp * Math.min(1.25, Math.max(0.75, tierScale)));
             const p = (elapsed % ppMs) / ppMs;
             const tri = 1 - Math.abs(2 * p - 1);
             celIdx = keys[Math.min(keys.length - 1, Math.round(tri * (keys.length - 1)))];
@@ -4163,7 +4153,7 @@ export function createPetWidget(
           drawCanvasStripCel(strip, keys.indexOf(celIdx) / Math.max(1, keys.length), true);
           setRenderMode('cel-steady', keys.length);
         }
-      } else {
+      } else if (actionKey === null && frames.length > 2) {
         const total = frames.length;
         const phase = (elapsed % fallbackCycleMs) / fallbackCycleMs;
         const idx = Math.floor(phase * total) % total;
@@ -4174,6 +4164,18 @@ export function createPetWidget(
           setRenderMode('cel-steady', total);
         } else {
           setPetFrame(frames[idx], true);
+          setRenderMode('img', 0);
+        }
+      } else {
+        // Hold single crisp pose smoothly via 60fps WebGL mesh while strip loads or when absent (ZERO 2-frame hard-cutting!)
+        const holdSrc = frames[0];
+        const im = getCachedImage(holdSrc);
+        if (im && drawMeshFrame(im, 0, 1, timeSec, profileKey)) {
+          setRenderMode('webgl-60fps', 1);
+        } else if (drawCanvasSingleImage(holdSrc)) {
+          setRenderMode('cel-steady', 1);
+        } else {
+          setPetFrame(holdSrc, true);
           setRenderMode('img', 0);
         }
       }
@@ -4252,21 +4254,68 @@ export function createPetWidget(
             setRenderMode('cel-60fps', cKeys.length);
           }
         } else {
-          drawCanvasStripCel(celStrip, jumpBlend >= 0.45 ? 1 : 0, false);
-          setRenderMode('cel-60fps', 2);
+          drawCanvasStripCel(celStrip, 0, false);
+          setRenderMode('cel-60fps', 1);
         }
       } else {
-        const drew = drawCanvasSingleImage(jumpBlend >= 0.45 ? jumpFrame : cheerFrame);
-        if (drew) {
-          setRenderMode('cel-60fps', 2);
+        // Non-daily outfits have no 18f celebrate strip: animate ONE crisp celebratory pose smoothly at 60fps!
+        const poseSrc = jumpFrame || cheerFrame;
+        const im = getCachedImage(poseSrc);
+        if (im && drawMeshFrame(im, 0, 1, (now - startTs) / 1000, 'celebrate')) {
+          setRenderMode('webgl-60fps', 1);
+        } else if (drawCanvasSingleImage(poseSrc)) {
+          setRenderMode('cel-60fps', 1);
         } else {
-          setPetFrame(jumpBlend >= 0.45 ? jumpFrame : cheerFrame, true);
+          setPetFrame(poseSrc, true);
         }
       }
       actor.style.transform = `translate3d(0px, ${y.toFixed(1)}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
       const shScale = Math.max(0.62, 1 + y * 0.022);
       petShadow.style.transform = `scaleX(${shScale.toFixed(3)})`;
       petShadow.style.opacity = String(Math.max(0.28, 0.90 + y * 0.032));
+      gaitRaf = requestAnimationFrame(step);
+    };
+    gaitRaf = requestAnimationFrame(step);
+  }
+
+  // Smooth 60fps chakra-pulse summoning loop for non-daily outfits (ZERO 2-frame hard-cutting!)
+  function startSummonPulse(sealSrc: string): void {
+    if (gaitRaf !== null) { cancelAnimationFrame(gaitRaf); gaitRaf = null; }
+    if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
+    if (runTimer !== null) { window.clearInterval(runTimer); runTimer = null; }
+    if (!sealSrc) return;
+    getCachedImage(sealSrc);
+    if (paused || document.hidden || collapsed) {
+      setPetFrame(sealSrc, true);
+      return;
+    }
+    const startTs = performance.now();
+    const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
+    const cycleMs = Math.max(920, Math.round(tCfg.summonMs * 4.2));
+    const step = (now: number) => {
+      if (paused || collapsed || document.hidden) {
+        gaitRaf = null;
+        return;
+      }
+      const elapsed = now - startTs;
+      const timeSec = elapsed / 1000;
+      const p = (elapsed % cycleMs) / cycleMs;
+      const wave = Math.sin(p * Math.PI * 2);
+      const y = -3.8 * wave;
+      const sy = 1 + 0.024 * wave;
+      const sx = 1 / Math.sqrt(sy);
+      const im = getCachedImage(sealSrc);
+      if (im && drawMeshFrame(im, 0, 1, timeSec, 'summon')) {
+        setRenderMode('webgl-60fps', 1);
+      } else if (drawCanvasSingleImage(sealSrc)) {
+        setRenderMode('cel-60fps', 1);
+      } else {
+        setPetFrame(sealSrc, true);
+      }
+      actor.style.transform = `translate3d(0px, ${y.toFixed(1)}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
+      const shScale = Math.max(0.76, 1 + y * 0.02);
+      petShadow.style.transform = `scaleX(${shScale.toFixed(3)})`;
+      petShadow.style.opacity = String(Math.max(0.45, 0.90 + y * 0.025));
       gaitRaf = requestAnimationFrame(step);
     };
     gaitRaf = requestAnimationFrame(step);
@@ -4281,31 +4330,6 @@ export function createPetWidget(
     singleLap?: boolean;
     onDone?: () => void;
   }
-
-  const CODING_SPEED_MS: Record<PersonaId, number> = {
-    hydrogen: 75,
-    helium: 95,
-    sonnet: 115,
-    neon: 165,
-    carbon: 210,
-    opus: 245,
-  };
-  const CODING_BEAT_SEC: Record<PersonaId, number> = {
-    hydrogen: 0.75,
-    helium: 0.88,
-    sonnet: 1.00,
-    neon: 1.25,
-    carbon: 1.75,
-    opus: 2.10,
-  };
-  const TASK_SPEED_MS: Record<PersonaId, number> = {
-    hydrogen: 165,
-    helium: 180,
-    sonnet: 195,
-    neon: 230,
-    carbon: 250,
-    opus: 265,
-  };
 
   function spawnSkidDust(x: number, dir: number): void {
     const fxHost = stage.querySelector('.pet-fx');
@@ -4447,7 +4471,7 @@ export function createPetWidget(
           const normPhase = gaitPhase / (Math.PI * 2);
           if (runStrip && runStrip.ready && !runStrip.failed) {
             drawCanvasStripCel(runStrip, normPhase, true);
-            setRenderMode('cel-60fps', 4);
+            setRenderMode('cel-60fps', crispKeyframesForCols(runStrip.cols).length);
           } else {
             const idx = Math.floor(normPhase * frames.length) % frames.length;
             if (drawCanvasSingleImage(frames[idx])) {
@@ -4618,13 +4642,17 @@ export function createPetWidget(
         return { beat: 'working', frames: wFrames.length > 0 ? wFrames : [openIdle], frameMs: Math.round(t.sewFrameMs * 1.15), forceBase: !hasFestSew && currentFestival === 'normal' };
       }
       case 'greet':
-        return { beat: 'greet', frames: [openIdle, pack.cheer || pack.greet || openIdle], frameMs: 520 };
+        return { beat: 'greet', frames: [pack.cheer || pack.greet || openIdle], frameMs: 520 };
       case 'happy':
-        return { beat: 'happy', frames: [openIdle, pack.cheer || pack.greet || openIdle], frameMs: 360 };
+        return { beat: 'happy', frames: [pack.cheer || pack.greet || openIdle], frameMs: 360 };
       case 'celebrate':
         return { beat: 'celebrate', frames: celFrames.length > 0 ? celFrames : [openIdle], frameMs: 340 };
-      case 'goal':
-        return { beat: 'goal', frames: [pack.goal || pack.greet || openIdle], frameMs: 360, forceBase: currentFestival !== 'normal' };
+      case 'goal': {
+        const gPose = (currentFestival !== 'normal' && fPack)
+          ? (fPack.goal || fPack.greet || openIdle)
+          : (pack.goal || pack.greet || openIdle);
+        return { beat: 'goal', frames: [gPose], frameMs: 360, forceBase: false };
+      }
       case 'error':
       case 'surprised':
         return { beat: 'error', frames: [pack.error || pack.think || openIdle] };
@@ -4758,7 +4786,7 @@ export function createPetWidget(
     } else if (mood === 'handoff_commander' || mood === 'handoff_executor') {
       setFamiliarShape(false, 'happy', true);
     } else if (mood === 'thinking') {
-      setFamiliarShape(false, tCfg.tier === 'turbo' ? 'warn' : 'normal', false);
+      setFamiliarShape(false, currentPersona === 'hydrogen' ? 'warn' : 'normal', false);
     } else if (mood === 'sleepy') {
       setFamiliarShape(false, 'sleep', false);
     } else if (mood === 'error' || mood === 'surprised' || mood === 'quota_warn') {
@@ -4830,11 +4858,19 @@ export function createPetWidget(
       return;
     }
     if (mood === 'summoning') {
-      startSmoothClip('summon', spec.frames, spec.frameMs || tCfg.summonMs, true, fb);
+      if (currentFestival === 'normal' || hasFestivalStrip(currentFestival, 'summon')) {
+        startSmoothClip('summon', spec.frames, spec.frameMs || tCfg.summonMs, true, fb);
+      } else {
+        startSummonPulse(pack.summon1 || pack.summon2 || openIdle);
+      }
       return;
     }
     if (mood === 'greet' || mood === 'happy') {
-      startSmoothClip('greet', spec.frames, spec.frameMs || 420, true, fb);
+      if (currentFestival === 'normal') {
+        startSmoothClip('greet', spec.frames, spec.frameMs || 420, true, fb);
+      } else {
+        startMeshPoseLoop(spec.frames[0] || openIdle, 'greet');
+      }
       return;
     }
     if (mood === 'bg_tasks') {
@@ -4842,22 +4878,23 @@ export function createPetWidget(
       return;
     }
     if (mood === 'goal') {
-      startSmoothClip('goal', spec.frames, spec.frameMs || 360, true, true);
+      startSmoothClip('goal', spec.frames, spec.frameMs || 360, true, false);
       return;
     }
     if (mood === 'idle') {
-      if (currentFestival === 'normal') {
+      const blinkSrc = getCompatibleBlinkSprite(currentPersona);
+      if (currentFestival === 'normal' || hasFestivalStrip(currentFestival, 'idle')) {
         startSmoothClip('idle', [openIdle], 180, true, false);
       } else if (meshRenderer.supported) {
-        startMeshPoseLoop(openIdle, 'idle', pack.wink || openIdle);
+        startMeshPoseLoop(openIdle, 'idle', blinkSrc);
       } else {
         setPetFrame(openIdle);
-        scheduleIdleChoreo(pack);
+        if (blinkSrc) scheduleIdleChoreo(pack);
       }
       return;
     }
     if (mood === 'sleepy') {
-      if (currentFestival === 'normal') {
+      if (currentFestival === 'normal' || hasFestivalStrip(currentFestival, 'sleepy')) {
         startSmoothClip('sleepy', [pack.sleep || openIdle], 240, true, false);
       } else {
         startMeshPoseLoop(pack.sleep || openIdle, 'sleepy');
@@ -5061,8 +5098,6 @@ export function createPetWidget(
       }
     });
     hcPoolHead.textContent = ui.quotaPoolsTitle;
-    hcSessHead.textContent = ui.sessionsTitle;
-    hcAutoBtn.textContent = ui.autoFollowBtn;
     hcClonePreviewBtn.title = ui.clonePreviewTitle;
     hcClonePreviewBtn.textContent = previewClones
       ? (currentLang === 'zh' ? '关分身' : 'Stop')
@@ -5073,7 +5108,6 @@ export function createPetWidget(
       : ui.bgPreviewBtn;
     perch.removeAttribute('title');
     perchWkLbl.textContent = ui.wkShort;
-    perchPin.title = ui.perchPinTitle;
     perchAotBadge.title = ui.perchAotTitle;
     anchor.removeAttribute('title');
     actor.removeAttribute('title');
@@ -5092,13 +5126,12 @@ export function createPetWidget(
     if (wC) wC.title = ui.wheelCollapseTitle;
 
     syncWheelStates();
-    applyPinUi(localPinnedId);
     applyPersonaUi(currentPersona);
     renderAffectionUi();
     updateClonePillsAndSlots(activeCloneDom.size);
     updateCountdowns();
     if (lastSnap) {
-      renderGroupsAndSessionsFromSnap(lastSnap);
+      renderGroupsFromSnap(lastSnap);
     } else {
       hcGroups.innerHTML = `<div class="hc-g-row"><span class="g-lbl">--</span><span class="g-pct">--</span><span class="g-rst">${escHtml(ui.noQuotaData)}</span></div>`;
       hcCtxVal.textContent = ui.noData;
@@ -5255,36 +5288,6 @@ export function createPetWidget(
   // =========================================================================
   // Direct Tactile Pet Interaction Engine (Tap/Poke + Hover/Drag Stroke Petting)
   // =========================================================================
-  const PERSONA_TOUCH_LINES: Record<PersonaId, {
-    pokeHead: string; pokeCheek: string; pokeBody: string; pokeCombo: string;
-    petHead: string; petBody: string; petPurr: string;
-  }> = {
-    neon: {
-      pokeHead: '哎呀~ 别戳呆毛喵 ✦', pokeCheek: '脸颊软软的吧喵♡', pokeBody: '我在认真看呢喵~',
-      pokeCombo: '喵呜！再戳要反击啦 ✦', petHead: '呼噜噜~ 摸头好舒服喵♡', petBody: '贴贴能量 +2 喵~', petPurr: '尾巴摇不停啦喵♡♡',
-    },
-    carbon: {
-      pokeHead: '……别碰耳机喵。', pokeCheek: '哼，这次先原谅你喵。', pokeBody: '有任务直接吩咐就行喵。',
-      pokeCombo: '够、够了啦！有点痒喵…', petHead: '……还蛮舒服的喵。', petBody: '勉强让你多摸一下喵♡', petPurr: '呼噜…别说出去喵♡',
-    },
-    helium: {
-      pokeHead: '哇啊！护目镜歪啦喵⚡', pokeCheek: '能量满格！随时起飞喵！', pokeBody: '戳戳提速 120% 喵！',
-      pokeCombo: '哈哈好痒呀别停喵⚡', petHead: '咻——摸头充能成功喵♡', petBody: '冲刺心情超棒喵！', petPurr: '呼噜噜！起飞咯喵♡♡',
-    },
-    hydrogen: {
-      pokeHead: '呀~ 双马尾晃起来了喵', pokeCheek: '软乎乎的嘛喵♡', pokeBody: '需要我帮忙吗喵~',
-      pokeCombo: '呜哇好痒喵~ ♡', petHead: '唔嗯~ 再多摸摸头喵♡', petBody: '最喜欢和你贴贴喵~', petPurr: '幸福到飘起来啦喵♡♡',
-    },
-    opus: {
-      pokeHead: '轻点哦，眼镜要滑啦 ✳', pokeCheek: '呵呵，是在提醒我休息吗？', pokeBody: '随时准备深度推演 ✳',
-      pokeCombo: '真拿你没办法呀，笑 ✳', petHead: '很温柔呢，谢谢你 ✳', petBody: '心情瞬间沉淀下来了 ♡', petPurr: '被治愈到了，继续并肩吧 ✳',
-    },
-    sonnet: {
-      pokeHead: '呀~ 被你点到啦 ✳', pokeCheek: '嗯？想和我聊聊天吗？', pokeBody: '一直在这里陪着你 ✳',
-      pokeCombo: '哈哈，真的好痒呀 ♡', petHead: '好温暖的抚摸，谢谢你 ✳', petBody: '感觉灵感都变温柔了 ♡', petPurr: '好开心，一直陪着你呀 ✳',
-    },
-  };
-
   let pokeStreak = 0;
   let pokeStreakTimer: number | null = null;
   let lastPokeSendAt = 0;
@@ -5358,8 +5361,11 @@ export function createPetWidget(
       if (nowMood === 'idle' || nowMood === 'sleepy') {
         const p = getActiveSprites(currentPersona);
         const restSrc = nowMood === 'sleepy' ? (p.sleep || p.wink) : (p.idle_open || p.wink);
-        if (meshRenderer.supported) {
-          startMeshPoseLoop(restSrc, nowMood, nowMood === 'idle' ? (p.wink || restSrc) : undefined);
+        const restAction = nowMood === 'sleepy' ? 'sleepy' : 'idle';
+        if (currentFestival === 'normal' || hasFestivalStrip(currentFestival, restAction)) {
+          startSmoothClip(restAction, [restSrc], nowMood === 'sleepy' ? 240 : 180, true, false);
+        } else if (meshRenderer.supported) {
+          startMeshPoseLoop(restSrc, nowMood, nowMood === 'idle' ? getCompatibleBlinkSprite(currentPersona) : undefined);
         } else {
           setPetFrame(restSrc, true);
         }
@@ -5919,31 +5925,6 @@ export function createPetWidget(
     return low.includes('claude') || low.includes('gpt') ? '#F6C177' : '#8B7CFF';
   }
 
-  function applyPinUi(pinnedId: string): void {
-    const isPinned = Boolean(pinnedId);
-    const ui = UI_STRINGS[currentLang];
-    hcPinBadge.textContent = isPinned ? `📌 ${ui.pinnedBadge}` : ui.autoBadge;
-    hcPinBadge.classList.toggle('pinned', isPinned);
-    hcAutoBtn.classList.toggle('is-auto', !isPinned);
-    perch.classList.toggle('is-pinned', isPinned);
-  }
-
-  function handlePinSelect(targetId: string): void {
-    const next = targetId && targetId === localPinnedId ? '' : targetId;
-    localPinnedId = next;
-    localPinOverrideUntil = Date.now() + 1400;
-    applyPinUi(next);
-    hcSessions.querySelectorAll<HTMLButtonElement>('.sess-row').forEach((btn) => {
-      btn.classList.toggle('pinned', Boolean(next) && btn.dataset.cid === next);
-    });
-    opts?.onPinSession?.(next);
-  }
-
-  hcAutoBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    handlePinSelect('');
-  });
-
   const PREVIEW_CLONES: SubagentClone[] = [
     { conversationId: 'pv-1', shortId: 'pv1', personaId: 'hydrogen', state: 'drawing', actionLabel: '', model: 'gemini-4-hydrogen-high', modelShort: 'Gemini Hydrogen' },
     { conversationId: 'pv-2', shortId: 'pv2', personaId: 'opus', state: 'thinking', actionLabel: '', model: 'claude-opus-5-5-high', modelShort: 'Claude Opus' },
@@ -6004,12 +5985,13 @@ export function createPetWidget(
 
   function cloneFxHtml(state: string, pid: PersonaId = 'neon'): string {
     const tier = (PERSONA_TEMPERAMENT[pid] || PERSONA_TEMPERAMENT.neon).tier;
+    const sym = isClaudePersona(pid) ? '✳' : '✦';
     if (state === 'drawing') {
-      return `<span class="c-fx c-fx-star" data-state="drawing" aria-hidden="true">✦</span>`;
+      return `<span class="c-fx c-fx-star" data-state="drawing" aria-hidden="true">${sym}</span>`;
     }
     if (state === 'thinking') {
-      if (tier === 'turbo') return `<span class="c-fx c-fx-tangle" data-state="thinking" aria-hidden="true">🌀</span>`;
-      if (tier === 'titan') return `<span class="c-fx c-fx-meditate" data-state="thinking" aria-hidden="true">✦</span>`;
+      if (pid === 'hydrogen') return `<span class="c-fx c-fx-tangle" data-state="thinking" aria-hidden="true">🌀</span>`;
+      if (tier === 'titan' || pid === 'sonnet') return `<span class="c-fx c-fx-meditate" data-state="thinking" aria-hidden="true">${sym}</span>`;
       return `<span class="c-fx c-fx-think" data-state="thinking" aria-hidden="true">?</span>`;
     }
     if (state === 'coding') return `<span class="c-fx c-fx-code" data-state="coding" aria-hidden="true">{ }</span>`;
@@ -6019,11 +6001,38 @@ export function createPetWidget(
     return '';
   }
 
+  function cloneStripActionFor(state: string): string | null {
+    if (state === 'coding') return 'coding';
+    if (state === 'running') return 'sew';
+    if (state === 'reading') return 'read';
+    if (state === 'thinking') return 'think';
+    if (state === 'drawing') return 'draw';
+    if (state === 'working' || state === 'bg_tasks') return 'bg';
+    if (state === 'compacting') return 'compact';
+    if (state === 'celebrate' || state === 'happy') return 'celebrate';
+    if (state === 'sleepy') return 'sleepy';
+    if (state === 'error') return 'error';
+    if (state === 'idle') return 'idle';
+    return null;
+  }
+
   const SUMMON_SEAL_MS = 920;
   const activeCloneDom = new Map<string, HTMLElement>();
-  const activeCloneAnim = new Map<string, { frames: string[]; state: string; img: HTMLImageElement; every: number }>();
+  interface CloneAnimEntry {
+    pid: PersonaId;
+    state: string;
+    stripAction: string | null;
+    frames: string[];
+    img: HTMLImageElement;
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D | null;
+    every: number;
+    lastDrawKey: string;
+  }
+  const activeCloneAnim = new Map<string, CloneAnimEntry>();
   const pendingSpawnQueue: SubagentClone[] = [];
   let cloneTick = 0;
+  let cloneStartTs = 0;
   let cloneFrameTimer: number | null = null;
   let summonGateTimer: number | null = null;
   let preSummonMood: PetMood = 'idle';
@@ -6059,15 +6068,61 @@ export function createPetWidget(
       cloneFrameRaf = null;
       return;
     }
+    if (cloneStartTs === 0) cloneStartTs = now;
+    const elapsed = now - cloneStartTs;
+    const forceBaseClone = currentFestival === 'commander' && currentOutfitMode === 'auto';
     if (now - cloneLastStepAt >= 33) {
       cloneLastStepAt = now;
       cloneTick += 1;
       activeCloneAnim.forEach((info) => {
-        const scaled = Math.max(1, info.every * 2);
-        if (info.frames.length > 1 && cloneTick % scaled === 0) {
-          const idx = Math.floor(cloneTick / scaled) % info.frames.length;
-          const next = info.frames[idx];
-          if (next && info.img.src !== next) info.img.src = next;
+        const strip = info.stripAction ? getStripFor(info.pid, info.stripAction, forceBaseClone) : null;
+        if (strip && strip.ready && !strip.failed && info.ctx) {
+          const keys = crispKeyframesForCols(strip.cols);
+          const tierScale = PERSONA_SPEED_SCALE[info.pid] ?? 1.0;
+          let idx: number;
+          if (keys.length >= 15 && (info.stripAction === 'sleepy' || info.stripAction === 'think')) {
+            const basePp = info.stripAction === 'sleepy' ? 3600 : 3760;
+            const ppMs = Math.round(basePp * Math.min(1.25, Math.max(0.75, tierScale)));
+            const p = (elapsed % ppMs) / ppMs;
+            const tri = 1 - Math.abs(2 * p - 1);
+            idx = keys[Math.min(keys.length - 1, Math.round(tri * (keys.length - 1)))];
+          } else {
+            const baseMs = info.stripAction === 'idle' ? 2500
+              : info.stripAction === 'coding' ? 1650
+                : info.stripAction === 'sew' ? 1750
+                  : info.stripAction === 'read' ? 2100
+                    : info.stripAction === 'draw' ? 2100
+                      : info.stripAction === 'compact' ? 1950
+                        : info.stripAction === 'celebrate' ? 1650 : 2000;
+            const cycMs = Math.round(baseMs * tierScale);
+            const phase = (elapsed % cycMs) / cycMs;
+            idx = keys[Math.floor(phase * keys.length) % keys.length];
+          }
+          const drawKey = `${strip.img.src}#${idx}`;
+          info.canvas.classList.add('active');
+          info.img.style.opacity = '0';
+          if (drawKey !== info.lastDrawKey) {
+            info.lastDrawKey = drawKey;
+            const sw = strip.img.naturalWidth / strip.cols;
+            const sh = strip.img.naturalHeight;
+            info.ctx.clearRect(0, 0, info.canvas.width, info.canvas.height);
+            info.ctx.imageSmoothingEnabled = true;
+            info.ctx.imageSmoothingQuality = 'high';
+            info.ctx.drawImage(strip.img, idx * sw, 0, sw, sh, 0, 0, info.canvas.width, info.canvas.height);
+          }
+        } else {
+          info.canvas.classList.remove('active');
+          info.img.style.opacity = '';
+          if (info.state === 'exploring' && info.frames.length > 2) {
+            const scaled = Math.max(1, info.every * 2);
+            if (cloneTick % scaled === 0) {
+              const idx = Math.floor(cloneTick / scaled) % info.frames.length;
+              const next = info.frames[idx];
+              if (next && info.img.src !== next) info.img.src = next;
+            }
+          } else if (info.frames[0] && info.img.src !== info.frames[0]) {
+            info.img.src = info.frames[0];
+          }
         }
       });
     }
@@ -6081,6 +6136,7 @@ export function createPetWidget(
     }
     if (cloneFrameRaf !== null) return;
     cloneLastStepAt = performance.now();
+    cloneStartTs = cloneLastStepAt;
     cloneFrameRaf = requestAnimationFrame(cloneRafStep);
   }
 
@@ -6126,17 +6182,18 @@ export function createPetWidget(
       return;
     }
     const ui = UI_STRINGS[currentLang];
+    const emblem = isClaudePersona(currentPersona) ? '✳' : '✦';
     cloneCountPill.textContent = shown > 8
-      ? `✦ ${ui.clonesPillFmt(shown)} (+${shown - 8})`
-      : `✦ ${ui.clonesPillFmt(shown)}`;
+      ? `${emblem} ${ui.clonesPillFmt(shown)} (+${shown - 8})`
+      : `${emblem} ${ui.clonesPillFmt(shown)}`;
     cloneCountPill.classList.add('show');
     const prevClones = stage.classList.contains('has-clones');
     stage.classList.toggle('has-clones', true);
     repositionBgDrones();
     if (!prevClones) notifyLayoutChange();
     hcSubRow.textContent = currentLang === 'zh'
-      ? `✦ 分身协同：${shown} 个子代理并行运行中`
-      : `✦ Subagents: ${shown} clone(s) running in parallel`;
+      ? `${emblem} 分身协同：${shown} 个子代理并行运行中`
+      : `${emblem} Subagents: ${shown} clone(s) running in parallel`;
     hcSubRow.classList.add('show');
   }
 
@@ -6152,11 +6209,15 @@ export function createPetWidget(
     el.dataset.state = c.state;
     el.style.setProperty('--c-color', meta.color);
     el.style.setProperty('--c-glow', `${meta.color}88`);
-    el.innerHTML = `<span class="c-spark">${pid === 'opus' || pid === 'sonnet' ? '✳' : '✦'}</span>${cloneFxHtml(c.state, pid)}<img src="${frames[0]}" alt="${escHtml(meta.name)}" draggable="false" />`;
+    el.innerHTML = `<span class="c-spark">${pid === 'opus' || pid === 'sonnet' ? '✳' : '✦'}</span>${cloneFxHtml(c.state, pid)}<img src="${frames[0]}" alt="${escHtml(meta.name)}" draggable="false" /><canvas class="c-cv" width="108" height="108" aria-hidden="true"></canvas>`;
     const imgEl = el.querySelector('img') as HTMLImageElement;
+    const cvEl = el.querySelector('.c-cv') as HTMLCanvasElement;
+    const cvCtx = cvEl.getContext('2d');
+    const stripAction = cloneStripActionFor(c.state);
+    if (stripAction) getStripFor(pid, stripAction, currentFestival === 'commander' && currentOutfitMode === 'auto');
     petClones.appendChild(el);
     activeCloneDom.set(cid, el);
-    activeCloneAnim.set(cid, { frames, state: c.state, img: imgEl, every: cloneEveryFor(pid, c.state) });
+    activeCloneAnim.set(cid, { pid, state: c.state, stripAction, frames, img: imgEl, canvas: cvEl, ctx: cvCtx, every: cloneEveryFor(pid, c.state), lastDrawKey: '' });
     syncCloneTicker();
     spawnSmokeBurst(el, 'poof-in');
     window.setTimeout(() => el.classList.remove('entering'), 460);
@@ -6212,10 +6273,24 @@ export function createPetWidget(
         const frames = cloneFramesFor(pid, c.state);
         if (img) {
           const prevAnim = activeCloneAnim.get(c.conversationId);
+          const cvEl = prevAnim?.canvas || (existing.querySelector('.c-cv') as HTMLCanvasElement);
+          const cvCtx = prevAnim?.ctx ?? (cvEl ? cvEl.getContext('2d') : null);
+          const stripAction = cloneStripActionFor(c.state);
+          if (stripAction) getStripFor(pid, stripAction, currentFestival === 'commander' && currentOutfitMode === 'auto');
           if (!prevAnim || prevAnim.state !== c.state || prevAnim.frames[0] !== frames[0]) {
             img.src = frames[0];
           }
-          activeCloneAnim.set(c.conversationId, { frames, state: c.state, img, every: cloneEveryFor(pid, c.state) });
+          activeCloneAnim.set(c.conversationId, {
+            pid,
+            state: c.state,
+            stripAction,
+            frames,
+            img,
+            canvas: cvEl,
+            ctx: cvCtx,
+            every: cloneEveryFor(pid, c.state),
+            lastDrawKey: prevAnim && prevAnim.pid === pid && prevAnim.stripAction === stripAction ? prevAnim.lastDrawKey : '',
+          });
         }
         if (existing.dataset.state !== c.state) {
           existing.dataset.state = c.state;
@@ -6315,14 +6390,13 @@ export function createPetWidget(
     });
   }
 
-  function renderGroupsAndSessionsFromSnap(snap: TelemetrySnapshot): void {
+  function renderGroupsFromSnap(snap: TelemetrySnapshot): void {
     const ui = UI_STRINGS[currentLang];
-    const isZh = currentLang === 'zh';
     const ctx = snap.context;
     const ctxRatio = ctx?.available ? Math.max(0, Math.min(1, ctx.usedRatio)) : 0;
     const ctxHex = ctxRatio >= 0.9 ? '#F472B6' : ctxRatio >= 0.75 ? '#F6C177' : '#8B7CFF';
-    const activeSess = (snap.sessions || []).find((s) => s.isActive);
-    hcCtxModel.textContent = activeSess ? `· ${activeSess.modelShort}` : (snap.quota?.groupName ? `· ${shortGroupTitle(snap.quota.groupName)}` : '');
+    const ctxModelName = snap.modelShort || (snap.quota?.groupName ? shortGroupTitle(snap.quota.groupName) : '');
+    hcCtxModel.textContent = ctxModelName ? `· ${ctxModelName}` : '';
     hcCtxVal.textContent = ctx?.available ? `${fmtTokens(ctx.usedTokens)} / ${fmtTokens(ctx.limitTokens)}` : ui.noData;
     hcCtxPct.textContent = ctx?.available ? `${Math.round(ctxRatio * 100)}%` : '--';
     hcCtxBar.style.width = `${Math.round(ctxRatio * 100)}%`;
@@ -6363,49 +6437,6 @@ export function createPetWidget(
           </div>`;
         })
         .join('');
-    }
-
-    const sessList = snap.sessions || [];
-    if (sessList.length === 0) {
-      hcSessSection.style.display = 'none';
-    } else {
-      hcSessSection.style.display = '';
-      const titleCounts = new Map<string, number>();
-      for (const s of sessList) {
-        const base = s.title || (isZh ? `会话 #${s.shortId}` : `Session #${s.shortId}`);
-        titleCounts.set(base, (titleCounts.get(base) || 0) + 1);
-      }
-      hcSessions.innerHTML = sessList
-        .map((s) => {
-          const isPin = Boolean(localPinnedId) && s.conversationId === localPinnedId;
-          const m = (s.effectiveState in MOOD_LABELS ? s.effectiveState : 'idle') as PetMood;
-          const stateText = MOOD_I18N[currentLang][m]?.label || s.actionLabel || MOOD_LABELS[m].label;
-          const ctxStr = s.contextAvailable ? `${s.usedPercent}%` : '--';
-          const ctxClr = s.usedPercent >= 90 ? '#F472B6' : s.usedPercent >= 75 ? '#F6C177' : '#C4B5FD';
-          const baseTitle = s.title || (isZh ? `会话 #${s.shortId}` : `Session #${s.shortId}`);
-          const sessTitle = (titleCounts.get(baseTitle) || 0) > 1 && !baseTitle.includes(s.shortId)
-            ? `${baseTitle} · #${s.shortId}`
-            : baseTitle;
-          const tip = isZh
-            ? `${sessTitle} (${isPin ? '再次点击取消锁定' : '点击锁定跟随此会话'})`
-            : `${sessTitle} (${isPin ? 'Click again to unpin' : 'Click to pin session'})`;
-          const pId = inferPersonaId(s.model, s.personaId);
-          return `<button type="button" class="sess-row${s.isActive ? ' active' : ''}${isPin ? ' pinned' : ''}" data-cid="${escHtml(s.conversationId)}" title="${escHtml(tip)}">
-            <i class="s-dot ${pId}"></i>
-            <span class="s-col">
-              <span class="s-title">${isPin ? '📌 ' : ''}${escHtml(sessTitle)}</span>
-              <span class="s-meta">${escHtml(s.modelShort)} · ${escHtml(stateText.slice(0, 14))}</span>
-            </span>
-            <span class="s-ctx" style="color:${ctxClr}">${ctxStr}</span>
-          </button>`;
-        })
-        .join('');
-      hcSessions.querySelectorAll<HTMLButtonElement>('.sess-row').forEach((btn) => {
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          handlePinSelect(btn.dataset.cid || '');
-        });
-      });
     }
     updateCountdowns();
   }
@@ -6541,8 +6572,8 @@ export function createPetWidget(
     const ctxHex = ctxRatio >= 0.9 ? '#F472B6' : ctxRatio >= 0.75 ? '#F6C177' : '#8B7CFF';
     ctxAuraFill.style.width = `${Math.round(ctxRatio * 100)}%`;
     ctxAuraFill.style.background = ctxColor;
-    const activeSess = (snap.sessions || []).find((s) => s.isActive);
-    hcCtxModel.textContent = activeSess ? `· ${activeSess.modelShort}` : (snap.quota?.groupName ? `· ${shortGroupTitle(snap.quota.groupName)}` : '');
+    const ctxModelName = snap.modelShort || (snap.quota?.groupName ? shortGroupTitle(snap.quota.groupName) : '');
+    hcCtxModel.textContent = ctxModelName ? `· ${ctxModelName}` : '';
     hcCtxVal.textContent = ctx?.available ? `${fmtTokens(ctx.usedTokens)} / ${fmtTokens(ctx.limitTokens)}` : UI_STRINGS[currentLang].noData;
     hcCtxPct.textContent = ctx?.available ? `${Math.round(ctxRatio * 100)}%` : '--';
     hcCtxBar.style.width = `${Math.round(ctxRatio * 100)}%`;
@@ -6570,11 +6601,7 @@ export function createPetWidget(
     barWk.style.width = `${wkPct}%`;
     barWk.style.background = lowWk ? '#FB7185' : 'linear-gradient(90deg, #60A5FA, #8B7CFF)';
 
-    if (Date.now() >= localPinOverrideUntil) {
-      localPinnedId = String(snap.pinnedConversationId || snap.profile?.pinnedConversationId || '');
-    }
-    applyPinUi(localPinnedId);
-    renderGroupsAndSessionsFromSnap(snap);
+    renderGroupsFromSnap(snap);
 
     // Render concurrent subagent shadow clones + one-shot TTL auto-clear (zero polling)
     if (cloneExpireTimer !== null) {

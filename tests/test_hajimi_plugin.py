@@ -199,16 +199,21 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
             self.assertIn(tok, bond_src)
         swift_src = (REPO_ROOT / "overlay/HajimiOverlay.swift").read_text(encoding="utf-8")
         self.assertNotIn("maybeForwardActorHover", swift_src)
+        self.assertIn("makeStatusBarIcon", swift_src)
+        self.assertIn("isTemplate = true", swift_src)
+        self.assertIn("beginTransparencyLayer", swift_src)
+        self.assertNotIn('btn.title = "✦"', swift_src)
+        self.assertIn("applyDockPreset", swift_src)
         install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertNotIn("strips/neon/think.webp", install_sh)
 
-        # Verify ALL 6 outfits: 6 personas x 14 daily actions (84) + 5 non-daily outfits x 6 personas x 7 actions (210) = 294 strips
+        # Verify ALL 6 outfits: 6 personas x 14 daily actions (84) + 5 non-daily outfits x 6 personas x 8 actions (240) = 324 strips
         for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
             for act in ("idle", "think", "coding", "read", "sew", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "sleepy", "error"):
                 sp = REPO_ROOT / "assets/pet/strips" / pid / f"{act}.webp"
                 self.assertTrue(sp.is_file() and sp.stat().st_size > 40_000, f"missing/tiny strip {pid}/{act}")
             for outfit in ("commander", "christmas", "spring", "midautumn", "halloween"):
-                for act in ("sew", "coding", "read", "think", "compact", "bg", "draw"):
+                for act in ("sew", "coding", "read", "think", "compact", "bg", "draw", "goal"):
                     csp = REPO_ROOT / "assets/pet/strips" / outfit / pid / f"{act}.webp"
                     self.assertTrue(csp.is_file() and csp.stat().st_size > 40_000, f"missing/tiny {outfit} strip {pid}/{act}")
 
@@ -366,6 +371,111 @@ class TestHookStateAndTelemetryDaemon(unittest.TestCase):
                     if proc.poll() is None:
                         proc.kill()
 
+    def test_auto_follow_tracks_opened_conversation_without_background_hijack(self) -> None:
+        from unittest import mock
+
+        now = time.time()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ddir = root / "data"
+            ann_dir = root / "annotations"
+            ddir.mkdir()
+            ann_dir.mkdir()
+
+            cid_a = "11111111-aaaa-1111-1111-111111111111"
+            cid_b = "22222222-bbbb-2222-2222-222222222222"
+            cid_old = "33333333-cccc-3333-3333-333333333333"
+
+            old_tp = root / "old_transcript.jsonl"
+            old_tp.write_text(
+                json.dumps({"type": "USER_INPUT", "content": "hello", "step_index": 1}) + "\n",
+                encoding="utf-8",
+            )
+
+            def write_ann(cid: str, title: str, lv_sec: int, mtime_ns: int) -> None:
+                p = ann_dir / f"{cid}.pbtxt"
+                p.write_text(
+                    f'title:"{title}" last_user_view_time:{{seconds:{lv_sec} nanos:0}} plan_execute:true\n',
+                    encoding="utf-8",
+                )
+                os.utime(p, ns=(mtime_ns, mtime_ns))
+
+            sessions = {
+                cid_a: {
+                    "state": "thinking",
+                    "event": "PreInvocation",
+                    "modelName": "gemini-4-neon-high",
+                    "conversationId": cid_a,
+                    "title": "Conv A",
+                    "updatedAt": now - 10.0,
+                },
+                cid_b: {
+                    "state": "running",
+                    "event": "PreToolUse",
+                    "modelName": "gemini-4-helium-high",
+                    "conversationId": cid_b,
+                    "title": "Conv B",
+                    "updatedAt": now - 1.0,
+                },
+            }
+            shared_io.atomic_write_json(
+                ddir / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Gemini", "buckets": []}]},
+            )
+            # Seed a stale pinnedConversationId to verify legacy pins are ignored now that session pinning is removed
+            shared_io.atomic_write_json(
+                ddir / "pet_profile.json",
+                {"pinnedConversationId": cid_b},
+            )
+            shared_io.atomic_write_json(ddir / "state.json", {**sessions[cid_b], "sessions": sessions})
+
+            # 1. Background hook in cid_b (newer updatedAt) and stale pin MUST NOT hijack cid_a (higher last_user_view_time)
+            write_ann(cid_a, "Conv A", 1000, 1_000_000_000_000)
+            write_ann(cid_b, "Conv B", 900, 900_000_000_000)
+            snap1 = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+            self.assertEqual(snap1["activeConversationId"], cid_a)
+            self.assertNotIn("sessions", snap1)
+            self.assertNotIn("pinnedConversationId", snap1)
+
+            # 2. Switch cid_a -> cid_b with tied last_user_view_time = 1010; cid_b written slightly later
+            write_ann(cid_a, "Conv A", 1010, 1_010_000_000_000)
+            write_ann(cid_b, "Conv B", 1010, 1_010_006_000_000)
+            snap2 = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+            self.assertEqual(snap2["activeConversationId"], cid_b)
+
+            # 3. Title edit / mtime bump on cid_a (same lv=1010) + fresh hook on cid_a must STAY on cid_b
+            write_ann(cid_a, "Conv A Renamed", 1010, 1_010_500_000_000)
+            sessions[cid_a]["updatedAt"] = now
+            shared_io.atomic_write_json(ddir / "state.json", {**sessions[cid_a], "sessions": sessions})
+            snap3 = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+            self.assertEqual(snap3["activeConversationId"], cid_b)
+
+            # 4. Split-poll race switching cid_b -> cid_a at lv=1020
+            write_ann(cid_b, "Conv B", 1020, 1_020_000_000_000)
+            snap4a = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+            self.assertEqual(snap4a["activeConversationId"], cid_b)
+            write_ann(cid_a, "Conv A Renamed", 1020, 1_020_005_000_000)
+            snap4b = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+            self.assertEqual(snap4b["activeConversationId"], cid_a)
+
+            # 5. Opening an older conversation not in state.json['sessions'] auto-follows it
+            write_ann(cid_old, "Old Conv", 1030, 1_030_000_000_000)
+            orig_find_tp = telemetry._find_latest_transcript
+
+            def fake_find_tp(state_tp: str, conv_id: str = "") -> Path | None:
+                if conv_id == cid_old:
+                    return old_tp
+                return orig_find_tp(state_tp, conv_id)
+
+            with mock.patch.object(telemetry, "_find_latest_transcript", side_effect=fake_find_tp):
+                snap5 = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+            self.assertEqual(snap5["activeConversationId"], cid_old)
+            self.assertEqual(snap5["activeSessionTitle"], "Old Conv")
+
+            pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+            self.assertNotIn("hcSessSection", pet_view)
+            self.assertNotIn("hcSessions", pet_view)
+
 
 class TestMcpFestivalAndStripTools(unittest.TestCase):
     def test_mcp_festival_and_strip_endpoints(self) -> None:
@@ -392,6 +502,12 @@ class TestMcpFestivalAndStripTools(unittest.TestCase):
         for new_act in ("idle", "sleepy", "error"):
             res_new = hajimi_mcp.get_hajimi_strip("neon", new_act, "normal")
             self.assertTrue(str(res_new.structuredContent["dataUri"]).startswith("data:image/webp;base64,"), new_act)
+        for outfit in ("commander", "christmas", "spring", "midautumn", "halloween"):
+            res_goal = hajimi_mcp.get_hajimi_strip("neon", "goal", outfit)
+            self.assertTrue(str(res_goal.structuredContent["dataUri"]).startswith("data:image/webp;base64,"), outfit)
+            fp = hajimi_mcp.get_hajimi_festival_pack(outfit).structuredContent["pack"]
+            for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
+                self.assertIn("goal", fp[pid], f"{outfit}/{pid} missing goal sprite")
 
         res_bad = hajimi_mcp.get_hajimi_strip("../etc", "read", "normal")
         self.assertIsNone(res_bad.structuredContent["dataUri"])
@@ -519,6 +635,138 @@ class TestThemeContrastAndLivingWallpapers(unittest.TestCase):
             tr.write_text("\n".join(lines) + "\n", encoding="utf-8")
             tasks2, _ = telemetry._extract_bg_tasks_from_transcript(tr, {})
             self.assertEqual(tasks2, [])
+
+
+class TestAnimationAuditRegressions(unittest.TestCase):
+    def test_shader_tail_mask_respects_props_and_sleepy(self) -> None:
+        mesh_src = (REPO_ROOT / "ui-src/src/petMeshRenderer.ts").read_text(encoding="utf-8")
+        self.assertIn("tailFurnGuard", mesh_src)
+        self.assertIn("uTailSide > 1.5", mesh_src)
+        sew_block = mesh_src.split("sew: {", 1)[1].split("},", 1)[0]
+        draw_block = mesh_src.split("draw: {", 1)[1].split("},", 1)[0]
+        sleepy_block = mesh_src.split("sleepy: {", 1)[1].split("},", 1)[0]
+        compact_block = mesh_src.split("compact: {", 1)[1].split("},", 1)[0]
+        summon_block = mesh_src.split("summon: {", 1)[1].split("},", 1)[0]
+        self.assertIn("tailSide: 2", sew_block)
+        self.assertIn("tailSide: 2", draw_block)
+        self.assertIn("earTwitchAmp: 0.0", sleepy_block)
+        self.assertIn("tailAmp: 0.0", sleepy_block)
+        self.assertIn("tailSide: -1", sleepy_block)
+        self.assertIn("tailSide: -1", compact_block)
+        self.assertIn("tailSide: -1", summon_block)
+
+    def test_no_two_frame_hard_cut_in_festival_actions(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+        self.assertIn("function getCompatibleBlinkSprite(", pet_view)
+        self.assertNotIn("startMeshPoseLoop(openIdle, 'idle', pack.wink || openIdle)", pet_view)
+        self.assertNotIn("jumpBlend >= 0.45 ? jumpFrame : cheerFrame", pet_view)
+        self.assertIn("function startSummonPulse(", pet_view)
+        self.assertNotIn("actionKey !== 'goal'", stage_entry)
+        self.assertNotIn("startSmoothClip('goal', spec.frames, spec.frameMs || 360, true, true)", pet_view)
+        self.assertIn("case 'goal': {", pet_view)
+        self.assertIn("forceBase: false", pet_view.split("case 'goal': {", 1)[1].split("case 'error':", 1)[0])
+        self.assertIn("'goal'", pet_view.split("FESTIVAL_STRIP_ACTIONS = new Set(", 1)[1].split(");", 1)[0])
+        self.assertIn("'goal'", stage_entry.split("FESTIVAL_STAGE_STRIP_ACTIONS = new Set(", 1)[1].split(");", 1)[0])
+        self.assertIn("else if (entry.mood === 'goal')", stage_entry)
+        self.assertIn("actionKey === 'sleepy' || actionKey === 'think'", pet_view)
+        self.assertIn("item.stripAction === 'sleepy' || item.stripAction === 'think'", stage_entry)
+        self.assertNotIn("handoffTurnaroundFrames", stage_entry)
+        self.assertIn("drawGalleryHandoffTurnaround", stage_entry)
+        self.assertIn("cloneStripActionFor", pet_view)
+
+    def test_claude_emblems_and_gallery_hints_isolated(self) -> None:
+        i18n_src = (REPO_ROOT / "ui-src/src/i18n.ts").read_text(encoding="utf-8")
+        self.assertIn("galleryHintsClaude: Record<string, string>;", i18n_src)
+        parts = i18n_src.split("galleryHintsClaude: {")
+        self.assertEqual(len(parts), 3, "Expected en and zh galleryHintsClaude blocks")
+        for block in parts[1:]:
+            body = block.split("},", 1)[0]
+            for banned in ("猫", "爪", "踩奶", "512K", "512k", "Gemini", "cat", "paw", "knead", "Banana"):
+                self.assertNotIn(banned, body, f"Found {banned!r} in galleryHintsClaude")
+
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        self.assertNotIn('[data-temperament="turbo"][data-beat="thinking"]', pet_view)
+        self.assertIn('[data-persona="hydrogen"][data-beat="thinking"]', pet_view)
+        self.assertIn("bfClaudeRays", pet_view)
+        self.assertIn("var(--pet-lean", pet_view)
+        self.assertNotIn("Slide horizontally to pet", pet_view)
+        self.assertNotIn("blink: 10", pet_view)
+
+        mcp_src = (REPO_ROOT / "server/hajimi_mcp.py").read_text(encoding="utf-8")
+        self.assertNotIn('"blink"', mcp_src)
+        for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
+            self.assertFalse((REPO_ROOT / "assets/pet/strips" / pid / "blink.webp").exists(), pid)
+
+    def test_track_b_strips_clipping_18f_sharpness_and_festival_blinks(self) -> None:
+        import base64
+        import io
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow/NumPy not installed in this Python interpreter")
+
+        def frame_laplacian_var(rgba_arr: np.ndarray) -> float:
+            bg = np.full((rgba_arr.shape[0], rgba_arr.shape[1], 3), 255.0, dtype=np.float32)
+            a = rgba_arr[:, :, 3:4].astype(np.float32) / 255.0
+            rgb = rgba_arr[:, :, :3].astype(np.float32) * a + bg * (1.0 - a)
+            gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+            lap = 4.0 * gray[1:-1, 1:-1] - gray[:-2, 1:-1] - gray[2:, 1:-1] - gray[1:-1, :-2] - gray[1:-1, 2:]
+            return float(lap.var())
+
+        # 1. Every WebP strip under assets/pet/strips/**/*.webp has < 40 total 1px edge-clipped opaque pixels
+        strips_root = REPO_ROOT / "assets/pet/strips"
+        all_strips = sorted(strips_root.rglob("*.webp"))
+        self.assertGreater(len(all_strips), 290)
+        for sp in all_strips:
+            im = Image.open(sp).convert("RGBA")
+            w, h = im.size
+            cols = max(1, w // h)
+            alpha = np.array(im)[:, :, 3] > 30
+            clipped = 0
+            for ci in range(cols):
+                cell = alpha[:, ci * h : (ci + 1) * h]
+                clipped += int(cell[0, :].sum() + cell[-1, :].sum() + cell[:, 0].sum() + cell[:, -1].sum())
+            self.assertLess(clipped, 40, f"Strip {sp.relative_to(REPO_ROOT)} clipped {clipped} border px")
+
+        # 2. All 6 daily run.webp and spin.webp are 18-frame strips with crisp Laplacian sharpness (>= 900)
+        personas = ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet")
+        for pid in personas:
+            for act in ("run", "spin"):
+                sp = strips_root / pid / f"{act}.webp"
+                im = Image.open(sp).convert("RGBA")
+                w, h = im.size
+                self.assertEqual(w // h, 18, f"{pid}/{act}.webp expected 18 frames, got {w}x{h}")
+                arr = np.array(im)
+                f0_lap = frame_laplacian_var(arr[:, :h])
+                self.assertGreaterEqual(f0_lap, 900.0, f"{pid}/{act}.webp f0 Laplacian too soft: {f0_lap:.1f}")
+
+        # 3. All 5 festival packs have homomorphic idle_open + idle_blink for all 6 personas (global L1 < 3.5)
+        for fid in ("commander", "halloween", "christmas", "midautumn", "spring"):
+            js_path = REPO_ROOT / "assets/pet/festivals" / f"{fid}.js"
+            raw = js_path.read_text(encoding="utf-8").strip()
+            marker = f'["{fid}"]='
+            data = json.loads(raw[raw.find(marker) + len(marker) :].strip().rstrip(";"))
+            for pid in personas:
+                p = data[pid]
+                self.assertIn("idle_open", p, f"{fid}/{pid} missing idle_open")
+                self.assertIn("idle_blink", p, f"{fid}/{pid} missing idle_blink")
+                self.assertNotEqual(p["idle_open"], p["idle_blink"], f"{fid}/{pid} idle_blink identical to idle_open")
+                open_arr = np.array(Image.open(io.BytesIO(base64.b64decode(p["idle_open"].split(",", 1)[1]))).convert("RGBA"), dtype=np.float32)
+                blink_arr = np.array(Image.open(io.BytesIO(base64.b64decode(p["idle_blink"].split(",", 1)[1]))).convert("RGBA"), dtype=np.float32)
+                l1 = float(np.mean(np.abs(open_arr - blink_arr)))
+                self.assertLess(l1, 3.5, f"{fid}/{pid} idle_open/idle_blink L1 too high: {l1:.2f}")
+
+        # 4. New 18f festival extra strips exist (> 40KB, 18 frames) matching FESTIVAL_EXTRA_STRIP_ACTIONS
+        for fid, acts in (("halloween", ("celebrate", "summon")), ("commander", ("idle", "sleepy"))):
+            for act in acts:
+                for pid in personas:
+                    sp = strips_root / fid / pid / f"{act}.webp"
+                    self.assertTrue(sp.is_file(), f"Missing {sp.relative_to(REPO_ROOT)}")
+                    self.assertGreater(sp.stat().st_size, 40_000, f"{sp.relative_to(REPO_ROOT)} too small")
+                    with Image.open(sp) as im:
+                        self.assertEqual(im.size[0] // im.size[1], 18, f"{fid}/{pid}/{act}.webp expected 18 frames")
 
 
 if __name__ == "__main__":

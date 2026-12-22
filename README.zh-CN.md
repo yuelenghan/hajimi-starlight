@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Google Antigravity 桌面状态伴侣宠物 + 双模式星夜水彩主题插件</strong><br/>
-  6 款按模型自动切换的角色形象 · 15 种真实 Hook 驱动 18 帧 Veo 3.1 丝滑动画（含 `/goal` 模式）· 6 套完整服装（294 条动画条带）· 响应式动态 SVG 壁纸 · 真实上下文与 5h/周配额监测 · macOS 原生透明悬浮挂件 + 侧边栏图鉴舞台 · 中英文一键切换
+  6 款按模型自动切换的角色形象 · 15 种真实 Hook 驱动 18 帧 Veo 3.1 丝滑动画（含 `/goal` 模式）· 6 套完整服装（360 条动画条带）· 响应式动态 SVG 壁纸 · 真实上下文与 5h/周配额监测 · macOS 原生透明悬浮挂件 + 侧边栏图鉴舞台 · 中英文一键切换
 </p>
 
 <p align="center">
@@ -61,19 +61,19 @@ Orchestrator 规划模式下自动换装 **星夜统帅装（Commander）**，�
 ## 核心特性
 
 - **100% 遵循 Antigravity 官方插件规范**：零 `app.asar` 修改，不影响客户端升级。
-- **6 款模型定制角色 + 全 6 套星夜衣橱（294 条 18 帧动画条带）**
+- **6 款模型定制角色 + 全 6 套星夜衣橱（360 条 18 帧动画条带）**
   - 自动匹配 **Gemini Neon / Carbon / Helium / Hydrogen**（异色瞳猫娘 + **Gemini 四角星 `✦`** 头饰）与 **Claude Opus / Sonnet**（**Claude 星芒 `✳`** 头饰）。
   - **星夜统帅装（Commander）**：在 Orchestrator 规划模式自动触发美少女战士式 360° 转圈变身。
-  - 内置 **4 套完整节日限定服装**：圣诞星夜装、新春锦鲤装、月华桂影装（中秋）、星夜魔女装（万圣节），全员 6 角色 × 7 大核心动作均为独立 18 帧 Veo 3.1 丝滑动画。
+  - 内置 **4 套完整节日限定服装**：圣诞星夜装、新春锦鲤装、月华桂影装（中秋）、星夜魔女装（万圣节）；全 5 套换装均配备 6 角色 × 8 大核心 18 帧动画（`bg`、`coding`、`compact`、`draw`、`goal`、`read`、`sew`、`think`），额外包含万圣节 `celebrate`/`summon` 与星夜统帅 `idle`/`sleepy` 专属 18 帧动画、全量 30/30 同构节日眨眼，且日常 `run`/`spin` 与子代理分身均为丝滑 18 帧动画（杜绝双帧硬切）。
 - **15 种真实运行状态动画（拒绝盲目循环）**
   - 由 Antigravity 生命周期 Hook 及 `/goal` 会话实时驱动：`idle`（待机）、`thinking`（按模型脾气节奏思考）、`coding`（猫爪敲星光笔记本）、`reading`（翻阅 512K 星光典籍）、`running`（Gemini 星核轮盘 / Claude 琥珀金星盘）、`drawing`（Nano Banana 香蕉画笔）、`summoning`（猫系结印召唤并行分身）、`compacting`（揉压 512K 记忆块）、`bg_tasks`（轻拍悬浮任务星光球）、`goal`（`/goal` 目标攻坚模式）、`handoff_commander` / `handoff_executor`（360° 转圈变身）、`celebrate`（完成欢呼）、`error`（炸毛提醒）、`sleepy`（呼噜打瞌睡）。
   - 18 帧 Veo 3.1 条带 + 32×32 WebGL 网格动态骨骼渲染（耳尖轻颤、尾羽摇摆、呼吸起伏与抚摸交互）。
 - **「星光栖息底座」真实配额遥测（零伪造数据）**
   - **上下文光带**：读取活跃会话 `transcript.jsonl` 实时 token 用量（75% 蜂蜜金、90% 樱花粉）。
   - **5h & 周配额**：读取官方 `agy usage --json`（45 秒缓存，支持手动刷新、实时倒计时与低配额提醒）。
-  - **多会话切换**：详情卡列出活跃会话，支持点选锁定或自动跟随。
+  - **活跃会话智能跟随**：仅跟随你当前正在查看的会话，不被后台任务或子代理抢占。
 - **双伴侣形态**
-  1. **macOS 原生透明悬浮挂件**（`overlay/HajimiOverlay.swift`）：自动跟随 Antigravity 窗口，支持直接拖动宠物或三指拖动，空白处点击穿透，可切换全局置顶或收起为 `✦` 小星光球，附带菜单栏控制。
+  1. **macOS 原生透明悬浮挂件**（`overlay/HajimiOverlay.swift`）：自动跟随 Antigravity 窗口，支持直接拖动宠物或三指拖动，空白处点击穿透，可切换全局置顶或收起为 `✦` 小星光球，附带原创猫娘图标顶部菜单栏与可靠停靠预设。
   2. **官方 MCP 侧边栏舞台**（`server/hajimi_mcp.py`）：原生嵌入 Antigravity 侧边栏，内置 6 角色 × 15 动作完整交互图鉴（90 个实时动画，支持 6 套服装一键切换）。
 - **双模式响应式动态 SVG 星夜主题（通过 WCAG AA 校验）**
   - 深色（`themes/hajimi-starlight-dark.json`）与浅色（`themes/hajimi-starlight-light.json`）自动适配，配备纯 CSS 驱动的响应式动态 SVG 壁纸（`assets/{chat,home}-{dark,light}.svg`）：超宽屏两侧锚定、窄屏渐变遮罩自动退隐、四角星微光与 `prefers-reduced-motion` 适配，全部配色均通过 WCAG AA（`>= 4.5:1`）对比度自动化校验。
@@ -102,6 +102,16 @@ cd hajimi-starlight
 2. 自动检测 Python 3 及 `mcp` 依赖（如缺失则自动创建独立 `.venv` 并安装），并写入本机可用的 `hooks.json` 与 `mcp_config.json`。
 3. 在 macOS 上自动用 `swiftc` 编译透明悬浮挂件 `bin/hajimi-overlay`。
 
+### 更新升级
+
+```bash
+cd hajimi-starlight
+git pull
+./install.sh
+```
+
+更新会自动保留 `~/.gemini/antigravity/plugin_data/hajimi-starlight` 下的个人设置、羁绊好感度与窗口位置，无需安装 Node.js，会自动清理旧版冗余素材并在运行中的 Antigravity 内热刷新生效。
+
 ### 启用与使用
 
 1. **重启或重载 Antigravity**，使插件与生命周期 Hook 生效。
@@ -120,11 +130,11 @@ cd hajimi-starlight
 | --- | --- |
 | **直接拖动宠物** | 自由移动位置（支持鼠标拖动与 Mac 三指拖动），自动记忆相对位置 |
 | **点击宠物** | 触发专属语音气泡与好感度互动（悬停与拖动不会误触发） |
-| **单击配额底座 / 四角星 `✦`** | 展开或收起上下文与配额详情卡（含中英文切换、衣橱换装、多会话锁定） |
+| **单击配额底座 / 四角星 `✦`** | 展开或收起上下文与配额详情卡（含中英文切换、衣橱换装、角色预览） |
 | **双击四角星 `✦`** | 开启 / 隐藏头顶状态气泡 |
 | **右键 / 长按四角星 `✦`** | 呼出星光轮盘快捷菜单（气泡、置顶、摸头、收起） |
 | **双击底座** | 收起为悬浮 `✦` 星光球（单击展开） |
-| **macOS 顶部菜单栏 `✦`** | 快速停靠位置、全局置顶开关、显示/隐藏、立即刷新配额、退出 |
+| **macOS 顶部菜单栏猫娘图标** | 快速停靠预设（跟随窗口与全局置顶模式均生效）、全局置顶开关、显示/隐藏、立即刷新配额、退出 |
 
 ---
 

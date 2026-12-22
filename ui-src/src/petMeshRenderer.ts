@@ -35,7 +35,7 @@ export interface MeshMotionProfile {
   tailAmp?: number;
   /** Cat-tail swish frequency in rad/s */
   tailSpeed?: number;
-  /** Tail mask region: 0 = both lower outer sides (standing), 1 = right edge only (desk/seated), -1 = disabled */
+  /** Tail mask region: 0 = both lower outer sides (standing), 1 = right edge only (desk on left), 2 = left edge only (prop on right), -1 = disabled */
   tailSide?: number;
   /** Cozy feline chest purr micro-vibration amplitude */
   purrAmp?: number;
@@ -71,7 +71,7 @@ export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
   },
   sleepy: {
     breathAmp: 0.0095, swayAmp: 0.000, hairWaveAmp: 0.0035, pinBottom: 0.05, pinTop: 0.42, speedRad: 1.15,
-    earTwitchAmp: 0.004, earTwitchRate: 0.45, earFold: 0.30, tailAmp: 0.005, tailSpeed: 0.75, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0,
+    earTwitchAmp: 0.0, earTwitchRate: 0.45, earFold: 0.0, tailAmp: 0.0, tailSpeed: 0.75, tailSide: -1, purrAmp: 0.0, headBobAmp: 0.0,
   },
   thinking: {
     breathAmp: 0.0075, swayAmp: 0.000, hairWaveAmp: 0.009, pinBottom: 0.06, pinTop: 0.50, speedRad: 2.1,
@@ -87,15 +87,15 @@ export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
   },
   sew: {
     breathAmp: 0.0045, swayAmp: 0.000, hairWaveAmp: 0.0085, pinBottom: 0.48, pinTop: 0.78, speedRad: 3.0,
-    earTwitchAmp: 0.014, earTwitchRate: 2.4, earFold: -0.08, tailAmp: 0.015, tailSpeed: 3.1, tailSide: 1, purrAmp: 0.0, headBobAmp: 0.0025,
+    earTwitchAmp: 0.014, earTwitchRate: 2.4, earFold: -0.08, tailAmp: 0.007, tailSpeed: 3.1, tailSide: 2, purrAmp: 0.0, headBobAmp: 0.0025,
   },
   draw: {
     breathAmp: 0.005, swayAmp: 0.000, hairWaveAmp: 0.0095, pinBottom: 0.46, pinTop: 0.78, speedRad: 2.7,
-    earTwitchAmp: 0.015, earTwitchRate: 2.2, earFold: -0.22, tailAmp: 0.016, tailSpeed: 3.0, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0025,
+    earTwitchAmp: 0.015, earTwitchRate: 2.2, earFold: -0.22, tailAmp: 0.008, tailSpeed: 3.0, tailSide: 2, purrAmp: 0.0, headBobAmp: 0.0025,
   },
   compact: {
     breathAmp: 0.0065, swayAmp: 0.000, hairWaveAmp: 0.0095, pinBottom: 0.36, pinTop: 0.72, speedRad: 2.9,
-    earTwitchAmp: 0.017, earTwitchRate: 2.8, earFold: -0.15, tailAmp: 0.017, tailSpeed: 3.6, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0035,
+    earTwitchAmp: 0.017, earTwitchRate: 2.8, earFold: -0.15, tailAmp: 0.017, tailSpeed: 3.6, tailSide: -1, purrAmp: 0.0, headBobAmp: 0.0035,
   },
   bg: {
     breathAmp: 0.0085, swayAmp: 0.002, hairWaveAmp: 0.0125, pinBottom: 0.06, pinTop: 0.46, speedRad: 3.0,
@@ -107,7 +107,7 @@ export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
   },
   summon: {
     breathAmp: 0.0095, swayAmp: 0.000, hairWaveAmp: 0.0165, pinBottom: 0.06, pinTop: 0.45, speedRad: 3.7,
-    earTwitchAmp: 0.020, earTwitchRate: 3.6, earFold: -0.45, tailAmp: 0.020, tailSpeed: 4.8, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0025,
+    earTwitchAmp: 0.020, earTwitchRate: 3.6, earFold: -0.45, tailAmp: 0.020, tailSpeed: 4.8, tailSide: -1, purrAmp: 0.0, headBobAmp: 0.0025,
   },
   celebrate: {
     breathAmp: 0.009, swayAmp: 0.002, hairWaveAmp: 0.015, pinBottom: 0.06, pinTop: 0.45, speedRad: 4.0,
@@ -210,11 +210,14 @@ void main() {
 
     // 6. FELINE RIG: Traveling S-Curve Cat-Tail Swish (strictly outside torso & furniture!)
     if (uTailSide >= -0.5) {
-      float tailVert = smooth01(0.08, 0.20, h) * (1.0 - smooth01(0.46, 0.58, h));
-      float tailHoriz = uTailSide > 0.5
-        ? smooth01(0.67, 0.81, aUv.x)
-        : smooth01(0.23, 0.37, abs(aUv.x - 0.5));
-      float tailMask = tailVert * tailHoriz;
+      float tailVert = smooth01(0.15, 0.26, h) * (1.0 - smooth01(0.46, 0.58, h));
+      float tailHoriz = (uTailSide > 1.5)
+        ? (1.0 - smooth01(0.19, 0.31, aUv.x))
+        : (uTailSide > 0.5)
+          ? smooth01(0.69, 0.82, aUv.x)
+          : smooth01(0.25, 0.38, abs(aUv.x - 0.5));
+      float tailFurnGuard = smooth01(max(0.12, uPinBottom * 0.45), max(0.26, uPinTop * 0.65), h);
+      float tailMask = tailVert * tailHoriz * tailFurnGuard;
       float radial = abs(aUv.x - 0.5) * 2.0 + h * 0.85;
       float tWave = sin(uRawTime * uTailSpeed - radial * 5.0);
       float tLift = cos(uRawTime * uTailSpeed - radial * 5.0);

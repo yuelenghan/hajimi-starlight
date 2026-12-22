@@ -474,12 +474,6 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         dispatchTelemetryPayload(["cmd": "set_outfit", "value": valid])
     }
 
-    private func persistPinnedSession(_ convId: String) {
-        let target = convId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let argVal = target.isEmpty ? "auto" : target
-        dispatchTelemetryPayload(["cmd": "pin_session", "value": argVal])
-    }
-
     private func persistInteraction(_ action: String) {
         let cleaned = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let valid = ["pet", "pat", "poke", "tap", "feed", "play"].contains(cleaned) ? cleaned : "pat"
@@ -852,10 +846,156 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         }
     }
 
+    static func makeStatusBarIcon() -> NSImage {
+        let iconSize = NSSize(width: 18, height: 18)
+        let img = NSImage(size: iconSize, flipped: true) { rect in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            cg.saveGState()
+            defer { cg.restoreGState() }
+
+            // Optically center the 24x24 Variant A artwork inside 18x18pt with crisp margins
+            let s: CGFloat = 18.0 / 22.0
+            cg.translateBy(x: rect.midX - 12.0 * s, y: rect.midY - 11.55 * s)
+            cg.scaleBy(x: s, y: s)
+
+            // Isolate .clear cutouts so they never punch through the menu bar backing store
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            defer { cg.endTransparencyLayer() }
+
+            // Pass 1: Solid chibi catgirl silhouette
+            cg.setBlendMode(.normal)
+            cg.setFillColor(NSColor.black.cgColor)
+
+            let ahoge = CGMutablePath()
+            ahoge.move(to: CGPoint(x: 10.9, y: 5.9))
+            ahoge.addCurve(to: CGPoint(x: 14.3, y: 1.9), control1: CGPoint(x: 10.3, y: 3.2), control2: CGPoint(x: 11.7, y: 1.3))
+            ahoge.addCurve(to: CGPoint(x: 14.0, y: 2.6), control1: CGPoint(x: 14.8, y: 2.0), control2: CGPoint(x: 14.6, y: 2.7))
+            ahoge.addCurve(to: CGPoint(x: 12.6, y: 5.8), control1: CGPoint(x: 12.7, y: 2.5), control2: CGPoint(x: 12.1, y: 3.7))
+            ahoge.closeSubpath()
+            cg.addPath(ahoge)
+            cg.fillPath()
+
+            let leftEar = CGMutablePath()
+            leftEar.move(to: CGPoint(x: 5.4, y: 9.6))
+            leftEar.addLine(to: CGPoint(x: 4.3, y: 3.1))
+            leftEar.addQuadCurve(to: CGPoint(x: 5.2, y: 2.7), control: CGPoint(x: 4.3, y: 2.3))
+            leftEar.addLine(to: CGPoint(x: 10.1, y: 5.6))
+            leftEar.closeSubpath()
+            cg.addPath(leftEar)
+            cg.fillPath()
+
+            let rightEar = CGMutablePath()
+            rightEar.move(to: CGPoint(x: 18.6, y: 9.6))
+            rightEar.addLine(to: CGPoint(x: 19.7, y: 3.1))
+            rightEar.addQuadCurve(to: CGPoint(x: 18.8, y: 2.7), control: CGPoint(x: 19.7, y: 2.3))
+            rightEar.addLine(to: CGPoint(x: 13.9, y: 5.6))
+            rightEar.closeSubpath()
+            cg.addPath(rightEar)
+            cg.fillPath()
+
+            cg.fillEllipse(in: CGRect(x: 4.6 - 2.1, y: 10.6 - 2.1, width: 4.2, height: 4.2))
+            cg.fillEllipse(in: CGRect(x: 19.4 - 2.1, y: 10.6 - 2.1, width: 4.2, height: 4.2))
+
+            let head = CGMutablePath()
+            head.move(to: CGPoint(x: 5.2, y: 10.4))
+            head.addCurve(to: CGPoint(x: 12.0, y: 4.8), control1: CGPoint(x: 5.4, y: 6.6), control2: CGPoint(x: 8.2, y: 4.8))
+            head.addCurve(to: CGPoint(x: 18.8, y: 10.4), control1: CGPoint(x: 15.8, y: 4.8), control2: CGPoint(x: 18.6, y: 6.6))
+            head.addCurve(to: CGPoint(x: 19.9, y: 17.0), control1: CGPoint(x: 19.2, y: 12.4), control2: CGPoint(x: 20.1, y: 14.5))
+            head.addCurve(to: CGPoint(x: 17.5, y: 19.8), control1: CGPoint(x: 19.8, y: 18.7), control2: CGPoint(x: 18.8, y: 20.0))
+            head.addCurve(to: CGPoint(x: 16.7, y: 18.9), control1: CGPoint(x: 17.1, y: 19.7), control2: CGPoint(x: 16.9, y: 19.3))
+            head.addCurve(to: CGPoint(x: 12.0, y: 21.3), control1: CGPoint(x: 15.5, y: 20.4), control2: CGPoint(x: 13.9, y: 21.3))
+            head.addCurve(to: CGPoint(x: 7.3, y: 18.9), control1: CGPoint(x: 10.1, y: 21.3), control2: CGPoint(x: 8.5, y: 20.4))
+            head.addCurve(to: CGPoint(x: 6.5, y: 19.8), control1: CGPoint(x: 7.1, y: 19.3), control2: CGPoint(x: 6.9, y: 19.7))
+            head.addCurve(to: CGPoint(x: 4.1, y: 17.0), control1: CGPoint(x: 5.2, y: 20.0), control2: CGPoint(x: 4.2, y: 18.7))
+            head.addCurve(to: CGPoint(x: 5.2, y: 10.4), control1: CGPoint(x: 3.9, y: 14.5), control2: CGPoint(x: 4.8, y: 12.4))
+            head.closeSubpath()
+            cg.addPath(head)
+            cg.fillPath()
+
+            // Pass 2: Inner ears, chibi face with M-bangs, and 4-point Gemini star hairpin cutouts
+            cg.setBlendMode(.clear)
+
+            let leftInnerEar = CGMutablePath()
+            leftInnerEar.move(to: CGPoint(x: 6.1, y: 8.1))
+            leftInnerEar.addLine(to: CGPoint(x: 5.6, y: 4.4))
+            leftInnerEar.addQuadCurve(to: CGPoint(x: 6.0, y: 4.2), control: CGPoint(x: 5.6, y: 4.0))
+            leftInnerEar.addLine(to: CGPoint(x: 8.5, y: 5.9))
+            leftInnerEar.addQuadCurve(to: CGPoint(x: 6.1, y: 8.1), control: CGPoint(x: 7.1, y: 6.8))
+            leftInnerEar.closeSubpath()
+            cg.addPath(leftInnerEar)
+            cg.fillPath()
+
+            let rightInnerEar = CGMutablePath()
+            rightInnerEar.move(to: CGPoint(x: 17.8, y: 7.1))
+            rightInnerEar.addLine(to: CGPoint(x: 18.4, y: 4.3))
+            rightInnerEar.addQuadCurve(to: CGPoint(x: 18.0, y: 4.2), control: CGPoint(x: 18.4, y: 4.0))
+            rightInnerEar.addLine(to: CGPoint(x: 15.8, y: 5.6))
+            rightInnerEar.addQuadCurve(to: CGPoint(x: 17.8, y: 7.1), control: CGPoint(x: 16.9, y: 6.2))
+            rightInnerEar.closeSubpath()
+            cg.addPath(rightInnerEar)
+            cg.fillPath()
+
+            let face = CGMutablePath()
+            face.move(to: CGPoint(x: 6.7, y: 14.1))
+            face.addCurve(to: CGPoint(x: 7.3, y: 11.4), control1: CGPoint(x: 6.7, y: 12.9), control2: CGPoint(x: 6.9, y: 12.0))
+            face.addCurve(to: CGPoint(x: 9.0, y: 12.4), control1: CGPoint(x: 8.0, y: 12.2), control2: CGPoint(x: 8.6, y: 12.6))
+            face.addCurve(to: CGPoint(x: 10.2, y: 9.9), control1: CGPoint(x: 9.3, y: 11.3), control2: CGPoint(x: 9.7, y: 10.4))
+            face.addCurve(to: CGPoint(x: 12.0, y: 12.9), control1: CGPoint(x: 10.8, y: 11.6), control2: CGPoint(x: 11.4, y: 12.6))
+            face.addCurve(to: CGPoint(x: 13.5, y: 10.2), control1: CGPoint(x: 12.6, y: 12.6), control2: CGPoint(x: 13.1, y: 11.5))
+            face.addCurve(to: CGPoint(x: 14.9, y: 12.5), control1: CGPoint(x: 13.9, y: 11.2), control2: CGPoint(x: 14.3, y: 12.1))
+            face.addCurve(to: CGPoint(x: 16.8, y: 11.2), control1: CGPoint(x: 15.6, y: 12.1), control2: CGPoint(x: 16.3, y: 11.6))
+            face.addCurve(to: CGPoint(x: 17.3, y: 14.1), control1: CGPoint(x: 17.1, y: 11.9), control2: CGPoint(x: 17.3, y: 12.9))
+            face.addCurve(to: CGPoint(x: 12.0, y: 19.6), control1: CGPoint(x: 17.3, y: 17.5), control2: CGPoint(x: 15.0, y: 19.6))
+            face.addCurve(to: CGPoint(x: 6.7, y: 14.1), control1: CGPoint(x: 9.0, y: 19.6), control2: CGPoint(x: 6.7, y: 17.5))
+            face.closeSubpath()
+            cg.addPath(face)
+            cg.fillPath()
+
+            let star = CGMutablePath()
+            star.move(to: CGPoint(x: 16.4, y: 6.7))
+            star.addQuadCurve(to: CGPoint(x: 18.95, y: 9.25), control: CGPoint(x: 16.9, y: 8.75))
+            star.addQuadCurve(to: CGPoint(x: 16.4, y: 11.8), control: CGPoint(x: 16.9, y: 9.75))
+            star.addQuadCurve(to: CGPoint(x: 13.85, y: 9.25), control: CGPoint(x: 15.9, y: 9.75))
+            star.addQuadCurve(to: CGPoint(x: 16.4, y: 6.7), control: CGPoint(x: 15.9, y: 8.75))
+            star.closeSubpath()
+            cg.addPath(star)
+            cg.fillPath()
+
+            // Pass 3: Expressive eyes & sweet smile
+            cg.setBlendMode(.normal)
+            cg.setFillColor(NSColor.black.cgColor)
+            cg.setStrokeColor(NSColor.black.cgColor)
+
+            cg.fillEllipse(in: CGRect(x: 9.4 - 1.2, y: 14.9 - 1.58, width: 2.4, height: 3.16))
+            cg.fillEllipse(in: CGRect(x: 14.6 - 1.2, y: 14.9 - 1.58, width: 2.4, height: 3.16))
+
+            let smile = CGMutablePath()
+            smile.move(to: CGPoint(x: 10.8, y: 17.3))
+            smile.addQuadCurve(to: CGPoint(x: 13.2, y: 17.3), control: CGPoint(x: 12.0, y: 18.2))
+            cg.addPath(smile)
+            cg.setLineWidth(0.98)
+            cg.setLineCap(.round)
+            cg.strokePath()
+
+            // Pass 4: Crisp eye highlight cutouts
+            cg.setBlendMode(.clear)
+            cg.fillEllipse(in: CGRect(x: 9.8 - 0.45, y: 14.3 - 0.45, width: 0.9, height: 0.9))
+            cg.fillEllipse(in: CGRect(x: 15.0 - 0.45, y: 14.3 - 0.45, width: 0.9, height: 0.9))
+
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem?.button {
-            btn.title = "✦"
+            let icon = HajimiOverlayApp.makeStatusBarIcon()
+            icon.accessibilityDescription = "Hajimi Starlight"
+            btn.title = ""
+            btn.image = icon
+            btn.imagePosition = .imageOnly
             btn.toolTip = alwaysOnTop
                 ? tr("Hajimi Starlight · Always on top", "哈基米星夜 · 全局置顶中")
                 : tr("Hajimi Starlight · Smart companion", "哈基米星夜 · 智能跟随伴侣")
@@ -1031,18 +1171,56 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         persistShowBubble(showBubble)
     }
 
-    @objc private func dockCornerSafe() {
-        anchor.dxFromRight = 22
-        anchor.dyFromBottom = 24
+    private func applyDockPreset(dxFromRight: Double, dyFromBottom: Double) {
+        anchor.dxFromRight = dxFromRight
+        anchor.dyFromBottom = dyFromBottom
+        let target = findAntigravityWindowFrame()
+        lastAppliedTargetFrame = target
+        let nextOrigin = desiredOrigin(targetFrame: target, size: window.frame.size)
+        if alwaysOnTop {
+            anchor.pinnedScreenX = Double(nextOrigin.x)
+            anchor.pinnedScreenY = Double(nextOrigin.y)
+        } else {
+            anchor.pinnedScreenX = nil
+            anchor.pinnedScreenY = nil
+        }
         saveAnchor()
-        syncWithAntigravityWindow(force: true)
+        if !userHidden {
+            applyWindowOrigin(nextOrigin)
+            syncWithAntigravityWindow(force: true)
+        }
+    }
+
+    @objc private func dockCornerSafe() {
+        let curCenter = NSPoint(x: window.frame.minX + 182, y: window.frame.minY + 450)
+        let screen = screenForPoint(curCenter) ?? NSScreen.main ?? NSScreen.screens.first
+        let vf = screen?.visibleFrame ?? allScreensUnion()
+        let ins = petBodyInsets()
+        let nextOrigin = clampWindowOrigin(
+            NSPoint(x: vf.maxX - 10 - ins.right, y: vf.minY + 10 - ins.bottom),
+            preferredScreen: screen
+        )
+        let target = findAntigravityWindowFrame()
+        lastAppliedTargetFrame = target
+        let base = target ?? vf
+        anchor.dxFromRight = Double(base.maxX - (nextOrigin.x + window.frame.size.width))
+        anchor.dyFromBottom = Double((nextOrigin.y + petBottomPadDelta) - base.minY)
+        if alwaysOnTop {
+            anchor.pinnedScreenX = Double(nextOrigin.x)
+            anchor.pinnedScreenY = Double(nextOrigin.y)
+        } else {
+            anchor.pinnedScreenX = nil
+            anchor.pinnedScreenY = nil
+        }
+        saveAnchor()
+        if !userHidden {
+            applyWindowOrigin(nextOrigin, preferredScreen: screen)
+            syncWithAntigravityWindow(force: true)
+        }
     }
 
     @objc private func dockComposerEdge() {
-        anchor.dxFromRight = 78
-        anchor.dyFromBottom = 118
-        saveAnchor()
-        syncWithAntigravityWindow(force: true)
+        applyDockPreset(dxFromRight: 78, dyFromBottom: 118)
     }
 
     @objc private func toggleAlwaysOnTop() {
@@ -1201,9 +1379,6 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             persistLang(next)
         } else if type == "setAlwaysOnTop", let val = body["alwaysOnTop"] as? Bool {
             setAlwaysOnTop(val, persistProfile: true)
-        } else if type == "pinSession" {
-            let cid = (body["conversationId"] as? String) ?? ""
-            persistPinnedSession(cid)
         } else if type == "setOutfitMode", let mode = body["outfitMode"] as? String {
             syncOutfitMenuState(mode)
             persistOutfitMode(mode)
@@ -1670,10 +1845,62 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             exit(1)
         }
 
+        // 3b. Both dock presets must move window & update pinnedScreenX/Y while always-on-top is enabled
+        let vf = screen.visibleFrame
+        let ins = petBodyInsets()
+        dockCornerSafe()
+        let cornerPos = window.frame.origin
+        guard abs((cornerPos.x + ins.right) - (vf.maxX - 10)) <= 1.5,
+              abs((cornerPos.y + ins.bottom) - (vf.minY + 10)) <= 1.5,
+              anchor.pinnedScreenX == Double(cornerPos.x),
+              anchor.pinnedScreenY == Double(cornerPos.y) else {
+            fputs("TOPMOST_TEST_FAIL dock_corner_pin corner=(\(cornerPos.x),\(cornerPos.y)) right=\(cornerPos.x + ins.right)/\(vf.maxX - 10) bottom=\(cornerPos.y + ins.bottom)/\(vf.minY + 10)\n", stderr)
+            exit(1)
+        }
+        syncWithAntigravityWindow(force: true)
+        guard abs(window.frame.origin.x - cornerPos.x) <= 1.0 &&
+              abs(window.frame.origin.y - cornerPos.y) <= 1.0 else {
+            fputs("TOPMOST_TEST_FAIL dock_corner_snapback\n", stderr)
+            exit(1)
+        }
+
+        dockComposerEdge()
+        let composerPos = window.frame.origin
+        guard abs(composerPos.x - cornerPos.x) > 10 || abs(composerPos.y - cornerPos.y) > 10,
+              anchor.pinnedScreenX == Double(composerPos.x),
+              anchor.pinnedScreenY == Double(composerPos.y) else {
+            fputs("TOPMOST_TEST_FAIL dock_composer_move corner=(\(cornerPos.x),\(cornerPos.y)) composer=(\(composerPos.x),\(composerPos.y))\n", stderr)
+            exit(1)
+        }
+        syncWithAntigravityWindow(force: true)
+        guard abs(window.frame.origin.x - composerPos.x) <= 1.0 &&
+              abs(window.frame.origin.y - composerPos.y) <= 1.0 else {
+            fputs("TOPMOST_TEST_FAIL dock_composer_snapback\n", stderr)
+            exit(1)
+        }
+
         // 4. Disable always-on-top -> restores .floating & followActiveOnly=true
         setAlwaysOnTop(false, persistProfile: false)
         guard !alwaysOnTop, window.level == .floating, anchor.followActiveOnly == true else {
             fputs("TOPMOST_TEST_FAIL disable level=\(window.level.rawValue) followActiveOnly=\(anchor.followActiveOnly)\n", stderr)
+            exit(1)
+        }
+
+        // 4b. Both dock presets must also work in follow-Antigravity mode & clear pinned coordinates
+        dockCornerSafe()
+        let cornerPosNormal = window.frame.origin
+        guard abs((cornerPosNormal.x + ins.right) - (vf.maxX - 10)) <= 1.5,
+              abs((cornerPosNormal.y + ins.bottom) - (vf.minY + 10)) <= 1.5 else {
+            fputs("TOPMOST_TEST_FAIL dock_corner_normal corner=(\(cornerPosNormal.x),\(cornerPosNormal.y)) right=\(cornerPosNormal.x + ins.right)/\(vf.maxX - 10) bottom=\(cornerPosNormal.y + ins.bottom)/\(vf.minY + 10)\n", stderr)
+            exit(1)
+        }
+        dockComposerEdge()
+        let composerPosNormal = window.frame.origin
+        guard abs(composerPosNormal.x - cornerPosNormal.x) > 10 ||
+              abs(composerPosNormal.y - cornerPosNormal.y) > 10,
+              anchor.pinnedScreenX == nil,
+              anchor.pinnedScreenY == nil else {
+            fputs("TOPMOST_TEST_FAIL dock_normal corner=(\(cornerPosNormal.x),\(cornerPosNormal.y)) composer=(\(composerPosNormal.x),\(composerPosNormal.y)) pin=\(String(describing: anchor.pinnedScreenX))\n", stderr)
             exit(1)
         }
 
@@ -1707,11 +1934,13 @@ if args.contains("--self-test") {
     let fm = FileManager.default
     let htmlOk = fm.fileExists(atPath: pluginRoot.appendingPathComponent("ui/overlay.html").path)
     let pyOk = fm.fileExists(atPath: pluginRoot.appendingPathComponent("adapters/telemetry.py").path)
-    if htmlOk && pyOk {
+    let icon = HajimiOverlayApp.makeStatusBarIcon()
+    let iconOk = icon.isTemplate && icon.size == NSSize(width: 18, height: 18)
+    if htmlOk && pyOk && iconOk {
         print("OVERLAY_SELF_TEST_OK")
         exit(0)
     } else {
-        fputs("OVERLAY_SELF_TEST_FAIL html=\(htmlOk) py=\(pyOk)\n", stderr)
+        fputs("OVERLAY_SELF_TEST_FAIL html=\(htmlOk) py=\(pyOk) icon=\(iconOk)\n", stderr)
         exit(1)
     }
 }

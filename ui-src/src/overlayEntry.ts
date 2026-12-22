@@ -46,7 +46,6 @@ const pet = createPetWidget(mount, {
   },
   onToggleAlwaysOnTop: (alwaysOnTop) => postToHost({ type: 'setAlwaysOnTop', alwaysOnTop }),
   onRefreshQuota: () => postToHost({ type: 'refreshQuota' }),
-  onPinSession: (conversationId) => postToHost({ type: 'pinSession', conversationId }),
   onOutfitChange: (outfitMode) => postToHost({ type: 'setOutfitMode', outfitMode }),
   onInteract: (action) => postToHost({ type: 'interact', action }),
   onLayoutChange: () => reportHitRects(),

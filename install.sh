@@ -36,6 +36,7 @@ if [[ "$(cd "${SRC_DIR}" && pwd -P)" != "$(cd "${TARGET_DIR}" && pwd -P)" ]]; th
     "${TARGET_DIR}/assets/pet/personas" \
     "${TARGET_DIR}/assets/chat-wallpaper.svg"
   rm -f "${TARGET_DIR}/assets/pet/"*.png
+  rm -f "${TARGET_DIR}/assets/pet/strips/"*/blink.webp
 fi
 
 # Resolve Python 3 interpreter
@@ -106,14 +107,20 @@ PY
 
 chmod +x "${TARGET_DIR}/scripts/"*.sh "${TARGET_DIR}/scripts/hook_state.py" "${TARGET_DIR}/adapters/telemetry.py" "${TARGET_DIR}/server/hajimi_mcp.py"
 
+# Stop any stale overlay before replacing the macOS binary
+if [[ -x "${TARGET_DIR}/scripts/stop-overlay.sh" ]]; then
+  "${TARGET_DIR}/scripts/stop-overlay.sh" >/dev/null 2>&1 || true
+fi
+
 # Build macOS floating desktop companion if on macOS with swiftc
 if [[ "$(uname -s)" == "Darwin" ]]; then
   if command -v swiftc >/dev/null 2>&1; then
     echo "✦ Compiling macOS floating companion (bin/hajimi-overlay)..."
     mkdir -p "${TARGET_DIR}/bin"
+    TMP_OVERLAY_BIN="${TARGET_DIR}/bin/hajimi-overlay.tmp"
     if ! /usr/bin/swiftc -O -framework Cocoa -framework WebKit \
       "${TARGET_DIR}/overlay/HajimiOverlay.swift" \
-      -o "${TARGET_DIR}/bin/hajimi-overlay" 2>/dev/null; then
+      -o "${TMP_OVERLAY_BIN}" 2>/dev/null; then
       # Fallback for macOS CLT upgrades that leave a duplicate SwiftBridging module.modulemap
       TMP_SWIFT_RES="$(mktemp -d)"
       mkdir -p "${TMP_SWIFT_RES}/usr/lib" "${TMP_SWIFT_RES}/usr/include/swift"
@@ -125,9 +132,10 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
       /usr/bin/swiftc -O -resource-dir "${TMP_SWIFT_RES}/usr/lib/swift" \
         -framework Cocoa -framework WebKit \
         "${TARGET_DIR}/overlay/HajimiOverlay.swift" \
-        -o "${TARGET_DIR}/bin/hajimi-overlay"
+        -o "${TMP_OVERLAY_BIN}"
       rm -rf "${TMP_SWIFT_RES}"
     fi
+    mv -f "${TMP_OVERLAY_BIN}" "${TARGET_DIR}/bin/hajimi-overlay"
   else
     echo "⚠ swiftc not found. Install Xcode Command Line Tools (\`xcode-select --install\`) to build the macOS floating overlay."
   fi
@@ -136,11 +144,6 @@ fi
 # Ensure plugin is enabled in agy CLI if available
 if command -v agy >/dev/null 2>&1; then
   agy plugin enable hajimi-starlight >/dev/null 2>&1 || true
-fi
-
-# Stop any stale overlay so the newly installed MCP server spawns & owns the fresh binary
-if [[ -x "${TARGET_DIR}/scripts/stop-overlay.sh" ]]; then
-  "${TARGET_DIR}/scripts/stop-overlay.sh" >/dev/null 2>&1 || true
 fi
 
 # Live-refresh running Antigravity MCP servers so the sidebar entry & floating pet activate automatically

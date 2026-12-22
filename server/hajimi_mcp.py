@@ -158,13 +158,12 @@ def interact_hajimi(action: str = "pat") -> types.CallToolResult:
 @mcp.tool(
     name="set_hajimi_prefs",
     title="Set Hajimi Preferences",
-    description="Persist UI preferences such as language (en/zh), overhead status bubble visibility, pinned conversationId, or festival outfit mode.",
+    description="Persist UI preferences such as language (en/zh), overhead status bubble visibility, always-on-top mode, or festival outfit mode.",
     meta={"ui": {"visibility": ["app"]}},
 )
 def set_hajimi_prefs(
     showBubble: bool | None = None,
     alwaysOnTop: bool | None = None,
-    pinnedConversationId: str | None = None,
     outfitMode: str | None = None,
     lang: str | None = None,
 ) -> types.CallToolResult:
@@ -175,9 +174,6 @@ def set_hajimi_prefs(
     if alwaysOnTop is not None:
         telemetry.set_always_on_top(DATA_DIR, bool(alwaysOnTop))
         parts.append(f"alwaysOnTop:{bool(alwaysOnTop)}")
-    if pinnedConversationId is not None:
-        telemetry.set_pinned_conversation(DATA_DIR, pinnedConversationId)
-        parts.append(f"pin:{pinnedConversationId or 'auto'}")
     if outfitMode is not None:
         telemetry.set_outfit_mode(DATA_DIR, outfitMode)
         parts.append(f"outfit:{outfitMode}")
@@ -241,16 +237,16 @@ def get_hajimi_strip(personaId: str, actionKey: str, festivalId: str = "normal")
     act = str(actionKey or "").strip().lower()
     fid = str(festivalId or "normal").strip().lower()
     valid_p = {"neon", "carbon", "helium", "hydrogen", "opus", "sonnet"}
-    valid_a = {"idle", "sleepy", "error", "coding", "read", "sew", "think", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "blink", "run", "spin"}
+    valid_a = {"idle", "sleepy", "error", "coding", "read", "sew", "think", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "run", "spin"}
     valid_f = {"commander", "christmas", "spring", "midautumn", "halloween"}
-    fest_actions = {"read", "sew", "bg", "coding", "draw", "think", "compact"}
     if pid not in valid_p or act not in valid_a:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="invalid")],
             structuredContent={"dataUri": None},
         )
-    if fid in valid_f and act in fest_actions:
-        sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / fid / pid / f"{act}.webp"
+    fest_sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / fid / pid / f"{act}.webp" if fid in valid_f else None
+    if fest_sp is not None and fest_sp.is_file():
+        sp = fest_sp
     else:
         sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / pid / f"{act}.webp"
     if not sp.is_file():

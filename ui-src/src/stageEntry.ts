@@ -59,7 +59,7 @@ const GALLERY_ACTIONS: GalleryActionDef[] = [
   { mood: 'handoff_commander', spriteKey: 'idle_open', fx: '🎖️' },
   { mood: 'handoff_executor', spriteKey: 'idle_open', fx: '⚡' },
   { mood: 'celebrate', spriteKey: 'jump', fx: '✦' },
-  { mood: 'goal', spriteKey: 'greet', fx: '🎯' },
+  { mood: 'goal', spriteKey: 'goal', fx: '🎯' },
   { mood: 'error', spriteKey: 'error', fx: '💦' },
   { mood: 'sleepy', spriteKey: 'sleep', fx: 'Z' },
 ];
@@ -128,6 +128,7 @@ function packForPersona(pid: PersonaId): Record<string, string> {
       idle_open: fPack.idle_open || fPack.greet || fPack.wink || base.idle_open,
       cheer: fPack.cheer || fPack.greet || fPack.jump || base.cheer,
       celebrate: fPack.celebrate || fPack.jump || fPack.greet || base.celebrate,
+      goal: fPack.goal || fPack.greet || base.goal,
     };
   }
   return base;
@@ -145,24 +146,80 @@ function spriteFor(pid: PersonaId, key: string): string {
   if (key === 'sew1') return pack.sew1 || pack.task1 || pack.bg1 || pack.wink || SPRITES.wink;
   if (key === 'task1') return pack.task1 || pack.bg1 || pack.greet || pack.wink || SPRITES.wink;
   if (key === 'idle_open') return pack.idle_open || pack.greet || pack.wink || SPRITES.wink;
+  if (key === 'goal') return pack.goal || pack.greet || pack.wink || SPRITES.wink;
   return pack[key] || pack.wink || SPRITES.wink;
 }
 
-function handoffTurnaroundFrames(pid: PersonaId, mood: PetMood): string[] {
-  const target: PersonaId = mood === 'handoff_commander'
+function handoffPartnerFor(pid: PersonaId, mood: PetMood): PersonaId {
+  return mood === 'handoff_commander'
     ? (pid === 'carbon' ? 'neon' : 'carbon')
     : (pid === 'helium' ? 'neon' : 'helium');
-  const pA = packForPersona(pid);
-  const pB = packForPersona(target);
-  const baseA = PERSONA_SPRITES[pid] || PERSONA_SPRITES.neon;
-  const baseB = PERSONA_SPRITES[target] || PERSONA_SPRITES.neon;
-  return [
-    pA.idle_open || pA.wink || SPRITES.wink,
-    baseA.spin_r || pA.idle_open || SPRITES.wink,
-    baseA.spin_back || baseB.spin_back || pB.idle_open || SPRITES.wink,
-    baseB.spin_l || pB.idle_open || SPRITES.wink,
-    pB.idle_open || pB.wink || SPRITES.wink,
-  ];
+}
+
+const stageImgCache = new Map<string, HTMLImageElement>();
+function getStageCachedImage(src: string): HTMLImageElement | null {
+  if (!src) return null;
+  const hit = stageImgCache.get(src);
+  if (hit) return hit.complete && hit.naturalWidth > 0 ? hit : null;
+  const im = new Image();
+  im.decoding = 'async';
+  im.src = src;
+  stageImgCache.set(src, im);
+  return im.complete && im.naturalWidth > 0 ? im : null;
+}
+
+function drawGalleryHandoffTurnaround(item: GalleryAnimTile, elapsed: number): void {
+  const ctx = item.ctx;
+  if (!ctx) return;
+  const partner = handoffPartnerFor(item.persona, item.mood);
+  const pA = packForPersona(item.persona);
+  const pB = packForPersona(partner);
+  const srcA = pA.idle_open || pA.greet || pA.wink || SPRITES.wink;
+  const srcB = pB.idle_open || pB.greet || pB.wink || SPRITES.wink;
+  const imA = getStageCachedImage(srcA);
+  const imB = getStageCachedImage(srcB);
+  const cycleMs = 2600;
+  const p = (elapsed % cycleMs) / cycleMs;
+  const isCmd = item.mood === 'handoff_commander';
+  const showB = p >= 0.5;
+  const im = showB ? (imB || imA) : (imA || imB);
+  if (!im) {
+    item.canvas.classList.remove('active');
+    item.img.style.opacity = '';
+    return;
+  }
+  const cw = ctx.canvas.width;
+  const ch = ctx.canvas.height;
+  const angle = p * Math.PI * 2;
+  const squashX = Math.max(0.06, Math.abs(Math.cos(angle)));
+  const liftY = -6 * Math.sin(p * Math.PI);
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  // Soft sweeping transformation arc (no outer circle ring around pet)
+  const drawW = cw * 0.92;
+  const drawH = ch * 0.92;
+  const cy = ch - drawH * 0.5 + liftY;
+  ctx.translate(cw * 0.5, cy);
+  ctx.scale(squashX, 1);
+  ctx.drawImage(im, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  ctx.restore();
+  // Twinkling directional glint during peak swap
+  const glint = Math.max(0, 1 - Math.abs(p - 0.5) / 0.14);
+  if (glint > 0.04) {
+    ctx.save();
+    ctx.globalAlpha = glint * 0.85;
+    ctx.fillStyle = isCmd ? '#FDE68A' : '#6EE7B7';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const isCl = showB ? (partner === 'opus' || partner === 'sonnet') : (item.persona === 'opus' || item.persona === 'sonnet');
+    ctx.fillText(isCl ? '✳' : '✦', cw * 0.5, ch * 0.24 - glint * 10);
+    ctx.restore();
+  }
+  item.canvas.classList.add('active');
+  item.img.style.opacity = '0';
 }
 
 function esc(s: string): string {
@@ -283,15 +340,6 @@ const pet = createPetWidget(document.getElementById('petMount')!, {
   onRefreshQuota: () => {
     void refresh(true);
   },
-  onPinSession: (conversationId) => {
-    if (!canCallTools) return;
-    void app
-      .callServerTool({ name: 'set_hajimi_prefs', arguments: { pinnedConversationId: conversationId } })
-      .then((res) => {
-        if (res?.structuredContent) render(res.structuredContent as unknown as TelemetrySnapshot);
-      })
-      .catch(() => {});
-  },
   onInteract: (action) => {
     const curAff = Number(affEl.textContent);
     if (Number.isFinite(curAff)) affEl.textContent = String(curAff + (action === 'pet' ? 2 : 1));
@@ -321,7 +369,7 @@ const pet = createPetWidget(document.getElementById('petMount')!, {
         return;
       }
       const el = document.createElement('script');
-      el.src = `../assets/pet/festivals/${fid}.js?v=841`;
+      el.src = `../assets/pet/festivals/${fid}.js?v=842`;
       el.async = true;
       el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
       el.onerror = () => resolve(null);
@@ -478,11 +526,20 @@ function fetchStripUriViaMcp(pid: PersonaId, actionKey: string, fid: FestivalId)
 }
 
 const FESTIVAL_STAGE_STRIP_OUTFITS = new Set<FestivalId>(['commander', 'christmas', 'spring', 'midautumn', 'halloween']);
-const FESTIVAL_STAGE_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw', 'think', 'compact']);
+const FESTIVAL_STAGE_STRIP_ACTIONS = new Set(['read', 'sew', 'bg', 'coding', 'draw', 'think', 'compact', 'goal']);
+const FESTIVAL_STAGE_EXTRA_STRIP_ACTIONS: Partial<Record<FestivalId, Set<string>>> = {
+  halloween: new Set(['celebrate', 'summon']),
+  commander: new Set(['idle', 'sleepy']),
+};
+
+function hasFestivalStageStrip(fid: FestivalId, actionKey: string): boolean {
+  if (!FESTIVAL_STAGE_STRIP_OUTFITS.has(fid)) return false;
+  return FESTIVAL_STAGE_STRIP_ACTIONS.has(actionKey) || Boolean(FESTIVAL_STAGE_EXTRA_STRIP_ACTIONS[fid]?.has(actionKey));
+}
 
 function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
-  const useFest = FESTIVAL_STAGE_STRIP_OUTFITS.has(activeFestival) && FESTIVAL_STAGE_STRIP_ACTIONS.has(actionKey);
-  if (activeFestival !== 'normal' && !useFest && actionKey !== 'goal') return null;
+  const useFest = hasFestivalStageStrip(activeFestival, actionKey);
+  if (activeFestival !== 'normal' && !useFest) return null;
   const festId: FestivalId = useFest ? activeFestival : 'normal';
   const key = useFest ? `${festId}:${pid}:${actionKey}` : `${pid}:${actionKey}`;
   const hit = stageStripCache.get(key);
@@ -536,8 +593,8 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   stageStripCache.set(key, entry);
   if (isFile) {
     im.src = useFest
-      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=841`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=841`;
+      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=842`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=842`;
   } else {
     loadMcp();
   }
@@ -651,7 +708,7 @@ function refreshAllGallerySprites(): void {
           : ([base.sew1 || base.bg1, base.sew2 || base.bg2].filter(Boolean) as string[]);
       entry.frames = f.length > 0 ? f : [openIdle];
     } else if (entry.mood === 'handoff_commander' || entry.mood === 'handoff_executor') {
-      entry.frames = handoffTurnaroundFrames(entry.persona, entry.mood);
+      entry.frames = [openIdle];
     } else if (entry.mood === 'coding') {
       const f = (fPack?.coding1 && fPack?.coding2)
         ? [fPack.coding1, fPack.coding2]
@@ -683,15 +740,23 @@ function refreshAllGallerySprites(): void {
         ? ((fPack.bg1 && fPack.bg2) ? [fPack.bg1, fPack.bg2] : [fPack.bg1 || fPack.greet || openIdle])
         : ([base.bg1, base.bg2].filter(Boolean) as string[]);
     } else if (entry.mood === 'celebrate') {
-      entry.frames = [pack.jump, pack.cheer || pack.greet].filter(Boolean) as string[];
+      entry.frames = [pack.jump || pack.cheer || pack.greet || openIdle];
     } else if (entry.mood === 'summoning') {
-      entry.frames = [pack.summon1, pack.summon2].filter(Boolean) as string[];
+      entry.frames = [pack.summon1 || pack.summon2 || openIdle];
     } else if (entry.mood === 'drawing') {
       entry.frames = (activeFestival !== 'normal' && fPack)
         ? ((fPack.draw1 && fPack.draw2) ? [fPack.draw1, fPack.draw2] : [fPack.draw1 || fPack.greet || openIdle])
         : ([base.draw1, base.draw2].filter(Boolean) as string[]);
     } else if (entry.mood === 'compacting') {
       entry.frames = [pack.compact1, pack.compact2].filter(Boolean) as string[];
+    } else if (entry.mood === 'goal') {
+      entry.frames = [(activeFestival !== 'normal' && fPack?.goal) ? fPack.goal : (pack.goal || pack.greet || openIdle)];
+    } else if (entry.mood === 'idle') {
+      entry.frames = [openIdle];
+    } else if (entry.mood === 'sleepy') {
+      entry.frames = [pack.sleep || openIdle];
+    } else if (entry.mood === 'error') {
+      entry.frames = [pack.error || pack.think || openIdle];
     }
     entry.lastDrawKey = '';
     if (entry.frames.length > 0) entry.img.src = entry.frames[0];
@@ -916,8 +981,10 @@ function buildGallery(): void {
       grid.className = 'action-grid';
 
       for (const act of GALLERY_ACTIONS) {
+        const isClaude = group.id === 'claude';
+        const hintsMap = isClaude ? st.galleryHintsClaude : st.galleryHints;
         const actLabel = mMap[act.mood]?.label || act.mood;
-        const actHint = st.galleryHints[act.mood] || '';
+        const actHint = hintsMap[act.mood] || st.galleryHints[act.mood] || '';
         const tile = document.createElement('button');
         tile.type = 'button';
         tile.className = 'action-tile';
@@ -925,11 +992,16 @@ function buildGallery(): void {
         tile.dataset.mood = act.mood;
         tile.title = isZh ? `在上方舞台试玩：${pi.name} · ${actLabel}` : `Preview on stage: ${pi.name} · ${actLabel}`;
 
+        const tileFxGlyph = isClaude && act.mood === 'celebrate'
+          ? '✳'
+          : isClaude && act.mood === 'drawing'
+            ? '🖌️'
+            : act.fx;
         const fxHtml = act.mood === 'compacting'
-          ? `<span class="t-pack-snap">✦</span><span class="t-pack-note">♪</span>`
+          ? `<span class="t-pack-snap">${isClaude ? '✳' : '✦'}</span><span class="t-pack-note">♪</span>`
           : act.mood === 'summoning'
             ? `<span class="t-seal-floor"></span><span class="t-poof t-poof-l"></span><span class="t-poof t-poof-r"></span>`
-            : (act.fx ? `<span class="t-fx t-fx-${act.mood}">${esc(act.fx)}</span>` : '');
+            : (tileFxGlyph ? `<span class="t-fx t-fx-${act.mood}">${esc(tileFxGlyph)}</span>` : '');
         tile.innerHTML = `
           <div class="t-stage">
             ${fxHtml}
@@ -983,28 +1055,38 @@ function buildGallery(): void {
           }
           if (frames.length > 0) pushAnim(useThinkStrip ? 'think' : null, t.thinkFrameMs, frames, Math.max(3, Math.round(t.thinkFrameMs / 75)));
         } else if (act.mood === 'coding') {
-          const frames = [base.coding1 || pack.laptop, base.coding2].filter(Boolean) as string[];
-          if (frames.length > 1) pushAnim('coding', t.codeMs, frames, Math.max(1, Math.round(t.codeMs / 75)));
+          const fPack = activeFestival !== 'normal' ? activeFestivalPack?.[pid] : null;
+          const frames = (fPack?.coding1 && fPack?.coding2)
+            ? [fPack.coding1, fPack.coding2]
+            : (activeFestival !== 'normal' && fPack?.laptop)
+              ? [fPack.laptop]
+              : ([base.coding1 || pack.laptop, base.coding2].filter(Boolean) as string[]);
+          if (frames.length > 0) pushAnim('coding', t.codeMs, frames, Math.max(1, Math.round(t.codeMs / 75)));
         } else if (act.mood === 'celebrate') {
-          const frames = [pack.jump, pack.cheer || pack.greet].filter(Boolean) as string[];
-          if (frames.length > 1) pushAnim('celebrate', Math.round(t.celCycleMs / 2), frames, Math.max(3, Math.round(t.celCycleMs / 240)));
+          const frames = [pack.jump || pack.cheer || pack.greet || SPRITES.wink];
+          pushAnim('celebrate', Math.round(t.celCycleMs / 2), frames, Math.max(3, Math.round(t.celCycleMs / 240)));
         } else if (act.mood === 'goal') {
-          pushAnim('goal', 220, [pack.greet || pack.wink || SPRITES.wink], 3);
+          pushAnim('goal', 220, [pack.goal || pack.greet || pack.wink || SPRITES.wink], 3);
         } else if (act.mood === 'drawing') {
-          const frames = [base.draw1, base.draw2].filter(Boolean) as string[];
-          if (frames.length > 1) pushAnim('draw', t.drawMs, frames, Math.max(2, Math.round(t.drawMs / 75)));
+          const fPack = activeFestival !== 'normal' ? activeFestivalPack?.[pid] : null;
+          const frames = (activeFestival !== 'normal' && fPack)
+            ? ((fPack.draw1 && fPack.draw2) ? [fPack.draw1, fPack.draw2] : [fPack.draw1 || fPack.greet || pack.wink])
+            : ([base.draw1, base.draw2].filter(Boolean) as string[]);
+          if (frames.length > 0) pushAnim('draw', t.drawMs, frames, Math.max(2, Math.round(t.drawMs / 75)));
         } else if (act.mood === 'summoning') {
-          const frames = [pack.summon1, pack.summon2].filter(Boolean) as string[];
-          if (frames.length > 1) pushAnim('summon', t.summonMs, frames, Math.max(2, Math.round(t.summonMs / 75)));
+          const frames = [pack.summon1 || pack.summon2 || pack.wink || SPRITES.wink];
+          pushAnim('summon', t.summonMs, frames, Math.max(2, Math.round(t.summonMs / 75)));
         } else if (act.mood === 'compacting') {
           const frames = [pack.compact1, pack.compact2].filter(Boolean) as string[];
-          if (frames.length > 1) pushAnim('compact', t.compactMs, frames, Math.max(4, Math.round(t.compactMs / 75)));
+          if (frames.length > 0) pushAnim('compact', t.compactMs, frames, Math.max(4, Math.round(t.compactMs / 75)));
         } else if (act.mood === 'bg_tasks') {
-          const frames = [base.bg1, base.bg2].filter(Boolean) as string[];
-          if (frames.length > 1) pushAnim('bg', t.bgMs, frames, Math.max(2, Math.round(t.bgMs / 75)));
+          const fPack = activeFestival !== 'normal' ? activeFestivalPack?.[pid] : null;
+          const frames = (activeFestival !== 'normal' && fPack)
+            ? ((fPack.bg1 && fPack.bg2) ? [fPack.bg1, fPack.bg2] : [fPack.bg1 || fPack.greet || pack.wink])
+            : ([base.bg1, base.bg2].filter(Boolean) as string[]);
+          if (frames.length > 0) pushAnim('bg', t.bgMs, frames, Math.max(2, Math.round(t.bgMs / 75)));
         } else if (act.mood === 'handoff_commander' || act.mood === 'handoff_executor') {
-          const frames = handoffTurnaroundFrames(pid, act.mood);
-          pushAnim(null, 260, frames, 7);
+          pushAnim(null, 260, [pack.idle_open || pack.greet || pack.wink || SPRITES.wink], 7);
         }
 
         tile.addEventListener('click', () => {
@@ -1130,6 +1212,10 @@ function galleryTickStep(now: number): void {
   for (const item of runTileImgs) {
     if (!item.visible) continue;
     visibleCount += 1;
+    if (item.mood === 'handoff_commander' || item.mood === 'handoff_executor') {
+      drawGalleryHandoffTurnaround(item, elapsed);
+      continue;
+    }
     const strip = item.stripAction ? getStageStrip(item.persona, item.stripAction) : null;
     if (strip && strip.ready && !strip.failed && item.ctx) {
       item.canvas.classList.add('active');
@@ -1141,8 +1227,9 @@ function galleryTickStep(now: number): void {
       const tierScale = speedMap[item.persona] ?? (tCfg.tier === 'turbo' ? 0.70 : (tCfg.tier === 'titan' ? 1.30 : 1.12));
       const keys = crispStageKeyframes(strip.cols);
       if (keys.length >= 15) {
-        if (item.stripAction === 'sleepy') {
-          const ppMs = Math.round(3600 * Math.min(1.15, Math.max(0.85, tierScale)));
+        if (item.stripAction === 'sleepy' || item.stripAction === 'think') {
+          const basePp = item.stripAction === 'sleepy' ? 3600 : 3760;
+          const ppMs = Math.round(basePp * Math.min(1.25, Math.max(0.75, tierScale)));
           const p = (elapsed % ppMs) / ppMs;
           const tri = 1 - Math.abs(2 * p - 1);
           drawGalleryStrip(item, strip, tri, false);
@@ -1174,14 +1261,11 @@ function galleryTickStep(now: number): void {
         drawGalleryStrip(item, strip, phase < 0.5 ? 0 : 1, false);
       }
     } else {
+      // Show crisp single pose cleanly (zero 2-frame hard-cutting); smooth CSS micro-animations handle motion when no strip is active
       item.canvas.classList.remove('active');
       item.img.style.opacity = '';
-      if (item.frames.length > 1) {
-        const stepMs = Math.max(120, item.frameMs);
-        const idx = Math.floor(elapsed / stepMs) % item.frames.length;
-        const nextSrc = item.frames[idx];
-        if (nextSrc && item.img.src !== nextSrc) item.img.src = nextSrc;
-      }
+      const holdSrc = item.frames[0];
+      if (holdSrc && item.img.src !== holdSrc) item.img.src = holdSrc;
     }
   }
   if (visibleCount === 0) {

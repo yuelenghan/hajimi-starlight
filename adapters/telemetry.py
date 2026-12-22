@@ -31,6 +31,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shared_io import (  # noqa: E402
+    DEFAULT_ANNOTATIONS_DIR,
     DEFAULT_DATA_DIR,
     atomic_write_json,
     detect_transcript_phase as _detect_transcript_phase,
@@ -39,6 +40,8 @@ from shared_io import (  # noqa: E402
     load_json,
     read_annotation_full as _read_annotation_full,
     read_annotation_metadata as _read_annotation_metadata,
+    read_annotation_with_mtime as _read_annotation_with_mtime,
+    scan_recent_annotations as _scan_recent_annotations,
 )
 DEFAULT_AGY_BIN = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
 USAGE_CACHE_TTL_SEC = 45.0
@@ -47,6 +50,7 @@ ACTIVE_STATES = {"coding", "reading", "running", "exploring", "drawing", "workin
 
 WORK_LATCH_SECONDS = 0.6
 SUBAGENTS_CACHE_NAME = "subagents_cache.json"
+VIEW_FOCUS_CACHE_NAME = "view_focus.json"
 FIVE_HOUR_LOW_THRESHOLD = 0.25
 WEEKLY_LOW_THRESHOLD_PCT = 5
 
@@ -163,7 +167,6 @@ def default_profile() -> dict[str, Any]:
         "lastInteractionAt": 0.0,
         "showBubble": True,
         "alwaysOnTop": False,
-        "pinnedConversationId": "",
         "outfitMode": "auto",
         "lang": "en",
     }
@@ -295,8 +298,6 @@ def read_profile(data_dir: Path) -> dict[str, Any]:
         anchor = load_json(data_dir / "overlay_anchor.json")
         if isinstance(anchor.get("followActiveOnly"), bool):
             prof["alwaysOnTop"] = not anchor["followActiveOnly"]
-    if isinstance(stored.get("pinnedConversationId"), str):
-        prof["pinnedConversationId"] = stored["pinnedConversationId"].strip()[:48]
     if isinstance(stored.get("outfitMode"), str) and stored["outfitMode"].strip().lower() in VALID_OUTFIT_MODES:
         prof["outfitMode"] = stored["outfitMode"].strip().lower()
     if isinstance(stored.get("lang"), str) and stored["lang"].strip().lower() in VALID_LANGS:
@@ -337,14 +338,6 @@ def set_always_on_top(data_dir: Path, always_on_top: bool) -> dict[str, Any]:
     if anchor:
         anchor["followActiveOnly"] = not val
         atomic_write_json(anchor_path, anchor)
-    return prof
-
-
-def set_pinned_conversation(data_dir: Path, conv_id: str) -> dict[str, Any]:
-    prof = read_profile(data_dir)
-    cleaned = str(conv_id or "").strip()
-    prof["pinnedConversationId"] = "" if cleaned in ("", "auto") else cleaned[:48]
-    atomic_write_json(data_dir / "pet_profile.json", prof)
     return prof
 
 
@@ -1733,26 +1726,101 @@ def compute_alerts(
     return mood, alerts, alert_bubble
 
 
+def _pick_viewed_conversation(
+    sessions_map: dict[str, dict[str, Any]],
+    ann_map: dict[str, tuple[bool | None, str, float, bool]],
+    ann_mtime_map: dict[str, int],
+    ddir: Path,
+    now: float,
+) -> str:
+    """Pick the conversation the user most recently opened/viewed in Antigravity."""
+    max_lv = max((ann_map.get(c, (None, "", 0.0, False))[2] for c in sessions_map), default=0.0)
+
+    # Brand-new session fast-path before Antigravity flushes its annotation pbtxt
+    if max_lv > 0.0:
+        fresh_unannotated = [
+            c
+            for c, ent in sessions_map.items()
+            if ann_map.get(c, (None, "", 0.0, False))[2] <= 0.0
+            and float(ent.get("updatedAt") or 0.0) > max_lv
+            and 0.0 <= (now - float(ent.get("updatedAt") or 0.0)) <= 15.0
+        ]
+        if fresh_unannotated:
+            return max(fresh_unannotated, key=lambda c: float(sessions_map[c].get("updatedAt") or 0.0))
+
+    if max_lv <= 0.0:
+        return max(sessions_map.items(), key=lambda kv: float(kv[1].get("updatedAt") or 0.0))[0]
+
+    top_viewed = [
+        c
+        for c in sessions_map
+        if ann_map.get(c, (None, "", 0.0, False))[2] > 0.0
+        and (max_lv - ann_map[c][2]) <= 0.002
+    ]
+
+    vf_path = ddir / VIEW_FOCUS_CACHE_NAME
+    vf = load_json(vf_path)
+    prev_cid = str(vf.get("cid") or "")
+    prev_lv = float(vf.get("lv") or 0.0)
+    prev_tied_list = vf.get("tied")
+    prev_tied = set(prev_tied_list) if isinstance(prev_tied_list, list) else set()
+
+    def _best_tie(cands: list[str]) -> str:
+        return max(
+            cands,
+            key=lambda c: (
+                ann_mtime_map.get(c, 0),
+                float(sessions_map[c].get("updatedAt") or 0.0),
+                c,
+            ),
+        )
+
+    if len(top_viewed) == 1:
+        chosen = top_viewed[0]
+    elif abs(max_lv - prev_lv) <= 0.002:
+        new_in_tie = [c for c in top_viewed if c not in prev_tied]
+        if new_in_tie:
+            chosen = _best_tie(new_in_tie)
+        elif prev_cid in top_viewed:
+            chosen = prev_cid
+        else:
+            chosen = _best_tie(top_viewed)
+    elif max_lv > prev_lv + 0.002 and prev_cid in top_viewed:
+        others = [c for c in top_viewed if c != prev_cid]
+        chosen = _best_tie(others) if others else prev_cid
+    else:
+        chosen = _best_tie(top_viewed)
+
+    next_lv_r = round(max_lv, 6)
+    next_tied_sorted = sorted(top_viewed)
+    if (chosen, next_lv_r, next_tied_sorted) != (prev_cid, round(prev_lv, 6), sorted(prev_tied)):
+        atomic_write_json(vf_path, {"cid": chosen, "lv": next_lv_r, "tied": next_tied_sorted})
+
+    return chosen
+
+
 def build_snapshot(
     data_dir: Path | None = None,
     plugin_root: Path | None = None,
     force_refresh_quota: bool = False,
     preview_state: str | None = None,
+    annotations_dir: Path | None = None,
 ) -> dict[str, Any]:
     now = time.time()
     ddir = data_dir or DEFAULT_DATA_DIR
     proot = plugin_root or PLUGIN_ROOT
+    ann_dir = annotations_dir if annotations_dir is not None else DEFAULT_ANNOTATIONS_DIR
     config = read_adapter_config(ddir)
     profile = read_profile(ddir)
     lang = str(profile.get("lang") or "en")
     is_zh = lang == "zh"
     bubbles_map = STATE_BUBBLES_I18N[lang]
-    pinned_id = str(profile.get("pinnedConversationId") or "")
 
     raw_state_file = load_json(ddir / "state.json")
     raw_sessions = raw_state_file.get("sessions")
     sessions_map: dict[str, dict[str, Any]] = {}
     ann_map: dict[str, tuple[bool | None, str, float, bool]] = {}
+    ann_mtime_map: dict[str, int] = {}
     if isinstance(raw_sessions, dict):
         for k, v in raw_sessions.items():
             if not (k and isinstance(v, dict)):
@@ -1763,39 +1831,54 @@ def build_snapshot(
                 continue
             if not s_tp and str(v.get("toolName") or "") == "send_message":
                 continue
-            ann_info = _read_annotation_full(cid_s)
-            if ann_info[3] and cid_s != pinned_id:
+            is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(cid_s, annotations_dir=ann_dir)
+            if a_arch:
                 continue
-            ann_map[cid_s] = ann_info
+            ann_map[cid_s] = (is_pe, a_title, a_lv, a_arch)
+            ann_mtime_map[cid_s] = a_mt
             sessions_map[cid_s] = v
     if not sessions_map and raw_state_file.get("conversationId"):
         cid_top = str(raw_state_file["conversationId"])
         s_tp = _find_latest_transcript(str(raw_state_file.get("transcriptPath") or ""), cid_top)
         if not _is_subagent_transcript(s_tp):
-            ann_info = _read_annotation_full(cid_top)
-            ann_map[cid_top] = ann_info
+            is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(cid_top, annotations_dir=ann_dir)
+            ann_map[cid_top] = (is_pe, a_title, a_lv, a_arch)
+            ann_mtime_map[cid_top] = a_mt
             sessions_map[cid_top] = raw_state_file
 
-    sorted_items = sorted(
-        sessions_map.items(),
-        key=lambda kv: max(float(kv[1].get("updatedAt") or 0.0), ann_map.get(kv[0], (None, "", 0.0, False))[2]),
-        reverse=True,
-    )
-    kept_items = sorted_items[:4]
-    kept_ids = {k for k, _ in kept_items}
-    if pinned_id and pinned_id in sessions_map and pinned_id not in kept_ids:
-        kept_items.append((pinned_id, sessions_map[pinned_id]))
+    # Scan recent annotations so opening an older conversation outside state.json's window still auto-follows it.
+    # Guarded so unit tests using an isolated temp data_dir without annotations_dir stay strictly isolated.
+    if annotations_dir is not None or ddir.resolve() == DEFAULT_DATA_DIR.resolve():
+        max_sess_lv = max((v[2] for v in ann_map.values()), default=0.0)
+        for ext_cid, ext_pe, ext_title, ext_lv, ext_arch, ext_mt in _scan_recent_annotations(
+            annotations_dir=ann_dir, limit=12
+        ):
+            if ext_arch or ext_cid in sessions_map or ext_lv <= 0.0:
+                continue
+            if max_sess_lv > 0.0 and ext_lv < (max_sess_lv - 0.002):
+                continue
+            s_tp = _find_latest_transcript("", ext_cid)
+            if s_tp and not _is_subagent_transcript(s_tp):
+                ann_map[ext_cid] = (ext_pe, ext_title, ext_lv, ext_arch)
+                ann_mtime_map[ext_cid] = ext_mt
+                try:
+                    tp_mtime = s_tp.stat().st_mtime
+                except Exception:
+                    tp_mtime = 0.0
+                sessions_map[ext_cid] = {
+                    "conversationId": ext_cid,
+                    "state": "idle",
+                    "title": ext_title,
+                    "transcriptPath": str(s_tp),
+                    "updatedAt": tp_mtime,
+                }
 
-    if pinned_id and pinned_id in sessions_map:
-        active_conv_id = pinned_id
-        active_raw = sessions_map[pinned_id]
-    elif sorted_items:
-        active_conv_id, active_raw = sorted_items[0]
-        pinned_id = ""
+    if sessions_map:
+        active_conv_id = _pick_viewed_conversation(sessions_map, ann_map, ann_mtime_map, ddir, now)
+        active_raw = sessions_map[active_conv_id]
     else:
         active_conv_id = str(raw_state_file.get("conversationId") or "")
         active_raw = raw_state_file
-        pinned_id = ""
 
     hook_state = _compute_hook_state_from_record(active_raw, now, lang=lang)
     context = read_context_metrics(hook_state, config)
@@ -1841,7 +1924,11 @@ def build_snapshot(
         model_cache_dirty = True
     plan_mode_marker, has_any_plan_sys, latest_planner_step = _detect_transcript_phase(active_tp)
     active_ann = ann_map.get(active_conv_id)
-    ann_pe, ann_title = (active_ann[0], active_ann[1]) if active_ann is not None else _read_annotation_metadata(active_conv_id)
+    ann_pe, ann_title = (
+        (active_ann[0], active_ann[1])
+        if active_ann is not None
+        else _read_annotation_with_mtime(active_conv_id, annotations_dir=ann_dir)[:2]
+    )
 
     # Detect live compaction (NEVER replay compaction AFTER compaction has already finished and moved to next step!)
     cp_step = int(context.get("checkpointStep") or 0)
@@ -1957,88 +2044,6 @@ def build_snapshot(
     mood, alerts, alert_bubble = compute_alerts(hook_state["effectiveState"], context, quota, lang=lang)
     theme_info = read_antigravity_theme()
 
-    title_cache_path = ddir / "session_titles.json"
-    title_cache = load_json(title_cache_path)
-    title_cache_dirty = False
-
-    sessions_list = []
-    active_title = ""
-    for cid, entry in kept_items:
-        s_hook = _compute_hook_state_from_record(entry, now, lang=lang)
-        s_ctx = read_context_metrics(s_hook, config)
-        s_tp = _find_latest_transcript(s_hook.get("transcriptPath", ""), cid)
-        if cid == active_conv_id:
-            s_bg_count = bg_task_count
-        else:
-            s_tp_bg, s_bg_d = _extract_bg_tasks_from_transcript(s_tp, bg_cache)
-            if s_bg_d:
-                bg_cache_dirty = True
-            s_bg_count = len(_merge_bg_tasks(s_tp_bg, entry, now))
-        s_sel_model, s_sel_step, sm_dirty = _extract_selected_model_from_transcript(s_tp, model_cache)
-        if sm_dirty:
-            model_cache_dirty = True
-        s_pm_marker, s_has_plan_sys, s_latest_step = _detect_transcript_phase(s_tp)
-        s_ann = ann_map.get(cid)
-        s_ann_pe, s_ann_title = (s_ann[0], s_ann[1]) if s_ann is not None else _read_annotation_metadata(cid)
-        s_model = _pick_display_model(
-            s_sel_model,
-            s_hook.get("modelName", ""),
-            str(s_ctx.get("model") or ""),
-            selected_step=s_sel_step,
-            latest_planner_step=s_latest_step,
-            hook_event=s_hook.get("event", ""),
-        )
-        s_orch = _resolve_orchestrator_info(
-            ann_pe=s_ann_pe,
-            has_any_plan_sys=s_has_plan_sys,
-            plan_mode_marker=s_pm_marker,
-            entry=entry,
-            hook_event=s_hook.get("event", ""),
-            hook_tool=s_hook.get("toolName", ""),
-            selected_model=s_sel_model,
-            hook_model=s_hook.get("modelName", ""),
-            active_model=s_model,
-            lang=lang,
-        )
-        s_title, dirty = _resolve_session_title(cid, entry, s_tp, title_cache, now, ann_title=s_ann_title)
-        if dirty:
-            title_cache_dirty = True
-        if cid == active_conv_id:
-            active_title = s_title
-        sessions_list.append(
-            {
-                "conversationId": cid,
-                "shortId": cid[:4],
-                "title": s_title,
-                "workspaceName": str(entry.get("workspaceName") or ""),
-                "effectiveState": s_hook["effectiveState"],
-                "actionLabel": bubbles_map.get(s_hook["effectiveState"], s_hook["actionLabel"] or ""),
-                "model": s_model,
-                "modelShort": _format_display_model_short(s_model, s_orch["role"], lang=lang),
-                "orchestratorRole": s_orch["role"],
-                "groupType": _model_group_type(s_model),
-                "personaId": _resolve_persona_id(s_model),
-                "usedTokens": s_ctx["usedTokens"],
-                "limitTokens": s_ctx["limitTokens"],
-                "usedRatio": s_ctx["usedRatio"],
-                "usedPercent": round(s_ctx["usedRatio"] * 100) if s_ctx["available"] else 0,
-                "contextAvailable": bool(s_ctx["available"]),
-                "ageSeconds": s_hook["ageSeconds"],
-                "bgTaskCount": s_bg_count,
-                "isActive": cid == active_conv_id,
-                "isPinned": bool(pinned_id and cid == pinned_id),
-            }
-        )
-
-    if model_cache_dirty:
-        atomic_write_json(model_cache_path, model_cache)
-    if bg_cache_dirty:
-        atomic_write_json(bg_cache_path, bg_cache)
-    if title_cache_dirty:
-        atomic_write_json(title_cache_path, title_cache)
-    if compact_cache_dirty:
-        atomic_write_json(compact_cache_path, compact_cache)
-
     bubble = bubbles_map.get(hook_state["effectiveState"], hook_state["bubble"])
     if alert_bubble and mood == "quota_warn":
         bubble = alert_bubble
@@ -2128,6 +2133,25 @@ def build_snapshot(
     for item in active_subagents:
         item.pop("startedAt", None)
 
+    title_cache_path = ddir / "session_titles.json"
+    title_cache = load_json(title_cache_path)
+    title_cache_dirty = False
+
+    active_title = ""
+    if active_conv_id:
+        active_title, title_cache_dirty = _resolve_session_title(
+            active_conv_id, active_raw, active_tp, title_cache, now, ann_title=ann_title
+        )
+
+    if model_cache_dirty:
+        atomic_write_json(model_cache_path, model_cache)
+    if bg_cache_dirty:
+        atomic_write_json(bg_cache_path, bg_cache)
+    if title_cache_dirty:
+        atomic_write_json(title_cache_path, title_cache)
+    if compact_cache_dirty:
+        atomic_write_json(compact_cache_path, compact_cache)
+
     festival_info = resolve_festival_state(proot, profile, config, orchestrator_role=orch_info["role"])
     if hook_state["effectiveState"] == "greet" and festival_info["activeFestival"] != "normal":
         bubble = festival_info["meta"]["greet"]
@@ -2147,8 +2171,6 @@ def build_snapshot(
         "persona": PERSONAS_I18N[lang][active_persona_id],
         "activeConversationId": active_conv_id,
         "activeSessionTitle": active_title,
-        "pinnedConversationId": pinned_id,
-        "sessions": sessions_list,
         "subagents": active_subagents,
         "subagentCount": len(sub_candidates),
         "bgTasks": bg_tasks,
@@ -2182,8 +2204,6 @@ def handle_serve_request(ddir: Path, req: dict[str, Any]) -> dict[str, Any]:
         set_show_bubble(ddir, bool(req.get("value")))
     elif cmd == "set_always_on_top":
         set_always_on_top(ddir, bool(req.get("value")))
-    elif cmd == "pin_session":
-        set_pinned_conversation(ddir, str(req.get("value") or ""))
     elif cmd == "set_outfit":
         set_outfit_mode(ddir, str(req.get("value") or "auto"))
     elif cmd == "set_lang":
@@ -2225,7 +2245,6 @@ def main() -> None:
     parser.add_argument("--refresh", action="store_true", help="Force refresh agy usage cache")
     parser.add_argument("--set-bubble", dest="set_bubble", choices=["true", "false"], default="", help="Persist overhead status bubble visibility")
     parser.add_argument("--set-always-on-top", dest="set_always_on_top", choices=["true", "false"], default="", help="Persist global always-on-top overlay mode")
-    parser.add_argument("--pin-session", dest="pin_session", default=None, help="Pin conversationId to follow, or 'auto' to unpin")
     parser.add_argument("--set-outfit", dest="set_outfit", default="", help="Persist festival outfit mode (auto/normal/commander/christmas/spring/midautumn/halloween)")
     parser.add_argument("--set-lang", dest="set_lang", choices=["en", "zh"], default="", help="Persist UI language (en/zh)")
     parser.add_argument("--interact", dest="interact", default="", help="Record direct pet interaction (pet/pat/poke/tap/feed/play)")
@@ -2239,8 +2258,6 @@ def main() -> None:
         set_show_bubble(ddir, args.set_bubble == "true")
     if args.set_always_on_top:
         set_always_on_top(ddir, args.set_always_on_top == "true")
-    if args.pin_session is not None:
-        set_pinned_conversation(ddir, args.pin_session)
     if args.set_outfit:
         set_outfit_mode(ddir, args.set_outfit)
     if args.set_lang:

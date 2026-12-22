@@ -112,7 +112,7 @@ export const TEMPERAMENT_I18N: Record<Lang, Record<PersonaKey, {
   en: {
     hydrogen: { badge: '⚡ Hyper Dash', thinkBubble: 'Brain overheating… 💦' },
     helium: { badge: '⚡ Turbo Sprint', thinkBubble: 'Thinking at mach speed… 💦' },
-    sonnet: { badge: '⚡ Nimble Thinker', thinkBubble: 'Thinking really hard… 💦' },
+    sonnet: { badge: '⚡ Nimble Thinker', thinkBubble: 'Connecting ideas swiftly… ✳' },
     neon: { badge: '✦ Star Mapper', thinkBubble: 'Mapping starlight…' },
     carbon: { badge: '🏛️ Deep Forge', thinkBubble: 'Deep reasoning…' },
     opus: { badge: '🏛️ Quiet Scholar', thinkBubble: 'Quietly contemplating… ✳' },
@@ -120,7 +120,7 @@ export const TEMPERAMENT_I18N: Record<Lang, Record<PersonaKey, {
   zh: {
     hydrogen: { badge: '⚡ 急躁冲刺', thinkBubble: '绞尽脑汁中… 💦' },
     helium: { badge: '⚡ 疾风冲刺', thinkBubble: '大脑高速运转中… 💦' },
-    sonnet: { badge: '⚡ 灵巧快手', thinkBubble: '努力动脑中… 💦' },
+    sonnet: { badge: '⚡ 灵巧快手', thinkBubble: '灵感飞速串联中… ✳' },
     neon: { badge: '✦ 从容星图', thinkBubble: '星图推演中…' },
     carbon: { badge: '🏛️ 深沉硬核', thinkBubble: '深沉推演中…' },
     opus: { badge: '🏛️ 渊博哲思', thinkBubble: '静心沉思中… ✳' },
@@ -545,8 +545,6 @@ export const UI_STRINGS: Record<Lang, {
   refreshTitle: string;
   toastRefreshing: string;
   quotaWarnFmt: (msg: string, isClaude: boolean) => string;
-  autoBadge: string;
-  pinnedBadge: string;
   closeLabel: string;
   closeTitle: string;
   contextLabel: string;
@@ -562,8 +560,6 @@ export const UI_STRINGS: Record<Lang, {
   activeTag: string;
   wkShort: string;
   wkLong: string;
-  sessionsTitle: string;
-  autoFollowBtn: string;
   statusWorking: string;
   statusDone: string;
   statusIdle: string;
@@ -585,7 +581,6 @@ export const UI_STRINGS: Record<Lang, {
   perchTitle: string;
   perchGripTip: string;
   perchDraggingTip: string;
-  perchPinTitle: string;
   perchAotTitle: string;
   anchorTitle: string;
   actorTitle: string;
@@ -623,8 +618,6 @@ export const UI_STRINGS: Record<Lang, {
     refreshTitle: 'Refresh quotas now',
     toastRefreshing: 'Refreshing…',
     quotaWarnFmt: (msg, isClaude) => msg ? `Low quota… ${msg}` : (isClaude ? 'Quota is running low' : 'Quota is running low nya~'),
-    autoBadge: 'Auto',
-    pinnedBadge: 'Pinned',
     closeLabel: 'Close details',
     closeTitle: 'Close',
     contextLabel: 'Context',
@@ -640,8 +633,6 @@ export const UI_STRINGS: Record<Lang, {
     activeTag: 'Active',
     wkShort: 'Wk',
     wkLong: 'Wk',
-    sessionsTitle: 'Sessions · Click to pin',
-    autoFollowBtn: 'Auto',
     statusWorking: 'Working',
     statusDone: 'Done',
     statusIdle: 'Idle',
@@ -663,7 +654,6 @@ export const UI_STRINGS: Record<Lang, {
     perchTitle: 'Click: quotas · Drag: move · Double-click: collapse',
     perchGripTip: '⋮⋮ Drag · Click quotas',
     perchDraggingTip: '⋮⋮ Dragging…',
-    perchPinTitle: 'Session pinned',
     perchAotTitle: 'Always on top enabled (toggle in details or menu bar)',
     anchorTitle: 'Drag the bottom grip bar to move · Double-click grip to collapse',
     actorTitle: 'Click to interact · Drag to move',
@@ -709,8 +699,6 @@ export const UI_STRINGS: Record<Lang, {
     refreshTitle: '立即刷新配额',
     toastRefreshing: '正在刷新配额…',
     quotaWarnFmt: (msg, isClaude) => msg ? `注意省点用${isClaude ? '' : '喵'}…${msg}` : (isClaude ? '配额告急，注意节省' : '配额快见底啦喵…'),
-    autoBadge: '自动',
-    pinnedBadge: '已锁定',
     closeLabel: '收起详情',
     closeTitle: '关闭',
     contextLabel: '上下文',
@@ -726,8 +714,6 @@ export const UI_STRINGS: Record<Lang, {
     activeTag: '当前',
     wkShort: '周',
     wkLong: '周',
-    sessionsTitle: '活跃会话 · 点选锁定',
-    autoFollowBtn: '自动跟随',
     statusWorking: '工作中',
     statusDone: '已完成',
     statusIdle: '待机',
@@ -749,7 +735,6 @@ export const UI_STRINGS: Record<Lang, {
     perchTitle: '单击查看额度 · 按住拖动 · 双击收起',
     perchGripTip: '⋮⋮ 拖动 · 点击看额度',
     perchDraggingTip: '⋮⋮ 移动中…',
-    perchPinTitle: '已锁定会话',
     perchAotTitle: '已开启全局置顶（可在详情卡或菜单栏关闭）',
     anchorTitle: '拖动底部抓手条移动位置 · 双击抓手收起',
     actorTitle: '点击互动 · 拖动移动位置',
@@ -818,6 +803,7 @@ export const STAGE_I18N: Record<Lang, {
   patToast: (aff: number) => string;
   families: Array<{ id: 'gemini' | 'claude'; icon: string; title: string; badge: string; ids: PersonaKey[] }>;
   galleryHints: Record<string, string>;
+  galleryHintsClaude: Record<string, string>;
 }> = {
   en: {
     title: 'Hajimi Starlight · Personas & Action Gallery',
@@ -870,6 +856,23 @@ export const STAGE_I18N: Record<Lang, {
       error: 'Startled folded-ear puff alert',
       sleepy: 'Curled purring cat-nap loaf',
     },
+    galleryHintsClaude: {
+      idle: 'Gentle breeze & serene poise',
+      thinking: 'Claude ✳ starburst contemplation',
+      coding: 'Graceful fingertips drafting code',
+      reading: 'Turning pages of an 840K tome',
+      running: 'Spinning brass astrolabe steadily',
+      drawing: 'Starlight brush painting warm strokes',
+      summoning: 'Starlight conjuring subagent clones',
+      compacting: 'Distilling 840K memory essence',
+      bg_tasks: 'Orchestrating parallel background flows',
+      handoff_commander: 'Sailor-style 360° spin',
+      handoff_executor: 'Sailor-style 360° spin',
+      celebrate: 'Radiant cheer & graceful wrap-up',
+      goal: 'Lantern-lit /goal steadfast marathon',
+      error: 'Furrowed brow · calm diagnostics',
+      sleepy: 'Peaceful rest & quiet recharge',
+    },
   },
   zh: {
     title: '哈基米星夜 · 全形象与动作图鉴',
@@ -921,6 +924,23 @@ export const STAGE_I18N: Record<Lang, {
       goal: '必胜头带 · /goal 目标全力推进',
       error: '受惊炸毛 · 折耳竖尾提醒',
       sleepy: '揣手团成毛球呼噜打盹',
+    },
+    galleryHintsClaude: {
+      idle: '微风拂发 · 温婉待机',
+      thinking: 'Claude ✳ 星芒哲思推演',
+      coding: '指尖飞舞 · 优雅编写代码',
+      reading: '沉心翻阅 840K 浩瀚卷宗',
+      running: '拨动古典星盘稳步执行',
+      drawing: '星芒画笔挥洒灵感画卷',
+      summoning: '星辉唤灵 · 协同子代理分身',
+      compacting: '凝练 840K 上下文记忆精华',
+      bg_tasks: '从容统筹多路后台流转',
+      handoff_commander: '美少女式 360° 转圈交接',
+      handoff_executor: '美少女式 360° 转圈交接',
+      celebrate: '欣然欢呼 · 优雅收官',
+      goal: '星灯长明 · /goal 目标笃行到底',
+      error: '轻蹙眉头 · 冷静排查异常',
+      sleepy: '恬静小憩 · 浅眠蓄能',
     },
   },
 };

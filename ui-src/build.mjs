@@ -475,17 +475,13 @@ const stageCss = `
     animation: hjPackNote 1.38s ease-out infinite;
   }
 
-  /* Genuine micro-animations on all 50 gallery tiles */
-  .action-tile[data-mood="idle"] .t-stage img { animation: hjBreath 3.4s ease-in-out infinite; }
-  .action-tile[data-mood="thinking"] .t-stage img { animation: hjThinkSway 2.6s ease-in-out infinite; }
-  .action-tile[data-mood="coding"] .t-stage img { animation: hjTyping 0.56s ease-in-out infinite; }
-  .action-tile[data-mood="reading"] .t-stage img { animation: hjBreath 2.8s ease-in-out infinite; }
-  .action-tile[data-mood="running"] .t-stage img { animation: hjTileRunBounce 0.48s ease-in-out infinite; }
-  .action-tile[data-mood="summoning"] .t-stage img { animation: hjSealPulse 0.76s ease-in-out infinite; }
-  .action-tile[data-mood="compacting"] .t-stage img { animation: hjPackBob 1.38s ease-in-out infinite; }
+  /* Smooth micro-animations on gallery tiles (visible when no 18f strip canvas is active) */
+  .action-tile[data-mood="idle"] .t-stage img,
+  .action-tile[data-mood="goal"] .t-stage img { animation: hjTileBreath 3.2s ease-in-out infinite; }
+  .action-tile[data-mood="summoning"] .t-stage img { animation: hjTileSeal 1.15s ease-in-out infinite; }
   .action-tile[data-mood="celebrate"] .t-stage img { animation: hjTileJump 1.05s ease-in-out infinite; }
-  .action-tile[data-mood="error"] .t-stage img { animation: hjShake 1.15s ease-in-out infinite; }
-  .action-tile[data-mood="sleepy"] .t-stage img { animation: hjSleepBreath 4.2s ease-in-out infinite; }
+  .action-tile[data-mood="error"] .t-stage img { animation: hjTileShake 1.3s ease-in-out infinite; }
+  .action-tile[data-mood="sleepy"] .t-stage img { animation: hjTileSleep 4.2s ease-in-out infinite; }
 
   @keyframes hjTilePoofL {
     0%   { opacity: 0; transform: translate(8px, 4px) scale(0.3); }
@@ -510,16 +506,30 @@ const stageCss = `
     78%, 100% { opacity: 0; }
   }
 
-  @keyframes hjTileRunBounce {
-    0%, 100% { transform: none; }
+  @keyframes hjTileBreath {
+    0%, 100% { transform: scale(1, 1); }
+    50%      { transform: scale(0.99, 1.022); }
   }
-  @keyframes hjTileStride {
-    0%, 100% { transform: none; }
+  @keyframes hjTileSleep {
+    0%, 100% { transform: scale(1, 1); }
+    50%      { transform: scale(1.018, 0.975); }
+  }
+  @keyframes hjTileSeal {
+    0%, 100% { transform: translateY(0px) scale(1, 1); }
+    50%      { transform: translateY(-3.5px) scale(0.988, 1.02); }
+  }
+  @keyframes hjTileShake {
+    0%, 70%, 100% { transform: translateX(0px); }
+    76%           { transform: translateX(-2px); }
+    82%           { transform: translateX(2px); }
+    88%           { transform: translateX(-1.2px); }
+    94%           { transform: translateX(1.2px); }
   }
   @keyframes hjTileJump {
-    0%, 100% { transform: translateY(0px); }
-    40%      { transform: translateY(-9px); }
-    72%      { transform: translateY(0px); }
+    0%, 100% { transform: translateY(0px) scale(1, 1); }
+    16%      { transform: translateY(0px) scale(1.03, 0.96); }
+    44%      { transform: translateY(-8px) scale(0.98, 1.02); }
+    74%      { transform: translateY(0px) scale(1.02, 0.98); }
   }
 
   /* Recent Lifecycle Events */

@@ -25,7 +25,7 @@
 
 ## Repo Pitfalls and Legacy Patterns
 
-- `assets/pet/README.md` describes a legacy SVG/spritesheet workflow and does not reflect the active runtime. Current runtime assets are 294 18-frame WebP strips under `assets/pet/strips/` (6 personas × 14 daily actions + 5 outfits × 6 personas × 7 actions), festival packs in `assets/pet/festivals/*.js`, and static fallbacks in `ui-src/src/sprites.generated.ts`.
+- `assets/pet/README.md` describes a legacy SVG/spritesheet workflow and does not reflect the active runtime. Current runtime assets are 360 18-frame WebP strips under `assets/pet/strips/` (6 personas × 16 daily actions + 5 outfits × 6 personas × 8 core actions + 12 Halloween celebrate/summon + 12 Commander idle/sleepy), festival packs in `assets/pet/festivals/*.js`, and static fallbacks in `ui-src/src/sprites.generated.ts`.
 - `ui-src/build.mjs` extracts `PET_SHARED_CSS` from `ui-src/src/petView.ts` with a regex matching ``export const PET_SHARED_CSS = `...`;``. Do not rename that export or break CSS brace balance.
 - Keep `requirements.txt` pinned to `mcp>=1.0.0,<2`; `server/hajimi_mcp.py` targets the `FastMCP` 1.x API.
 - Preserve the temporary `-resource-dir` `swiftc` fallback in `install.sh` and `scripts/start-overlay.sh`; it works around duplicate `SwiftBridging` `module.modulemap` files left by macOS Command Line Tools upgrades.
