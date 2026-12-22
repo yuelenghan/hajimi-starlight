@@ -18,6 +18,7 @@ if [[ "$(cd "${SRC_DIR}" && pwd -P)" != "$(cd "${TARGET_DIR}" && pwd -P)" ]]; th
     --exclude='AGENTS.md' \
     --exclude='bin' \
     --exclude='docs' \
+    --exclude='scripts/git-hooks' \
     --exclude='tests' \
     --exclude='ui-src' \
     --exclude='assets/pet/personas' \
@@ -153,10 +154,15 @@ import os
 import urllib.request
 from pathlib import Path
 
-daemon_dir = Path.home() / ".gemini/antigravity/daemon"
+daemon_specs = [
+    (Path.home() / ".gemini/antigravity/daemon", "hub_*.json"),
+    (Path.home() / ".gemini/antigravity-cli/daemon", "cli_*.json"),
+]
 refreshed = 0
-if daemon_dir.is_dir():
-    for hub_file in sorted(daemon_dir.glob("hub_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+for daemon_dir, pattern in daemon_specs:
+    if not daemon_dir.is_dir():
+        continue
+    for hub_file in sorted(daemon_dir.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             hub = json.loads(hub_file.read_text(encoding="utf-8"))
             pid = int(hub.get("pid") or 0)

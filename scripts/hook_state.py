@@ -19,8 +19,10 @@ from pathlib import Path
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PLUGIN_ROOT / "adapters"))
 from shared_io import (  # noqa: E402
+    DEFAULT_CLI_DATA_DIR,
     DEFAULT_DATA_DIR,
     atomic_write_json,
+    derive_antigravity_home,
     detect_transcript_phase,
     fetch_conversation_title_via_ls as fetch_conversation_title,
     is_subagent_transcript,
@@ -81,6 +83,7 @@ def _is_subagent_session(
     root_id: str,
     raw_tp: str,
     known_subs: dict | None = None,
+    brain_dir: Path | None = None,
 ) -> bool:
     if root_id and conv_id and root_id != conv_id:
         return True
@@ -92,7 +95,8 @@ def _is_subagent_session(
         if p.is_file():
             tp = p
     if tp is None and conv_id and len(conv_id) >= 32:
-        p = Path.home() / f".gemini/antigravity/brain/{conv_id}/.system_generated/logs/transcript.jsonl"
+        broot = brain_dir if brain_dir is not None else (Path.home() / ".gemini/antigravity/brain")
+        p = broot / conv_id / ".system_generated/logs/transcript.jsonl"
         if p.is_file():
             tp = p
     return is_subagent_transcript(tp)
@@ -265,6 +269,9 @@ def main() -> None:
 
         data_dir_env = os.environ.get("PLUGIN_DATA") or ""
         data_dir = Path(data_dir_env) if data_dir_env.strip() else DEFAULT_DATA_DIR
+        ag_home = derive_antigravity_home(data_dir)
+        brain_dir = ag_home / "brain"
+        ann_dir = ag_home / "annotations"
         state_path = data_dir / "state.json"
         now = time.time()
 
@@ -296,7 +303,7 @@ def main() -> None:
             return
 
         # Pre-check subagent status & fetch conversation title BEFORE acquiring state.lock
-        pre_sub_check = _is_subagent_session(conv_id, root_id, raw_tp_expanded)
+        pre_sub_check = _is_subagent_session(conv_id, root_id, raw_tp_expanded, brain_dir=brain_dir)
         fetched_title = ""
         if not pre_sub_check and conv_id and (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip():
             snap_no_lock = load_json(state_path)
@@ -313,7 +320,7 @@ def main() -> None:
             known_subs: dict = dict(raw_subs) if isinstance(raw_subs, dict) else {}
 
             # Track concurrent subagents in their own bucket so they render as flanking clones without hijacking main state
-            if _is_subagent_session(conv_id, root_id, raw_tp_expanded, known_subs):
+            if _is_subagent_session(conv_id, root_id, raw_tp_expanded, known_subs, brain_dir=brain_dir):
                 if conv_id:
                     prev_sub = known_subs.get(conv_id) if isinstance(known_subs.get(conv_id), dict) else {}
                     s_state, _, s_tool, s_label = map_event(
@@ -429,7 +436,7 @@ def main() -> None:
 
             model_name = str(payload.get("modelName") or "").strip()[:64] or str(prev_sess.get("modelName") or "")
 
-            ann_pe, ann_title = _read_annotation_plan_execute(conv_id)
+            ann_pe, ann_title = _read_annotation_plan_execute(conv_id, annotations_dir=ann_dir)
 
             cwd_raw = str(payload.get("cwd") or "").strip()
             ws_label = Path(cwd_raw).name[:18] if cwd_raw and cwd_raw != "/" else str(prev_sess.get("workspaceName") or "")
@@ -443,7 +450,13 @@ def main() -> None:
                 sess_title = ann_title
 
             # Only persist transcriptPath when it legitimately points to transcript.jsonl
-            transcript_path = raw_tp_expanded if raw_tp_expanded.endswith("transcript.jsonl") else str(prev_sess.get("transcriptPath") or "")
+            if raw_tp_expanded.endswith("transcript.jsonl"):
+                transcript_path = raw_tp_expanded
+            elif conv_id and len(conv_id) >= 32:
+                fallback_tp = brain_dir / conv_id / ".system_generated/logs/transcript.jsonl"
+                transcript_path = str(fallback_tp) if fallback_tp.is_file() else str(prev_sess.get("transcriptPath") or "")
+            else:
+                transcript_path = str(prev_sess.get("transcriptPath") or "")
 
             # Track Orchestrator mode & live commander/executor phase transitions
             if ann_pe is not None:
@@ -640,6 +653,7 @@ def main() -> None:
                     str(entry_v.get("rootConversationId") or ""),
                     str(entry_v.get("transcriptPath") or ""),
                     known_subs,
+                    brain_dir=brain_dir,
                 )
             }
             if len(sessions) > 6:
@@ -657,13 +671,27 @@ def main() -> None:
 
             # Passive Bond growth: completing a real coding turn (Stop with >=1 tool call, throttled 60s) grants +1 Bond
             if event_name == "Stop" and tool_count >= 1:
-                prof_path = data_dir / "pet_profile.json"
-                prof = load_json(prof_path)
-                last_bond_at = float(prof.get("lastTaskBondAt") or 0.0)
-                if (now - last_bond_at) >= 60.0:
-                    prof["affection"] = int(prof.get("affection") or 12) + 1
-                    prof["lastTaskBondAt"] = round(now, 3)
-                    atomic_write_json(prof_path, prof)
+                try:
+                    is_live_cli = data_dir.resolve() == DEFAULT_CLI_DATA_DIR.resolve()
+                except Exception:
+                    is_live_cli = False
+                prof_dir = DEFAULT_DATA_DIR if (is_live_cli and DEFAULT_DATA_DIR.parent.parent.is_dir()) else data_dir
+                prof_path = prof_dir / "pet_profile.json"
+                if prof_dir == data_dir:
+                    prof = load_json(prof_path)
+                    last_bond_at = float(prof.get("lastTaskBondAt") or 0.0)
+                    if (now - last_bond_at) >= 60.0:
+                        prof["affection"] = int(prof.get("affection") or 12) + 1
+                        prof["lastTaskBondAt"] = round(now, 3)
+                        atomic_write_json(prof_path, prof)
+                else:
+                    with _state_lock(prof_dir):
+                        prof = load_json(prof_path)
+                        last_bond_at = float(prof.get("lastTaskBondAt") or 0.0)
+                        if (now - last_bond_at) >= 60.0:
+                            prof["affection"] = int(prof.get("affection") or 12) + 1
+                            prof["lastTaskBondAt"] = round(now, 3)
+                            atomic_write_json(prof_path, prof)
     except Exception as exc:
         if os.environ.get("HAJIMI_HOOK_DEBUG", "").strip().lower() in {"1", "true", "yes"}:
             sys.stderr.write(f"[hajimi hook_state] {type(exc).__name__}: {exc}\n")

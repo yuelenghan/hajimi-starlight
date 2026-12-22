@@ -4,6 +4,16 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { PERSONA_SPRITES, SPRITES } from './sprites.generated';
+import {
+  HANDOFF_DURATION_MS,
+  HANDOFF_OUTFIT_DURATION_MS,
+  HANDOFF_OUTFIT_PREVIEW_CYCLE_MS,
+  HANDOFF_PREVIEW_CYCLE_MS,
+  computeOutfitHandoffState,
+  drawHandoffCharacter,
+  drawHandoffParticleLayer,
+  type HandoffPersonaId,
+} from './handoffFx';
 import { bondTooltip, getBondInfo } from './bondLevels';
 import {
   DEFAULT_LANG,
@@ -172,52 +182,83 @@ function drawGalleryHandoffTurnaround(item: GalleryAnimTile, elapsed: number): v
   const ctx = item.ctx;
   if (!ctx) return;
   const partner = handoffPartnerFor(item.persona, item.mood);
-  const pA = packForPersona(item.persona);
-  const pB = packForPersona(partner);
-  const srcA = pA.idle_open || pA.greet || pA.wink || SPRITES.wink;
-  const srcB = pB.idle_open || pB.greet || pB.wink || SPRITES.wink;
-  const imA = getStageCachedImage(srcA);
-  const imB = getStageCachedImage(srcB);
-  const cycleMs = 2600;
-  const p = (elapsed % cycleMs) / cycleMs;
-  const isCmd = item.mood === 'handoff_commander';
-  const showB = p >= 0.5;
-  const im = showB ? (imB || imA) : (imA || imB);
-  if (!im) {
+  const isOutfitMode = activeFestival !== 'normal';
+  const durMs = isOutfitMode ? HANDOFF_OUTFIT_DURATION_MS : HANDOFF_DURATION_MS;
+  const cycleMs = isOutfitMode ? HANDOFF_OUTFIT_PREVIEW_CYCLE_MS : HANDOFF_PREVIEW_CYCLE_MS;
+  const cycleIdx = Math.floor(elapsed / cycleMs);
+  const forward = cycleIdx % 2 === 0;
+  const fromPid = (forward ? item.persona : partner) as HandoffPersonaId;
+  const toPid = (forward ? partner : item.persona) as HandoffPersonaId;
+  const tInCycle = elapsed % cycleMs;
+  const p = tInCycle < durMs ? tInCycle / durMs : 1;
+  const plan = computeOutfitHandoffState(p, isOutfitMode, isOutfitMode);
+  const activePid = (plan.swapped ? toPid : fromPid) as HandoffPersonaId;
+
+  const stripFrom = getStageStrip(fromPid, 'spin', true);
+  const stripTo = getStageStrip(toPid, 'spin', true);
+  const activeStrip = plan.swapped ? stripTo : stripFrom;
+
+  const pFrom = packForPersona(fromPid);
+  const pTo = packForPersona(toPid);
+  const fromSrc = pFrom.idle_open || pFrom.greet || pFrom.wink || SPRITES.wink;
+  const toSrc = pTo.idle_open || pTo.greet || pTo.wink || SPRITES.wink;
+  const fromImg = getStageCachedImage(fromSrc);
+  const toImg = getStageCachedImage(toSrc);
+
+  const cw = ctx.canvas.width;
+  const ch = ctx.canvas.height;
+  const cx = cw * 0.5;
+  const footY = ch * (isOutfitMode ? (150 / 160) : (149 / 160));
+  const particleScale = (cw / 128) * 0.62;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, cw, ch);
+
+  // Pass 1: Back-half 3D orbiting starlight particles
+  drawHandoffParticleLayer(ctx, {
+    cx,
+    footY,
+    scale: particleScale,
+    p,
+    angleNorm: plan.angleNorm,
+    fromPid,
+    toPid,
+    pass: 'back',
+  });
+
+  // Pass 2: Locked 1.00x single-frame character turnaround / Starlight Silhouette Weave
+  const drew = drawHandoffCharacter(ctx, {
+    cw,
+    ch,
+    p,
+    plan,
+    fromPid,
+    toPid,
+    spinImg: (activeStrip && activeStrip.ready && !activeStrip.failed) ? activeStrip.img : null,
+    spinCols: activeStrip?.cols || 18,
+    fromImg,
+    toImg,
+    isLight: currentTheme === 'light',
+  });
+  if (!drew) {
     item.canvas.classList.remove('active');
     item.img.style.opacity = '';
     return;
   }
-  const cw = ctx.canvas.width;
-  const ch = ctx.canvas.height;
-  const angle = p * Math.PI * 2;
-  const squashX = Math.max(0.06, Math.abs(Math.cos(angle)));
-  const liftY = -6 * Math.sin(p * Math.PI);
-  ctx.clearRect(0, 0, cw, ch);
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  // Soft sweeping transformation arc (no outer circle ring around pet)
-  const drawW = cw * 0.92;
-  const drawH = ch * 0.92;
-  const cy = ch - drawH * 0.5 + liftY;
-  ctx.translate(cw * 0.5, cy);
-  ctx.scale(squashX, 1);
-  ctx.drawImage(im, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
-  ctx.restore();
-  // Twinkling directional glint during peak swap
-  const glint = Math.max(0, 1 - Math.abs(p - 0.5) / 0.14);
-  if (glint > 0.04) {
-    ctx.save();
-    ctx.globalAlpha = glint * 0.85;
-    ctx.fillStyle = isCmd ? '#FDE68A' : '#6EE7B7';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const isCl = showB ? (partner === 'opus' || partner === 'sonnet') : (item.persona === 'opus' || item.persona === 'sonnet');
-    ctx.fillText(isCl ? '✳' : '✦', cw * 0.5, ch * 0.24 - glint * 10);
-    ctx.restore();
-  }
+
+  // Pass 3: Front-half 3D orbiting particles + 180° starlight veil + weave shimmer + reveal sparkles
+  drawHandoffParticleLayer(ctx, {
+    cx,
+    footY,
+    scale: particleScale,
+    p,
+    angleNorm: plan.angleNorm,
+    fromPid,
+    toPid,
+    pass: 'front',
+    weaveProgress: plan.weaveProgress,
+  });
+
   item.canvas.classList.add('active');
   item.img.style.opacity = '0';
 }
@@ -537,9 +578,9 @@ function hasFestivalStageStrip(fid: FestivalId, actionKey: string): boolean {
   return FESTIVAL_STAGE_STRIP_ACTIONS.has(actionKey) || Boolean(FESTIVAL_STAGE_EXTRA_STRIP_ACTIONS[fid]?.has(actionKey));
 }
 
-function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
-  const useFest = hasFestivalStageStrip(activeFestival, actionKey);
-  if (activeFestival !== 'normal' && !useFest) return null;
+function getStageStrip(pid: PersonaId, actionKey: string, forceBase = false): { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean } | null {
+  const useFest = !forceBase && hasFestivalStageStrip(activeFestival, actionKey);
+  if (!forceBase && activeFestival !== 'normal' && !useFest) return null;
   const festId: FestivalId = useFest ? activeFestival : 'normal';
   const key = useFest ? `${festId}:${pid}:${actionKey}` : `${pid}:${actionKey}`;
   const hit = stageStripCache.get(key);
@@ -593,8 +634,8 @@ function getStageStrip(pid: PersonaId, actionKey: string): { img: HTMLImageEleme
   stageStripCache.set(key, entry);
   if (isFile) {
     im.src = useFest
-      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=842`
-      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=842`;
+      ? `../assets/pet/strips/${festId}/${pid}/${actionKey}.webp?v=843`
+      : `../assets/pet/strips/${pid}/${actionKey}.webp?v=843`;
   } else {
     loadMcp();
   }
@@ -872,7 +913,12 @@ for (const id of ACTION_PILL_IDS) {
   b.type = 'button';
   b.className = 'pill' + (id === 'live' ? ' active' : '');
   b.addEventListener('click', () => {
-    previewMood = id === 'live' ? null : id;
+    const nextMood = id === 'live' ? null : id;
+    if (nextMood && nextMood === previewMood) {
+      pet.cycleBubble();
+      return;
+    }
+    previewMood = nextMood;
     applyStagePreview(false);
   });
   pillMap.set(id, b);
@@ -1090,6 +1136,10 @@ function buildGallery(): void {
         }
 
         tile.addEventListener('click', () => {
+          if (previewPersona === pid && previewMood === act.mood) {
+            pet.cycleBubble();
+            return;
+          }
           previewPersona = pid;
           previewMood = act.mood;
           applyStagePreview(true);
@@ -1164,6 +1214,7 @@ const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').m
 function crispStageKeyframes(cols: number): number[] {
   if (cols === 24) return [0, 4, 8, 12, 16, 20];
   if (cols === 20) return [0, 5, 10, 15];
+  if (cols === 18) return Array.from({ length: 17 }, (_, i) => i);
   if (cols === 16) return [0, 4, 8, 12];
   if (cols === 9 || cols === 10) return [0, cols - 1];
   return Array.from({ length: Math.max(1, cols) }, (_, i) => i);

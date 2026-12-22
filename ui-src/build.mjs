@@ -2,6 +2,7 @@ import esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 
 // Load PET_SHARED_CSS directly from src/petView.ts
 const petCssMatch = fs.readFileSync('src/petView.ts', 'utf-8').match(/export const PET_SHARED_CSS = `([\s\S]*?)`;/);
@@ -603,3 +604,17 @@ const overlayHtml = `<!doctype html>
 fs.writeFileSync(path.join(uiDir, 'overlay.html'), overlayHtml, 'utf-8');
 
 console.log(`Built stage.html (${Buffer.byteLength(stageHtml)} B) & overlay.html (${Buffer.byteLength(overlayHtml)} B)`);
+
+// 3. Auto-sync README preview GIFs when Pillow/NumPy is available
+const previewScript = path.resolve('..', 'scripts', 'build_readme_previews.py');
+if (fs.existsSync(previewScript)) {
+  try {
+    execFileSync('python3', [previewScript, '--if-pil'], { stdio: 'inherit' });
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      console.warn('Warning: python3 not found; skipping README preview sync.');
+    } else {
+      throw err;
+    }
+  }
+}

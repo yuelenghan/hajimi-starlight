@@ -44,7 +44,7 @@
 | <img src="docs/previews/action-draw.gif" width="136" alt="画图中" /> | <img src="docs/previews/action-summon.gif" width="136" alt="召唤分身" /> | <img src="docs/previews/action-compact.gif" width="136" alt="压缩记忆" /> | <img src="docs/previews/action-bg.gif" width="136" alt="后台任务" /> |
 | **画图中**（`generate_image`）<br/>Nano Banana 🍌 香蕉画笔挥毫 | **召唤分身**（`invoke_subagent`）<br/>猫系忍术结印召唤并行分身 | **压缩记忆**（`/compact`）<br/>猫爪揉压 512K 星光记忆块 | **后台任务**<br/>轻拍悬浮四色任务星光球 |
 | <img src="docs/previews/action-goal.gif" width="136" alt="目标模式" /> | <img src="docs/previews/action-spin.gif" width="136" alt="转圈变身" /> | <img src="docs/previews/action-celebrate.gif" width="136" alt="任务完成" /> | <img src="docs/previews/action-sonnet-coding.gif" width="136" alt="全角色定制" /> |
-| **目标模式**（`/goal`）<br/>头带必胜发带马拉松攻坚 | **指挥官/执行者交接**<br/>美少女战士式 360° 转圈变身 | **全部完成**（`Stop`）<br/>开心猫扑欢呼庆祝 | **全角色独立绘制**<br/>Claude Opus & Sonnet 专属动画 |
+| **目标模式**（`/goal`）<br/>头带必胜发带马拉松攻坚 | **指挥官/执行者交接**<br/>3D 环绕星轨粒子 360° 丝滑变身 | **全部完成**（`Stop`）<br/>开心猫扑欢呼庆祝 | **全角色独立绘制**<br/>Claude Opus & Sonnet 专属动画 |
 
 ---
 
@@ -63,7 +63,7 @@ Orchestrator 规划模式下自动换装 **星夜统帅装（Commander）**，�
 - **100% 遵循 Antigravity 官方插件规范**：零 `app.asar` 修改，不影响客户端升级。
 - **6 款模型定制角色 + 全 6 套星夜衣橱（360 条 18 帧动画条带）**
   - 自动匹配 **Gemini Neon / Carbon / Helium / Hydrogen**（异色瞳猫娘 + **Gemini 四角星 `✦`** 头饰）与 **Claude Opus / Sonnet**（**Claude 星芒 `✳`** 头饰）。
-  - **星夜统帅装（Commander）**：在 Orchestrator 规划模式自动触发美少女战士式 360° 转圈变身。
+  - **星夜统帅装（Commander）**：在 Orchestrator 规划模式自动触发 3D 环绕星轨粒子 360° 丝滑转身变身，并在统帅装/节日装下采用星光剪影织换过渡（无日常装闪切）。
   - 内置 **4 套完整节日限定服装**：圣诞星夜装、新春锦鲤装、月华桂影装（中秋）、星夜魔女装（万圣节）；全 5 套换装均配备 6 角色 × 8 大核心 18 帧动画（`bg`、`coding`、`compact`、`draw`、`goal`、`read`、`sew`、`think`），额外包含万圣节 `celebrate`/`summon` 与星夜统帅 `idle`/`sleepy` 专属 18 帧动画、全量 30/30 同构节日眨眼，且日常 `run`/`spin` 与子代理分身均为丝滑 18 帧动画（杜绝双帧硬切）。
 - **15 种真实运行状态动画（拒绝盲目循环）**
   - 由 Antigravity 生命周期 Hook 及 `/goal` 会话实时驱动：`idle`（待机）、`thinking`（按模型脾气节奏思考）、`coding`（猫爪敲星光笔记本）、`reading`（翻阅 512K 星光典籍）、`running`（Gemini 星核轮盘 / Claude 琥珀金星盘）、`drawing`（Nano Banana 香蕉画笔）、`summoning`（猫系结印召唤并行分身）、`compacting`（揉压 512K 记忆块）、`bg_tasks`（轻拍悬浮任务星光球）、`goal`（`/goal` 目标攻坚模式）、`handoff_commander` / `handoff_executor`（360° 转圈变身）、`celebrate`（完成欢呼）、`error`（炸毛提醒）、`sleepy`（呼噜打瞌睡）。

@@ -14,8 +14,37 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DATA_DIR = Path.home() / ".gemini/antigravity/plugin_data/hajimi-starlight"
-DEFAULT_ANNOTATIONS_DIR = Path.home() / ".gemini/antigravity/annotations"
+DEFAULT_APP_HOME = Path.home() / ".gemini/antigravity"
+DEFAULT_CLI_HOME = Path.home() / ".gemini/antigravity-cli"
+DEFAULT_DATA_DIR = DEFAULT_APP_HOME / "plugin_data/hajimi-starlight"
+DEFAULT_CLI_DATA_DIR = DEFAULT_CLI_HOME / "plugin_data/hajimi-starlight"
+DEFAULT_ANNOTATIONS_DIR = DEFAULT_APP_HOME / "annotations"
+DEFAULT_CLI_ANNOTATIONS_DIR = DEFAULT_CLI_HOME / "annotations"
+DEFAULT_CLI_PRESENCE_DIR = DEFAULT_CLI_HOME / "presence"
+
+
+def derive_antigravity_home(data_dir: Path) -> Path:
+    """Derive ~/.gemini/antigravity or ~/.gemini/antigravity-cli from a plugin_data path."""
+    if data_dir.parent.name == "plugin_data" and data_dir.parent.parent.name in {
+        "antigravity",
+        "antigravity-cli",
+    }:
+        return data_dir.parent.parent
+    return DEFAULT_APP_HOME
+
+
+def is_cli_data_dir(data_dir: Path) -> bool:
+    """Return True if data_dir belongs to an antigravity-cli plugin_data tree."""
+    return derive_antigravity_home(data_dir).name == "antigravity-cli"
+
+
+def is_default_host_data_dir(data_dir: Path) -> bool:
+    """Return True if data_dir resolves to the live App or CLI plugin_data directory."""
+    try:
+        resolved = data_dir.resolve()
+        return resolved in {DEFAULT_DATA_DIR.resolve(), DEFAULT_CLI_DATA_DIR.resolve()}
+    except Exception:
+        return False
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -166,9 +195,11 @@ def scan_recent_annotations(
     return out
 
 
-def read_annotation_metadata(conv_id: str) -> tuple[bool | None, str]:
+def read_annotation_metadata(
+    conv_id: str, annotations_dir: Path | None = None
+) -> tuple[bool | None, str]:
     """Read-only lookup of plan_execute flag and title from annotation pbtxt."""
-    is_pe, title, _, _ = read_annotation_full(conv_id)
+    is_pe, title, _, _ = read_annotation_full(conv_id, annotations_dir=annotations_dir)
     return is_pe, title
 
 

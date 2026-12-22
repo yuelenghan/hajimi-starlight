@@ -1,6 +1,16 @@
 import { PERSONA_SPRITES, SPRITES } from './sprites.generated';
 import { createPetMeshRenderer, MESH_PROFILES } from './petMeshRenderer';
 import {
+  HANDOFF_DURATION_MS,
+  HANDOFF_OUTFIT_DURATION_MS,
+  HANDOFF_OUTFIT_PREVIEW_CYCLE_MS,
+  HANDOFF_PREVIEW_CYCLE_MS,
+  computeOutfitHandoffState,
+  drawHandoffCharacter,
+  drawHandoffParticleLayer,
+  type HandoffPersonaId,
+} from './handoffFx';
+import {
   bondParticlesForLevel,
   bondTooltip,
   getBondInfo,
@@ -13,6 +23,7 @@ import {
   MOOD_I18N,
   CLAUDE_BUBBLES_I18N,
   PERSONA_MOOD_BUBBLES_I18N,
+  getMoodBubblePool,
   normalizeLang,
   PERSONA_I18N,
   TEMPERAMENT_I18N,
@@ -287,7 +298,7 @@ export const MOOD_LABELS: Record<PetMood, { label: string; color: string; bubble
   working: { label: '处理中', color: '#A5B4FC', bubble: '正在处理任务 ⚙️' },
   compacting: { label: '压缩记忆', color: '#A78BFA', bubble: '正在压缩上下文 ✦' },
   summoning: { label: '召唤分身', color: '#38BDF8', bubble: '正在召唤分身 ✦' },
-  drawing: { label: '画图中', color: '#F472B6', bubble: '' },
+  drawing: { label: '画图中', color: '#F472B6', bubble: '香蕉画笔创作中 🍌' },
   bg_tasks: { label: '后台任务', color: '#38BDF8', bubble: '后台任务运行中 ⚙️' },
   handoff_commander: { label: '移交指挥官', color: '#F6C177', bubble: '交接给指挥官规划 🎖️' },
   handoff_executor: { label: '移交执行者', color: '#38BDF8', bubble: '交接给执行者冲刺 ⚡' },
@@ -310,7 +321,7 @@ const CLAUDE_MOOD_BUBBLES: Partial<Record<PetMood, string>> = {
   working: '正在处理任务 ✳',
   compacting: '正在压缩上下文 ✳',
   summoning: '正在召唤分身 ✳',
-  drawing: '',
+  drawing: '星芒画笔创作中 🖌️✳',
   bg_tasks: '后台任务运行中 ✳',
   handoff_commander: '交接给指挥官规划 ✳',
   handoff_executor: '交接给执行者冲刺 ✳',
@@ -325,12 +336,13 @@ const CLAUDE_MOOD_BUBBLES: Partial<Record<PetMood, string>> = {
 
 const MIN_ACTION_MS = 3000;
 const COMPACT_HOLD_MS = 3000;
+const BUBBLE_ROTATE_MS = 7800;
 const PASSIVE_MOODS = new Set<PetMood>(['idle', 'sleepy', 'quota_warn']);
 const TRANSIENT_SETTLE_MOODS = new Set<PetMood>(['celebrate', 'greet', 'happy', 'surprised', 'handoff_commander', 'handoff_executor']);
 
 const ACTIVE_RUN_MOODS = new Set<PetMood>(['exploring']);
 const ACTIVE_BUBBLE_MOODS = new Set<PetMood>([
-  'greet', 'thinking', 'reading', 'coding', 'running', 'exploring',
+  'greet', 'thinking', 'reading', 'coding', 'running', 'exploring', 'drawing',
   'working', 'compacting', 'summoning', 'bg_tasks', 'handoff_commander', 'handoff_executor',
   'happy', 'error', 'surprised', 'celebrate', 'goal', 'quota_warn',
 ]);
@@ -359,6 +371,7 @@ export const PET_SHARED_CSS = `
     --p-border: rgba(184, 174, 255, 0.34);
     --p-glow: rgba(139, 124, 255, 0.44);
     --card-shift-x: 0px;
+    --bubble-h: 24px;
     position: relative;
     width: 332px;
     height: 212px;
@@ -414,24 +427,29 @@ export const PET_SHARED_CSS = `
     100% { transform: scale(1) translateY(0); opacity: 1; }
   }
 
-  /* Restraint speech pill — hidden peacefully when calm idle or sleepy */
+  /* Restraint speech bubble — fixed width, full-text wrap, hidden peacefully when calm idle or sleepy */
   .pet-bubble {
     position: absolute;
     bottom: 150px;
     left: 50%;
     transform: translateX(-50%) translateY(7px) scale(0.84);
-    max-width: 222px;
-    padding: 3px 10px;
-    border-radius: 999px;
+    width: 192px;
+    min-width: 192px;
+    max-width: 192px;
+    box-sizing: border-box;
+    padding: 4px 10px;
+    border-radius: 12px;
     background: rgba(20, 22, 44, 0.86);
     border: 1px solid var(--p-border);
     color: #E8EAF6;
     font-size: 10.5px;
     font-weight: 500;
-    line-height: 1.35;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.38;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    overflow: visible;
     box-shadow: 0 6px 16px rgba(6, 7, 18, 0.42);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
@@ -473,6 +491,13 @@ export const PET_SHARED_CSS = `
     color: #1E2242;
     box-shadow: 0 6px 16px rgba(60, 65, 110, 0.14);
   }
+  .pet-bubble.bubble-swap {
+    animation: hjBubbleSwap 0.24s cubic-bezier(0.22, 1, 0.36, 1) 1;
+  }
+  @keyframes hjBubbleSwap {
+    0%   { opacity: 0.45; transform: translateX(calc(-50% + var(--card-shift-x, 0px))) translateY(3px) scale(0.96); }
+    100% { opacity: 1; transform: translateX(calc(-50% + var(--card-shift-x, 0px))) translateY(0) scale(1); }
+  }
 
   /* Living pixel-anime character anchor */
   .pet-anchor {
@@ -506,6 +531,9 @@ export const PET_SHARED_CSS = `
   .pet-actor:active,
   .pet-stage.is-dragging .pet-actor {
     cursor: grabbing;
+  }
+  .pet-actor.raf-motion {
+    transition: none !important;
   }
   .pet-touch-wrap {
     position: relative;
@@ -724,6 +752,22 @@ export const PET_SHARED_CSS = `
   .fx-handoff-aura {
     display: none;
   }
+  .fx-handoff-canvas {
+    position: absolute;
+    left: 50%;
+    bottom: -18px;
+    width: 272px;
+    height: 204px;
+    transform: translateX(-50%);
+    pointer-events: none;
+    display: none;
+  }
+  .fx-handoff-canvas.active {
+    display: block;
+  }
+  .fx-handoff-back { z-index: 2; }
+  .fx-handoff-front { z-index: 5; }
+  .pet-stage.collapsed .fx-handoff-canvas { display: none !important; }
   .pet-stage[data-theme="light"] .pet-img {
     filter: drop-shadow(0 5px 9px rgba(86, 92, 148, 0.22));
   }
@@ -1904,11 +1948,13 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-theme="light"] .hover-card::-webkit-scrollbar-thumb { background: rgba(109, 92, 231, 0.28); }
   .pet-stage:not(.collapsed).has-clones .hover-card,
   .pet-stage:not(.collapsed).has-bg-tasks .hover-card { bottom: 176px; }
-  .pet-stage:not(.collapsed).has-bubble .hover-card { bottom: 184px; }
+  .pet-stage:not(.collapsed).has-bubble .hover-card { bottom: calc(160px + var(--bubble-h, 24px)); }
   .pet-stage:not(.collapsed).has-clones.has-bubble .hover-card,
-  .pet-stage:not(.collapsed).has-bg-tasks.has-bubble .hover-card { bottom: 206px; }
+  .pet-stage:not(.collapsed).has-bg-tasks.has-bubble .hover-card { bottom: calc(182px + var(--bubble-h, 24px)); }
   .pet-stage:not(.collapsed).has-bg-elevated .hover-card { bottom: 226px; }
+  .pet-stage:not(.collapsed).has-bg-elevated.has-bubble .hover-card { bottom: calc(232px + var(--bubble-h, 24px)); }
   .pet-stage:not(.collapsed).has-bg-elevated.has-bg-tall .hover-card { bottom: 270px; }
+  .pet-stage:not(.collapsed).has-bg-elevated.has-bg-tall.has-bubble .hover-card { bottom: calc(274px + var(--bubble-h, 24px)); }
   .pet-stage[data-theme="light"] .pet-orb {
     background: radial-gradient(circle at 35% 30%, #FFFFFF, #E6E9FC);
     border-color: var(--t-primary);
@@ -1945,7 +1991,11 @@ export const PET_SHARED_CSS = `
   .pet-stage.card-below:not(.collapsed).has-bg-tasks .hover-card,
   .pet-stage.card-below:not(.collapsed).has-bubble .hover-card,
   .pet-stage.card-below:not(.collapsed).has-clones.has-bubble .hover-card,
-  .pet-stage.card-below:not(.collapsed).has-bg-tasks.has-bubble .hover-card {
+  .pet-stage.card-below:not(.collapsed).has-bg-tasks.has-bubble .hover-card,
+  .pet-stage.card-below:not(.collapsed).has-bg-elevated .hover-card,
+  .pet-stage.card-below:not(.collapsed).has-bg-elevated.has-bubble .hover-card,
+  .pet-stage.card-below:not(.collapsed).has-bg-elevated.has-bg-tall .hover-card,
+  .pet-stage.card-below:not(.collapsed).has-bg-elevated.has-bg-tall.has-bubble .hover-card {
     bottom: auto;
     top: calc(100% + 8px);
     max-height: 400px;
@@ -1957,22 +2007,32 @@ export const PET_SHARED_CSS = `
   }
   .pet-stage.bubble-below .pet-bubble,
   .pet-stage.bubble-below:not(.collapsed).has-clones .pet-bubble,
-  .pet-stage.bubble-below:not(.collapsed).has-bg-tasks .pet-bubble {
+  .pet-stage.bubble-below:not(.collapsed).has-bg-tasks .pet-bubble,
+  .pet-stage.bubble-below:not(.collapsed).has-bg-elevated .pet-bubble,
+  .pet-stage.bubble-below:not(.collapsed).has-bg-elevated.has-bg-tall .pet-bubble {
     bottom: auto;
     top: calc(100% + 6px);
   }
   .pet-stage.bubble-below .status-pills-row {
     bottom: auto;
-    top: calc(100% + 34px);
+    top: calc(100% + 6px);
+  }
+  .pet-stage.bubble-below.has-bubble .status-pills-row {
+    bottom: auto;
+    top: calc(100% + var(--bubble-h, 24px) + 10px);
   }
   .pet-stage.card-below.bubble-below:not(.collapsed).has-bubble .hover-card {
+    top: calc(100% + var(--bubble-h, 24px) + 12px);
+  }
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-clones .hover-card,
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-tasks .hover-card {
     top: calc(100% + 36px);
   }
-  .pet-stage.card-below.bubble-below:not(.collapsed).has-clones .hover-card {
-    top: calc(100% + 36px);
-  }
-  .pet-stage.card-below.bubble-below:not(.collapsed).has-clones.has-bubble .hover-card {
-    top: calc(100% + 60px);
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-clones.has-bubble .hover-card,
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-tasks.has-bubble .hover-card,
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-elevated.has-bubble .hover-card,
+  .pet-stage.card-below.bubble-below:not(.collapsed).has-bg-elevated.has-bg-tall.has-bubble .hover-card {
+    top: calc(100% + var(--bubble-h, 24px) + 36px);
   }
 
   .hc-title { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 10px; margin-bottom: 4px; gap: 3px; white-space: nowrap; }
@@ -2707,6 +2767,7 @@ export function createPetWidget(
         </div>
 
         <div class="pet-shadow" id="petShadow" aria-hidden="true"></div>
+        <canvas class="fx-handoff-canvas fx-handoff-back" id="fxHandoffBack" width="544" height="408" aria-hidden="true"></canvas>
 
         <div class="pet-actor" id="petActor" title="Click to interact">
           <div class="pet-touch-wrap" id="petTouchWrap">
@@ -2719,6 +2780,7 @@ export function createPetWidget(
           </div>
           <div class="pet-touch-layer" id="petTouchLayer" aria-hidden="true"></div>
         </div>
+        <canvas class="fx-handoff-canvas fx-handoff-front" id="fxHandoffFront" width="544" height="408" aria-hidden="true"></canvas>
 
         <button class="pet-buddy-btn" id="petBuddyBtn" type="button" title="Click: details · Double-click: bubble · Right-click/hold: quick menu" aria-label="Starlight Hub: click details, double-click bubble, right-click quick menu" aria-pressed="true">
           <svg class="buddy-ring" viewBox="0 0 46 46" aria-hidden="true">
@@ -2824,6 +2886,10 @@ export function createPetWidget(
   const petCanvas = container.querySelector('#petCanvas') as HTMLCanvasElement;
   const petCtx = petCanvas.getContext('2d');
   const fxHandoffFlash = container.querySelector('#fxHandoffFlash') as HTMLElement;
+  const fxHandoffBack = container.querySelector('#fxHandoffBack') as HTMLCanvasElement;
+  const fxHandoffBackCtx = fxHandoffBack.getContext('2d');
+  const fxHandoffFront = container.querySelector('#fxHandoffFront') as HTMLCanvasElement;
+  const fxHandoffFrontCtx = fxHandoffFront.getContext('2d');
   const petShadow = container.querySelector('#petShadow') as HTMLElement;
   const perch = container.querySelector('#petPerch') as HTMLElement;
   const buddyBtn = container.querySelector('#petBuddyBtn') as HTMLButtonElement;
@@ -2927,12 +2993,13 @@ export function createPetWidget(
   let runIdx = 0;
   let handoffRaf: number | null = null;
   let handoffLoopTimer: number | null = null;
-  let activeHandoffTarget: { src: string; pid: PersonaId } | null = null;
+  let handoffGen = 0;
+  let activeHandoffTarget: { src: string; pid: PersonaId; nonDaily: boolean } | null = null;
   let lastLiveOrchRole: 'commander' | 'executor' | 'solo' | '' = '';
   let lastLiveConvId = '';
   let lastLiveRenderedSrc = '';
   let lastLivePersona: PersonaId = 'neon';
-  let pendingLiveHandoff: { fromSrc: string; fromPersona: PersonaId; dir: 'to-commander' | 'to-executor' } | null = null;
+  let pendingLiveHandoff: { fromSrc: string; fromPersona: PersonaId; fromFestival: FestivalId; dir: 'to-commander' | 'to-executor' } | null = null;
   let lastMood: PetMood | '' = '';
   let lastCustomBaseBubble = '';
   let lastPreviewMode = false;
@@ -3064,10 +3131,15 @@ export function createPetWidget(
     }
     currentFestival = fid;
     stage.dataset.festival = fid;
-    stage.classList.remove('persona-swap');
-    void stage.offsetWidth;
-    stage.classList.add('persona-swap');
-    window.setTimeout(() => stage.classList.remove('persona-swap'), 380);
+    const inHandoff = handoffRaf !== null || pendingLiveHandoff !== null;
+    if (!inHandoff) {
+      stage.classList.remove('persona-swap');
+      void stage.offsetWidth;
+      stage.classList.add('persona-swap');
+      window.setTimeout(() => stage.classList.remove('persona-swap'), 380);
+    } else {
+      stage.classList.remove('persona-swap');
+    }
     applyPersonaUi(currentPersona);
 
     // If a live handoff spin is currently mid-flight, update its landing sprite seamlessly
@@ -3076,6 +3148,7 @@ export function createPetWidget(
       const nextPack = getActiveSprites(activeHandoffTarget.pid);
       const nextIdle = nextPack.idle_open || nextPack.greet || nextPack.wink || SPRITES.wink;
       activeHandoffTarget.src = nextIdle;
+      activeHandoffTarget.nonDaily = fid !== 'normal';
       getCachedImage(nextIdle);
     } else if (reRenderPose) {
       if (lastSnap && !collapsed) {
@@ -3199,10 +3272,15 @@ export function createPetWidget(
     }
     currentPersona = target;
     stage.dataset.persona = target;
-    stage.classList.remove('persona-swap');
-    void stage.offsetWidth;
-    stage.classList.add('persona-swap');
-    window.setTimeout(() => stage.classList.remove('persona-swap'), 380);
+    const inHandoff = handoffRaf !== null || pendingLiveHandoff !== null;
+    if (!inHandoff) {
+      stage.classList.remove('persona-swap');
+      void stage.offsetWidth;
+      stage.classList.add('persona-swap');
+      window.setTimeout(() => stage.classList.remove('persona-swap'), 380);
+    } else {
+      stage.classList.remove('persona-swap');
+    }
     applyPersonaUi(target);
     if (reRenderPose) {
       if (snap && !collapsed) {
@@ -3335,6 +3413,7 @@ export function createPetWidget(
   }
 
   function resetActorAndBuddyTransforms(): void {
+    actor.classList.remove('raf-motion');
     actor.style.transform = '';
     petFlip.style.transform = '';
     petShadow.style.transform = '';
@@ -3460,14 +3539,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=842`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=842`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=843`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=843`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=842`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=842`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=843`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=843`;
     }
     return entry;
   }
@@ -3477,6 +3556,7 @@ export function createPetWidget(
   function crispKeyframesForCols(cols: number): number[] {
     if (cols === 24) return [0, 4, 8, 12, 16, 20];
     if (cols === 20) return [0, 5, 10, 15];
+    if (cols === 18) return Array.from({ length: 17 }, (_, i) => i);
     if (cols === 16) return [0, 4, 8, 12];
     if (cols === 9 || cols === 10) return [0, cols - 1];
     return Array.from({ length: Math.max(1, cols) }, (_, i) => i);
@@ -3623,7 +3703,15 @@ export function createPetWidget(
     const dyn = buildMeshDynamic(profileKey);
     const damp = (totalCols >= 15 && dyn.touchStrength <= 0.001) ? 0.35 : 1.0;
     const effProfile = damp < 1.0
-      ? { ...profile, tailAmp: (profile.tailAmp ?? 0.014) * damp, earTwitchAmp: (profile.earTwitchAmp ?? 0.014) * damp }
+      ? {
+          ...profile,
+          breathAmp: profile.breathAmp * 0.30,
+          swayAmp: 0.0,
+          hairWaveAmp: profile.hairWaveAmp * 0.35,
+          headBobAmp: 0.0,
+          tailAmp: (profile.tailAmp ?? 0.014) * damp,
+          earTwitchAmp: (profile.earTwitchAmp ?? 0.014) * damp,
+        }
       : profile;
     const ok = meshRenderer.draw(img, frameIdx, totalCols, timeSec, effProfile, dyn);
     if (ok) {
@@ -3636,11 +3724,23 @@ export function createPetWidget(
 
   function disableCanvasLayer(): void {
     lastCanvasDrawKey = '';
+    meshRenderer.clear();
+    if (petCtx) petCtx.clearRect(0, 0, petCanvas.width, petCanvas.height);
     petFlip.classList.remove('use-canvas');
     petFlip.classList.remove('use-webgl');
   }
 
+  function clearHandoffFxCanvases(): void {
+    fxHandoffBack.classList.remove('active');
+    fxHandoffFront.classList.remove('active');
+    fxHandoffBackCtx?.setTransform(1, 0, 0, 1, 0, 0);
+    fxHandoffBackCtx?.clearRect(0, 0, fxHandoffBack.width, fxHandoffBack.height);
+    fxHandoffFrontCtx?.setTransform(1, 0, 0, 1, 0, 0);
+    fxHandoffFrontCtx?.clearRect(0, 0, fxHandoffFront.width, fxHandoffFront.height);
+  }
+
   function stopHandoffMorph(): void {
+    handoffGen += 1;
     if (handoffRaf !== null) {
       cancelAnimationFrame(handoffRaf);
       handoffRaf = null;
@@ -3651,6 +3751,8 @@ export function createPetWidget(
     }
     activeHandoffTarget = null;
     lastCanvasDrawKey = '';
+    petImgPrev.classList.remove('fading');
+    clearHandoffFxCanvases();
     actor.classList.remove('is-spinning');
     petFlip.classList.remove('spin-glow');
     petFlip.style.removeProperty('--spin-flash');
@@ -3663,183 +3765,19 @@ export function createPetWidget(
   }
 
   // =========================================================================
-  // Sailor Moon 360° Magical Transformation Renderer (True Turnaround + Ribbons)
+  // Silky 60fps Starlight Orbital Transformation (Curated 360° + Weave + 3D FX)
   // =========================================================================
-  function drawSailorStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, color: string, alpha: number): void {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(0, -r);
-    ctx.quadraticCurveTo(r * 0.16, -r * 0.16, r, 0);
-    ctx.quadraticCurveTo(r * 0.16, r * 0.16, 0, r);
-    ctx.quadraticCurveTo(-r * 0.16, r * 0.16, -r, 0);
-    ctx.quadraticCurveTo(-r * 0.16, -r * 0.16, 0, -r);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-
-  function drawHelicalRibbonHalf(
-    ctx: CanvasRenderingContext2D,
-    cw: number,
-    ch: number,
-    p: number,
-    phaseOffset: number,
-    colorA: string,
-    colorB: string,
-    frontPass: boolean,
-  ): void {
-    const cx = cw * 0.5;
-    const baseY = ch * 0.88;
-    const topY = ch * 0.18;
-    const unwind = p > 0.78 ? (p - 0.78) / 0.22 : 0;
-    const fadeIn = Math.min(1, p / 0.16);
-    const fadeOut = 1 - Math.pow(unwind, 1.3);
-    const alpha = fadeIn * fadeOut * (frontPass ? 0.96 : 0.62);
-    if (alpha <= 0.02) return;
-
-    const head = Math.min(1.15, p * 1.38);
-    const tail = Math.max(0, head - 0.58 - (p > 0.7 ? 0.18 : 0));
-    const steps = 42;
-    const baseRx = (cw * 0.29) * (1 + unwind * 0.95);
-    const spinTurns = 2.6;
-
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    let segOpen = false;
-    const flushPath = (width: number, style: string, a: number) => {
-      if (!segOpen) return;
-      ctx.globalAlpha = a;
-      ctx.strokeStyle = style;
-      ctx.lineWidth = width;
-      ctx.stroke();
-      segOpen = false;
-    };
-
-    const drawRibbonStroke = (width: number, style: string, a: number) => {
-      segOpen = false;
-      for (let i = 0; i <= steps; i++) {
-        const u = i / steps;
-        const h = tail + (head - tail) * u;
-        if (h < 0 || h > 1.08) {
-          flushPath(width, style, a);
-          continue;
-        }
-        const theta = h * Math.PI * 2 * spinTurns + p * Math.PI * 4.5 + phaseOffset;
-        const z = Math.sin(theta);
-        const belongsHere = frontPass ? z >= -0.05 : z <= 0.05;
-        const rx = baseRx * (0.86 + 0.26 * Math.sin(h * Math.PI));
-        const px = cx + Math.cos(theta) * rx;
-        const py = baseY - h * (baseY - topY) + Math.sin(theta) * 10;
-        if (belongsHere) {
-          if (!segOpen) {
-            ctx.beginPath();
-            ctx.moveTo(px, py);
-            segOpen = true;
-          } else {
-            ctx.lineTo(px, py);
-          }
-        } else {
-          flushPath(width, style, a);
-        }
-      }
-      flushPath(width, style, a);
-    };
-
-    drawRibbonStroke(frontPass ? 13 : 10, colorA, alpha * 0.34);
-    drawRibbonStroke(frontPass ? 6.5 : 5.0, colorB, alpha * 0.85);
-    drawRibbonStroke(frontPass ? 2.4 : 1.8, '#FFFFFF', alpha * 0.96);
-    ctx.restore();
-  }
-
-  function drawTurnaroundAngle(
-    ctx: CanvasRenderingContext2D,
-    pid: PersonaId,
-    fallbackSrc: string,
-    angleNorm: number,
-    drawY: number,
-    cw: number,
-    ch: number,
-    glowTint: number,
-    preferFallback = false,
-    useOutfitFlip = false,
-  ): void {
-    const strip = (preferFallback || useOutfitFlip) ? null : getStripFor(pid, 'spin', true);
-    const charW = cw * 0.86;
-    const charH = ch * 0.86;
-    const dx = (cw - charW) * 0.5;
-    const dy = (ch - charH) * 0.58 + drawY;
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.globalAlpha = 1;
-    if (preferFallback && fallbackSrc) {
-      const im = getCachedImage(fallbackSrc);
-      if (im) ctx.drawImage(im, dx, dy, charW, charH);
-    } else if (useOutfitFlip && fallbackSrc) {
-      const im = getCachedImage(fallbackSrc);
-      if (im) {
-        const squashX = Math.max(0.06, Math.abs(Math.cos(angleNorm * Math.PI * 2)));
-        ctx.translate(cw * 0.5, dy + charH * 0.5);
-        ctx.scale(squashX, 1);
-        ctx.drawImage(im, -charW * 0.5, -charH * 0.5, charW, charH);
-      }
-    } else if (strip && strip.ready && !strip.failed) {
-      const keys = crispKeyframesForCols(strip.cols);
-      const wrapped = (((angleNorm % 1) + 1) % 1) * keys.length;
-      const kIdx = Math.round(wrapped) % keys.length;
-      const idx = keys[kIdx];
-      const sw = strip.img.naturalWidth / strip.cols;
-      const sh = strip.img.naturalHeight;
-      if (keys.length >= 12) {
-        // True 18-frame hand-drawn 360° turnaround: no artificial horizontal squash needed!
-        ctx.drawImage(strip.img, idx * sw, 0, sw, sh, dx, dy, charW, charH);
-      } else {
-        const fracFromKey = Math.abs(wrapped - Math.round(wrapped));
-        const squashX = Math.max(0.76, 1 - fracFromKey * 0.42);
-        ctx.translate(cw * 0.5, dy + charH * 0.5);
-        ctx.scale(squashX, 1);
-        ctx.drawImage(strip.img, idx * sw, 0, sw, sh, -charW * 0.5, -charH * 0.5, charW, charH);
-      }
-    } else {
-      const b = PERSONA_SPRITES[pid] || PERSONA_SPRITES.neon;
-      const a4 = [
-        fallbackSrc || b.idle_open || b.wink,
-        b.spin_r || fallbackSrc || b.idle_open,
-        b.spin_back || fallbackSrc || b.idle_open,
-        b.spin_l || fallbackSrc || b.idle_open,
-      ];
-      const wrapped = (((angleNorm % 1) + 1) % 1) * 4;
-      const idx = Math.round(wrapped) % 4;
-      const fracFromKey = Math.abs(wrapped - Math.round(wrapped));
-      const squashX = Math.max(0.76, 1 - fracFromKey * 0.42);
-      const im0 = getCachedImage(a4[idx]);
-      if (im0) {
-        ctx.translate(cw * 0.5, dy + charH * 0.5);
-        ctx.scale(squashX, 1);
-        ctx.drawImage(im0, -charW * 0.5, -charH * 0.5, charW, charH);
-      }
-    }
-    if (glowTint > 0.02) {
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.globalAlpha = glowTint * 0.62;
-      ctx.fillStyle = '#FFFDF5';
-      ctx.fillRect(0, 0, cw, ch);
-    }
-    ctx.restore();
-  }
-
   function startHandoffMorph(
     fromSrc: string,
     toSrc: string,
     dir: 'to-commander' | 'to-executor',
-    durationMs = 1450,
+    durationMs?: number,
     fromPid: PersonaId = currentPersona,
     toPid: PersonaId = currentPersona,
+    fromNonDaily?: boolean,
+    toNonDaily?: boolean,
   ): void {
+    const gen = ++handoffGen;
     if (handoffRaf !== null) {
       cancelAnimationFrame(handoffRaf);
       handoffRaf = null;
@@ -3848,96 +3786,105 @@ export function createPetWidget(
       cancelAnimationFrame(crossfadeRaf);
       crossfadeRaf = null;
     }
+    stage.classList.remove('persona-swap');
+    petImgPrev.classList.remove('fading');
     lastCanvasDrawKey = '';
-    activeHandoffTarget = { src: toSrc, pid: toPid };
-    const useOutfitFlip = currentFestival !== 'normal';
-    if (!useOutfitFlip) {
-      getStripFor(fromPid, 'spin', true);
-      getStripFor(toPid, 'spin', true);
-    }
+    const effFromNonDaily = fromNonDaily ?? (currentFestival !== 'normal');
+    const effToNonDaily = toNonDaily ?? (currentFestival !== 'normal');
+    const effDur = durationMs ?? ((effFromNonDaily || effToNonDaily) ? HANDOFF_OUTFIT_DURATION_MS : HANDOFF_DURATION_MS);
+    activeHandoffTarget = { src: toSrc, pid: toPid, nonDaily: effToNonDaily };
+    getStripFor(fromPid, 'spin', true);
+    getStripFor(toPid, 'spin', true);
     getCachedImage(fromSrc);
     getCachedImage(toSrc);
     stage.dataset.handoffDir = dir;
-    setRenderMode('sailor-spin-60fps', 16);
-    if (paused || collapsed || document.hidden || !petCtx) {
+    setRenderMode('starlight-orbit-60fps', 16);
+    const prefersReduced = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (paused || collapsed || document.hidden || prefersReduced || !petCtx) {
       const finalSrc = activeHandoffTarget?.src || toSrc || fromSrc;
       petImg.src = finalSrc;
       currentFrameSrc = finalSrc;
       activeHandoffTarget = null;
+      clearHandoffFxCanvases();
       disableCanvasLayer();
+      delete stage.dataset.handoffDir;
       return;
     }
-    const isCmd = dir === 'to-commander';
-    const colA = isCmd ? '#F472B6' : '#38BDF8';
-    const colB = isCmd ? '#FDE68A' : '#6EE7B7';
-    const colC = isCmd ? '#C4B5FD' : '#E0F2FE';
-    let particlesBurst = false;
+
+    const fxScale = 2;
+    const fxCx = fxHandoffFront.width * 0.5;
+    const fxFootY = (204 - 18 - 128 * (11 / 160)) * fxScale;
     const t0 = performance.now();
 
     const step = (now: number) => {
-      if (paused || collapsed || document.hidden || !petCtx) {
-        stopHandoffMorph();
+      if (handoffGen !== gen || paused || collapsed || document.hidden || !petCtx) {
+        if (handoffGen === gen) stopHandoffMorph();
         return;
       }
-      const p = Math.min(1, (now - t0) / durationMs);
+      const p = Math.min(1, (now - t0) / effDur);
+      const curToNonDaily = activeHandoffTarget?.nonDaily ?? effToNonDaily;
+      const plan = computeOutfitHandoffState(p, effFromNonDaily, curToNonDaily);
       const curToSrc = activeHandoffTarget?.src || toSrc;
+      const activePid = (plan.swapped ? toPid : fromPid) as HandoffPersonaId;
+      const strip = getStripFor(activePid, 'spin', true);
+
       const cw = petCanvas.width;
       const ch = petCanvas.height;
+      petCtx.setTransform(1, 0, 0, 1, 0, 0);
       petCtx.clearRect(0, 0, cw, ch);
 
-      drawHelicalRibbonHalf(petCtx, cw, ch, p, 0, colA, colB, false);
-      drawHelicalRibbonHalf(petCtx, cw, ch, p, Math.PI, colC, colA, false);
+      drawHandoffCharacter(petCtx, {
+        cw,
+        ch,
+        p,
+        plan,
+        fromPid: fromPid as HandoffPersonaId,
+        toPid: toPid as HandoffPersonaId,
+        spinImg: (strip && strip.ready && !strip.failed) ? strip.img : null,
+        spinCols: strip?.cols || 18,
+        fromImg: getCachedImage(fromSrc),
+        toImg: getCachedImage(curToSrc),
+        isLight: stage.dataset.theme === 'light',
+      });
 
-      let spinAngle = 0;
-      let liftY = 0;
-      let activePid: PersonaId = fromPid;
-      let activeFallback = fromSrc;
-      let preferFallback = false;
-
-      if (p < 0.12) {
-        const u = p / 0.12;
-        liftY = 2 * Math.sin(u * Math.PI);
-        spinAngle = 0;
-        preferFallback = true;
-      } else if (p < 0.50) {
-        const u = (p - 0.12) / 0.38;
-        const e = u * u * (3 - 2 * u);
-        spinAngle = e * 0.5;
-        liftY = -13 * Math.sin(u * Math.PI * 0.5);
-        activePid = fromPid;
-        activeFallback = fromSrc;
-      } else if (p < 0.84) {
-        const u = (p - 0.50) / 0.34;
-        const e = u * u * (3 - 2 * u);
-        spinAngle = 0.5 + e * 0.5;
-        liftY = -13 * Math.cos(u * Math.PI * 0.5);
-        activePid = toPid;
-        activeFallback = curToSrc;
-      } else {
-        const u = (p - 0.84) / 0.16;
-        spinAngle = 0;
-        liftY = -1.5 * (1 - u);
-        activePid = toPid;
-        activeFallback = curToSrc;
-        preferFallback = true;
+      if (fxHandoffBackCtx) {
+        fxHandoffBack.classList.add('active');
+        fxHandoffBackCtx.setTransform(1, 0, 0, 1, 0, 0);
+        fxHandoffBackCtx.clearRect(0, 0, fxHandoffBack.width, fxHandoffBack.height);
+        drawHandoffParticleLayer(fxHandoffBackCtx, {
+          cx: fxCx,
+          footY: fxFootY,
+          scale: fxScale,
+          p,
+          angleNorm: plan.angleNorm,
+          fromPid: fromPid as HandoffPersonaId,
+          toPid: toPid as HandoffPersonaId,
+          pass: 'back',
+        });
       }
-
-      if (p >= 0.49 && !particlesBurst) {
-        particlesBurst = true;
-        const sym = isClaudePersona(toPid) ? '✳' : '✦';
-        spawnTouchParticles(0.5, 0.42, isCmd ? [sym, '☾', '✨', '♡'] : ['⚡', sym, '✨', '☾'], 7);
+      if (fxHandoffFrontCtx) {
+        fxHandoffFront.classList.add('active');
+        fxHandoffFrontCtx.setTransform(1, 0, 0, 1, 0, 0);
+        fxHandoffFrontCtx.clearRect(0, 0, fxHandoffFront.width, fxHandoffFront.height);
+        drawHandoffParticleLayer(fxHandoffFrontCtx, {
+          cx: fxCx,
+          footY: fxFootY,
+          scale: fxScale,
+          p,
+          angleNorm: plan.angleNorm,
+          fromPid: fromPid as HandoffPersonaId,
+          toPid: toPid as HandoffPersonaId,
+          pass: 'front',
+          weaveProgress: plan.weaveProgress,
+        });
       }
-
-      drawTurnaroundAngle(petCtx, activePid, activeFallback, spinAngle, liftY, cw, ch, 0, preferFallback, useOutfitFlip);
-
-      drawHelicalRibbonHalf(petCtx, cw, ch, p, 0, colA, colB, true);
-      drawHelicalRibbonHalf(petCtx, cw, ch, p, Math.PI, colC, colA, true);
 
       petFlip.classList.remove('use-webgl');
       petFlip.classList.add('use-canvas');
-      const shScale = Math.max(0.62, 1 + liftY * 0.014);
-      petShadow.style.transform = `scaleX(${shScale.toFixed(3)})`;
-      petShadow.style.opacity = String(Math.max(0.28, 0.90 + liftY * 0.02));
+      petShadow.style.transform = '';
+      petShadow.style.opacity = '';
       fpsRenderedFrames += 1;
 
       if (p < 1) {
@@ -3946,15 +3893,26 @@ export function createPetWidget(
         handoffRaf = null;
         const finalSrc = activeHandoffTarget?.src || toSrc || fromSrc;
         activeHandoffTarget = null;
+        clearHandoffFxCanvases();
         petImg.src = finalSrc;
         currentFrameSrc = finalSrc;
         petShadow.style.transform = '';
         petShadow.style.opacity = '';
-        disableCanvasLayer();
-        delete stage.dataset.handoffDir;
+        const finish = () => {
+          if (handoffGen !== gen) return;
+          disableCanvasLayer();
+          delete stage.dataset.handoffDir;
+        };
+        if (petImg.complete && petImg.naturalWidth > 0) {
+          finish();
+        } else if (typeof petImg.decode === 'function') {
+          petImg.decode().then(finish, finish);
+        } else {
+          finish();
+        }
       }
     };
-    handoffRaf = requestAnimationFrame(step);
+    step(t0);
   }
 
   function startHandoffPreviewLoop(dir: 'to-commander' | 'to-executor'): void {
@@ -3969,16 +3927,21 @@ export function createPetWidget(
     let forward = true;
     const runPass = () => {
       if (paused || collapsed || document.hidden) return;
+      const nonDaily = currentFestival !== 'normal';
+      const durMs = nonDaily ? HANDOFF_OUTFIT_DURATION_MS : HANDOFF_DURATION_MS;
+      const cycleMs = nonDaily ? HANDOFF_OUTFIT_PREVIEW_CYCLE_MS : HANDOFF_PREVIEW_CYCLE_MS;
       startHandoffMorph(
         forward ? srcA : srcB,
         forward ? srcB : srcA,
         dir,
-        1450,
+        durMs,
         forward ? partnerA : partnerB,
         forward ? partnerB : partnerA,
+        nonDaily,
+        nonDaily,
       );
       forward = !forward;
-      handoffLoopTimer = window.setTimeout(runPass, 2350);
+      handoffLoopTimer = window.setTimeout(runPass, cycleMs);
     };
     runPass();
   }
@@ -4089,6 +4052,9 @@ export function createPetWidget(
     // - 12-frame Live2D strips (commander/*): all 12 crisp frames in ~960–1150ms
     // - 6-keyframe hand-drawn strips (legacy 24f): crisp 6 cels in ~760–1080ms
     // + simultaneous 60 FPS GPU WebGL feline ear/tail/hair/purr mesh deformation (feet & desks 100% ground-pinned!)
+    const effScale = (actionKey === 'idle' || actionKey === 'sleepy')
+      ? Math.min(1.25, Math.max(0.92, tierScale))
+      : tierScale;
     const strip18Ms = Math.round(
       (actionKey === 'sleepy' ? 2800
         : actionKey === 'idle' ? 2500
@@ -4102,7 +4068,7 @@ export function createPetWidget(
                         : actionKey === 'summon' ? 1850
                           : actionKey === 'celebrate' ? 1650
                             : actionKey === 'coding' ? 1650
-                              : actionKey === 'sew' ? 1750 : 1950) * tierScale
+                              : actionKey === 'sew' ? 1750 : 1950) * effScale
     );
     const strip12Ms = Math.round(
       (actionKey === 'sew' ? 880 : actionKey === 'coding' ? 920 : actionKey === 'bg' ? 1080 : actionKey === 'greet' ? 980 : 1060) * tierScale
@@ -4204,6 +4170,7 @@ export function createPetWidget(
       setPetFrame(cheerFrame, true);
       return;
     }
+    actor.classList.add('raf-motion');
     const step = (now: number) => {
       if (paused || collapsed || document.hidden) {
         gaitRaf = null;
@@ -4289,6 +4256,7 @@ export function createPetWidget(
       setPetFrame(sealSrc, true);
       return;
     }
+    actor.classList.add('raf-motion');
     const startTs = performance.now();
     const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
     const cycleMs = Math.max(920, Math.round(tCfg.summonMs * 4.2));
@@ -4383,6 +4351,7 @@ export function createPetWidget(
     const runStrip = getStripFor(currentPersona, 'run');
     frames.forEach((f) => getCachedImage(f));
     getCachedImage(idleFrame);
+    actor.classList.add('raf-motion');
 
     const tick = (now: number) => {
       if (paused || collapsed || document.hidden) {
@@ -4665,35 +4634,103 @@ export function createPetWidget(
     }
   }
 
+  const bubbleDeckMap = new Map<string, number[]>();
+  const bubbleLastIdxMap = new Map<string, number>();
+  let activeBubbleSlotKey = '';
+  let activeBubbleIdx = 0;
+  let bubbleRotateTimer: number | null = null;
+
+  function nextBubbleIndex(deckKey: string, poolSize: number): number {
+    if (poolSize <= 1) return 0;
+    let deck = bubbleDeckMap.get(deckKey);
+    if (!deck || deck.length === 0) {
+      deck = Array.from({ length: poolSize }, (_, i) => i);
+      for (let i = deck.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [deck[i], deck[j]] = [deck[j], deck[i]];
+      }
+      const prevIdx = bubbleLastIdxMap.get(deckKey);
+      if (prevIdx !== undefined && deck[deck.length - 1] === prevIdx) {
+        [deck[0], deck[deck.length - 1]] = [deck[deck.length - 1], deck[0]];
+      }
+      bubbleDeckMap.set(deckKey, deck);
+    }
+    const idx = deck.pop()!;
+    bubbleLastIdxMap.set(deckKey, idx);
+    return idx;
+  }
+
+  function clearBubbleRotateTimer(): void {
+    if (bubbleRotateTimer !== null) {
+      window.clearTimeout(bubbleRotateTimer);
+      bubbleRotateTimer = null;
+    }
+  }
+
+  function animateBubbleSwap(): void {
+    bubbleEl.classList.remove('bubble-swap');
+    void bubbleEl.offsetWidth;
+    bubbleEl.classList.add('bubble-swap');
+  }
+
+  function hasLiveQuotaAlert(mood: PetMood, snap: TelemetrySnapshot | null, previewMode: boolean): boolean {
+    if (previewMode || mood !== 'quota_warn' || !snap?.alerts) return false;
+    return Boolean((snap.alerts.quotaLow && snap.alerts.quotaMessage) || (snap.alerts.contextHigh && snap.alerts.contextMessage));
+  }
+
   function localizedBubbleForMood(
     mood: PetMood,
     fallbackText: string,
     toolName = '',
     personaId: PersonaId = currentPersona,
+    forceNew = false,
   ): string {
-    const tLabels = TOOL_LABELS_I18N[currentLang];
-    const mMap = MOOD_I18N[currentLang];
-    const claudeMap = CLAUDE_BUBBLES_I18N[currentLang];
-    const personaMoodLine = PERSONA_MOOD_BUBBLES_I18N[currentLang]?.[personaId]?.[mood];
-    const tempMap = TEMPERAMENT_I18N[currentLang][personaId];
-    if (mood === 'thinking') {
-      return personaMoodLine || tempMap?.thinkBubble || mMap.thinking.bubble;
+    const festKey: FestivalId = mood === 'greet' ? currentFestival : 'normal';
+    const slotKey = `${personaId}|${mood}|${festKey}`;
+    const pool = getMoodBubblePool(currentLang, personaId, mood, festKey, toolName);
+    if (pool.length === 0) return fallbackText || '';
+    if (forceNew || slotKey !== activeBubbleSlotKey) {
+      activeBubbleSlotKey = slotKey;
+      activeBubbleIdx = nextBubbleIndex(slotKey, pool.length);
     }
-    if (mood === 'greet' && currentFestival !== 'normal') {
-      const fm = FESTIVAL_I18N[currentLang][currentFestival];
-      return isClaudePersona(personaId) ? fm.greetClaude : fm.greet;
+    return pool[activeBubbleIdx % pool.length];
+  }
+
+  function cycleBubble(animate = true): void {
+    const mood = (lastMood || (stage.dataset.mood as PetMood) || 'idle') as PetMood;
+    if (!mood || !(lastPreviewMode || ACTIVE_BUBBLE_MOODS.has(mood))) return;
+    if (hasLiveQuotaAlert(mood, lastSnap, lastPreviewMode)) return;
+    const nextText = localizedBubbleForMood(mood, '', lastSnap?.toolName || '', currentPersona, true);
+    if (!nextText) return;
+    lastCustomBaseBubble = nextText;
+    applyBubble(mood);
+    if (animate && showBubble && !(interactBubbleText && Date.now() < interactBubbleUntil)) {
+      animateBubbleSwap();
     }
-    if (personaMoodLine) {
-      return personaMoodLine;
-    }
-    if (toolName && tLabels[toolName] && mood !== 'error' && mood !== 'celebrate' && mood !== 'quota_warn' && mood !== 'compacting') {
-      return tLabels[toolName];
-    }
-    if (isClaudePersona(personaId) && claudeMap[mood]) {
-      return claudeMap[mood];
-    }
-    if (mMap[mood]?.bubble) return mMap[mood].bubble;
-    return fallbackText || '';
+    scheduleBubbleRotate();
+  }
+
+  function scheduleBubbleRotate(): void {
+    clearBubbleRotateTimer();
+    if (paused || collapsed || !showBubble || !lastMood) return;
+    if (!(lastPreviewMode || ACTIVE_BUBBLE_MOODS.has(lastMood))) return;
+    if (hasLiveQuotaAlert(lastMood, lastSnap, lastPreviewMode)) return;
+    const festKey: FestivalId = lastMood === 'greet' ? currentFestival : 'normal';
+    const pool = getMoodBubblePool(currentLang, currentPersona, lastMood, festKey, lastSnap?.toolName || '');
+    if (pool.length <= 1) return;
+    bubbleRotateTimer = window.setTimeout(() => {
+      bubbleRotateTimer = null;
+      if (paused || collapsed || !showBubble || document.hidden) return;
+      if (interactBubbleText && Date.now() < interactBubbleUntil) {
+        const waitMs = Math.max(250, interactBubbleUntil - Date.now() + 250);
+        bubbleRotateTimer = window.setTimeout(() => {
+          bubbleRotateTimer = null;
+          cycleBubble(true);
+        }, waitMs);
+        return;
+      }
+      cycleBubble(true);
+    }, BUBBLE_ROTATE_MS);
   }
 
   function formatBubbleForPersona(text: string, mood: PetMood): string {
@@ -4702,23 +4739,32 @@ export function createPetWidget(
       return localizedBubbleForMood(mood, '', lastSnap?.toolName || '');
     }
     if (mood === 'thinking') {
-      return PERSONA_MOOD_BUBBLES_I18N[currentLang]?.[currentPersona]?.thinking
-        || TEMPERAMENT_I18N[currentLang][currentPersona]?.thinkBubble
-        || text;
+      return text || localizedBubbleForMood('thinking', '', '', currentPersona);
     }
     if (!isClaudePersona(currentPersona)) return text;
-    if (CLAUDE_BUBBLES_I18N[currentLang][mood] && (!text || text.includes('喵') || /\bnya\b/i.test(text))) {
-      return CLAUDE_BUBBLES_I18N[currentLang][mood]!;
+    if (!text || text.includes('喵') || /\bnya\b/i.test(text)) {
+      return localizedBubbleForMood(mood, '', '', currentPersona);
     }
     return text.replace(/喵[~？!！…\s]*/g, '').replace(/\bnya~?\b/gi, '').replace(/✦/g, '✳').trim();
+  }
+
+  let lastBubbleHeight = 0;
+  function syncBubbleHeight(forceNotify = false): void {
+    const h = stage.classList.contains('has-bubble') ? Math.ceil(bubbleEl.offsetHeight) : 0;
+    const changed = h !== lastBubbleHeight;
+    lastBubbleHeight = h;
+    stage.style.setProperty('--bubble-h', `${h > 0 ? h : 24}px`);
+    if ((changed || forceNotify) && cardOpen) notifyLayoutChange();
   }
 
   function applyBubble(mood: PetMood): void {
     const now = Date.now();
     if (interactBubbleText && now < interactBubbleUntil) {
       if (!showBubble) {
+        const prev = stage.classList.contains('has-bubble');
         bubbleEl.classList.remove('visible');
         stage.classList.remove('has-bubble');
+        syncBubbleHeight(prev);
         return;
       }
       bubbleEl.textContent = interactBubbleText;
@@ -4727,14 +4773,14 @@ export function createPetWidget(
       bubbleEl.classList.add('gold');
       const prev = stage.classList.contains('has-bubble');
       stage.classList.add('has-bubble');
-      if (!prev && cardOpen) notifyLayoutChange();
+      syncBubbleHeight(!prev);
       return;
     }
     if (!showBubble) {
       const prev = stage.classList.contains('has-bubble');
       bubbleEl.classList.remove('visible');
       stage.classList.remove('has-bubble');
-      if (prev && cardOpen) notifyLayoutChange();
+      syncBubbleHeight(prev);
       return;
     }
     const raw = lastCustomBaseBubble;
@@ -4750,7 +4796,7 @@ export function createPetWidget(
     }
     const prev = stage.classList.contains('has-bubble');
     stage.classList.toggle('has-bubble', isVis);
-    if (prev !== isVis && cardOpen) notifyLayoutChange();
+    syncBubbleHeight(prev !== isVis);
   }
 
   function triggerPoseBlend(): void {
@@ -4760,6 +4806,7 @@ export function createPetWidget(
   }
 
   const CANVAS_DRIVEN_MOODS = new Set<PetMood>([
+    'idle', 'sleepy', 'error', 'surprised', 'quota_warn',
     'running', 'working', 'exploring', 'celebrate', 'goal', 'coding', 'reading',
     'thinking', 'drawing', 'compacting', 'summoning', 'greet', 'happy', 'bg_tasks',
     'handoff_commander', 'handoff_executor',
@@ -4808,8 +4855,10 @@ export function createPetWidget(
       } else {
         const fromSrc = pendingLiveHandoff?.fromSrc || lastLiveRenderedSrc || openIdle;
         const fromPid = pendingLiveHandoff?.fromPersona || lastLivePersona || currentPersona;
+        const fromNonDaily = (pendingLiveHandoff?.fromFestival ?? currentFestival) !== 'normal';
+        const toNonDaily = currentFestival !== 'normal';
         pendingLiveHandoff = null;
-        startHandoffMorph(fromSrc, openIdle, dir, 1450, fromPid, currentPersona);
+        startHandoffMorph(fromSrc, openIdle, dir, undefined, fromPid, currentPersona, fromNonDaily, toNonDaily);
       }
       return;
     }
@@ -5046,6 +5095,11 @@ export function createPetWidget(
       localBubbleOverrideUntil = Date.now() + 1400;
     }
     applyBubble((lastMood || (stage.dataset.mood as PetMood) || 'idle') as PetMood);
+    if (showBubble) {
+      scheduleBubbleRotate();
+    } else {
+      clearBubbleRotateTimer();
+    }
     if (!cfg?.silent) {
       playBuddyFx(false);
       showBuddyToast(showBubble ? UI_STRINGS[currentLang].toastBubbleOn : UI_STRINGS[currentLang].toastBubbleOff, 1400);
@@ -5138,8 +5192,17 @@ export function createPetWidget(
       hcSource.textContent = `${ui.sourcePrefix}transcript + agy`;
     }
     if (lastMood) {
-      lastCustomBaseBubble = localizedBubbleForMood(lastMood, '', lastSnap?.toolName || '');
+      if (hasLiveQuotaAlert(lastMood, lastSnap, lastPreviewMode) && lastSnap) {
+        lastCustomBaseBubble = lastSnap.alerts.quotaLow
+          ? UI_STRINGS[currentLang].quotaWarnFmt(lastSnap.alerts.quotaMessage || '', isClaudePersona(currentPersona))
+          : (lastSnap.alerts.contextMessage || localizedBubbleForMood(lastMood, '', lastSnap?.toolName || ''));
+      } else {
+        lastCustomBaseBubble = (lastPreviewMode || ACTIVE_BUBBLE_MOODS.has(lastMood))
+          ? localizedBubbleForMood(lastMood, '', lastSnap?.toolName || '')
+          : '';
+      }
       applyBubble(lastMood);
+      scheduleBubbleRotate();
     }
   }
 
@@ -5529,6 +5592,7 @@ export function createPetWidget(
     poseStartedAt = Date.now();
     stage.dataset.mood = mood;
     applyStatePose(mood, snap);
+    scheduleBubbleRotate();
   }
 
   function clearSettleTimer(): void {
@@ -5561,12 +5625,14 @@ export function createPetWidget(
     settleTimer = window.setTimeout(() => {
       settleTimer = null;
       let nextMood: PetMood = targetSettle!;
-      let settleBubble = MOOD_LABELS[nextMood].bubble;
+      let settleBubble = ACTIVE_BUBBLE_MOODS.has(nextMood)
+        ? localizedBubbleForMood(nextMood, MOOD_LABELS[nextMood].bubble, '', currentPersona, true)
+        : '';
       if (nextMood === 'idle' && (snap.alerts?.quotaLow || snap.alerts?.contextHigh)) {
         nextMood = 'quota_warn';
         settleBubble = snap.alerts.quotaLow
           ? UI_STRINGS[currentLang].quotaWarnFmt(snap.alerts.quotaMessage || '', isClaudePersona(currentPersona))
-          : (snap.alerts.contextMessage || MOOD_I18N[currentLang].quota_warn.bubble);
+          : (snap.alerts.contextMessage || localizedBubbleForMood('quota_warn', MOOD_I18N[currentLang].quota_warn.bubble, '', currentPersona, true));
       }
       applyMoodTransition(nextMood, snap, settleBubble, false);
       if (nextMood === 'idle') {
@@ -5617,6 +5683,7 @@ export function createPetWidget(
     if (collapsed) {
       clearPendingTransition();
       clearSettleTimer();
+      clearBubbleRotateTimer();
       stopRunLoop();
       stopCloneTicker();
       setCardOpen(false);
@@ -5626,6 +5693,7 @@ export function createPetWidget(
       stage.classList.add('expanding');
       window.setTimeout(() => stage.classList.remove('expanding'), 380);
       applyStatePose(lastMood, lastSnap);
+      scheduleBubbleRotate();
       syncCloneTicker();
     }
     opts?.onToggleCollapse?.(collapsed);
@@ -5635,12 +5703,14 @@ export function createPetWidget(
     paused = Boolean(val);
     stage.classList.toggle('is-paused', paused);
     if (paused) {
+      clearBubbleRotateTimer();
       stopRunLoop();
       stopCloneTicker();
       stopCountdownTimer();
     } else {
       if (!collapsed && lastSnap && lastMood) {
         applyStatePose(lastMood, lastSnap);
+        scheduleBubbleRotate();
       }
       syncCloneTicker();
       if (cardOpen) {
@@ -5869,7 +5939,11 @@ export function createPetWidget(
       const liveBg = lastSnap?.bgTasks || [];
       renderBgTasks(liveBg, lastSnap?.bgTaskCount || liveBg.length);
       if (!collapsed && lastSnap && lastMood === 'bg_tasks' && (lastSnap.bgTaskCount || 0) === 0) {
-        commitMood((lastSnap.mood in MOOD_LABELS ? lastSnap.mood : 'idle') as PetMood, lastSnap, lastSnap.bubble || '', false);
+        const rMood = (lastSnap.mood in MOOD_LABELS ? lastSnap.mood : 'idle') as PetMood;
+        const rBubble = ACTIVE_BUBBLE_MOODS.has(rMood)
+          ? localizedBubbleForMood(rMood, lastSnap.bubble || '', lastSnap.toolName || '', currentPersona)
+          : '';
+        commitMood(rMood, lastSnap, rBubble, false);
       }
     }
   }
@@ -6325,16 +6399,18 @@ export function createPetWidget(
 
     preSummonMood = (lastMood && lastMood !== 'summoning' ? lastMood : 'idle') as PetMood;
     preSummonBubble = lastCustomBaseBubble;
+    const summonBubble = localizedBubbleForMood('summoning', MOOD_LABELS.summoning.bubble, '', currentPersona, true);
     if (lastSnap) {
-      commitMood('summoning', lastSnap, MOOD_LABELS.summoning.bubble, previewClones);
+      commitMood('summoning', lastSnap, summonBubble, previewClones);
     } else {
       clearPendingTransition();
       lastMood = 'summoning';
-      lastCustomBaseBubble = MOOD_LABELS.summoning.bubble;
+      lastCustomBaseBubble = summonBubble;
       lastPreviewMode = previewClones;
       poseStartedAt = Date.now();
       stage.dataset.mood = 'summoning';
       applyStatePose('summoning', {} as TelemetrySnapshot);
+      scheduleBubbleRotate();
     }
     summonGateTimer = window.setTimeout(() => {
       summonGateTimer = null;
@@ -6348,7 +6424,11 @@ export function createPetWidget(
         const restoreMood = (lastSnap?.mood && lastSnap.mood !== 'summoning' && lastSnap.mood in MOOD_LABELS
           ? lastSnap.mood
           : preSummonMood) as PetMood;
-        const restoreBubble = restoreMood === preSummonMood ? preSummonBubble : (lastSnap?.bubble || MOOD_LABELS[restoreMood].bubble);
+        const restoreBubble = restoreMood === preSummonMood
+          ? preSummonBubble
+          : (ACTIVE_BUBBLE_MOODS.has(restoreMood)
+            ? localizedBubbleForMood(restoreMood, lastSnap?.bubble || MOOD_LABELS[restoreMood].bubble, lastSnap?.toolName || '', currentPersona, true)
+            : '');
         window.setTimeout(() => {
           if (lastMood === 'summoning') {
             if (lastSnap) {
@@ -6359,6 +6439,7 @@ export function createPetWidget(
               lastPreviewMode = false;
               stage.dataset.mood = restoreMood;
               applyStatePose(restoreMood, {} as TelemetrySnapshot);
+              scheduleBubbleRotate();
             }
           }
         }, 260);
@@ -6463,9 +6544,13 @@ export function createPetWidget(
       ? overrideBubble
       : previewMood
         ? localizedBubbleForMood(previewMood, MOOD_LABELS[previewMood].bubble, '', targetPersona)
-        : ACTIVE_BUBBLE_MOODS.has(mood)
-          ? localizedBubbleForMood(mood, snap.bubble || MOOD_LABELS[mood].bubble, snap.toolName || '', targetPersona)
-          : '';
+        : hasLiveQuotaAlert(mood, snap, false)
+          ? (snap.alerts.quotaLow
+            ? UI_STRINGS[currentLang].quotaWarnFmt(snap.alerts.quotaMessage || '', isClaudePersona(targetPersona))
+            : snap.alerts.contextMessage)
+          : ACTIVE_BUBBLE_MOODS.has(mood)
+            ? localizedBubbleForMood(mood, snap.bubble || MOOD_LABELS[mood].bubble, snap.toolName || '', targetPersona)
+            : '';
 
     if (
       typeof snap.profile?.showBubble === 'boolean' &&
@@ -6487,6 +6572,7 @@ export function createPetWidget(
       void ensureFestivalPack('commander');
     }
 
+    const prevFestivalBeforeUpdate = currentFestival;
     let festivalChangedSync = false;
     if (snap.festival && Date.now() >= localOutfitOverrideUntil) {
       const mode = (snap.festival.outfitMode || 'auto') as OutfitMode;
@@ -6517,7 +6603,12 @@ export function createPetWidget(
     if (!nextPreviewMode && (mood === 'handoff_commander' || mood === 'handoff_executor' || autoRoleFlip)) {
       const dir: 'to-commander' | 'to-executor' =
         mood === 'handoff_commander' || nextRole === 'commander' ? 'to-commander' : 'to-executor';
-      pendingLiveHandoff = { fromSrc: prevRenderedSrc, fromPersona: prevPersona, dir };
+      pendingLiveHandoff = {
+        fromSrc: prevRenderedSrc,
+        fromPersona: prevPersona,
+        fromFestival: prevFestivalBeforeUpdate,
+        dir,
+      };
     }
 
     let personaChanged = false;
@@ -6683,6 +6774,7 @@ export function createPetWidget(
     setCardOpen,
     isCardOpen: () => cardOpen,
     setShowBubble,
+    cycleBubble: () => cycleBubble(true),
     isBubbleVisible: () => showBubble,
     setLang,
     getLang: () => currentLang,

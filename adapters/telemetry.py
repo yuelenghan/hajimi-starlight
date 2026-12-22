@@ -16,6 +16,8 @@ Verified local data sources (never fabricates fake numbers):
 from __future__ import annotations
 
 import argparse
+import errno
+import fcntl
 import json
 import os
 import re
@@ -32,10 +34,18 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shared_io import (  # noqa: E402
     DEFAULT_ANNOTATIONS_DIR,
+    DEFAULT_APP_HOME,
+    DEFAULT_CLI_ANNOTATIONS_DIR,
+    DEFAULT_CLI_DATA_DIR,
+    DEFAULT_CLI_HOME,
+    DEFAULT_CLI_PRESENCE_DIR,
     DEFAULT_DATA_DIR,
     atomic_write_json,
+    derive_antigravity_home,
     detect_transcript_phase as _detect_transcript_phase,
     fetch_conversation_title_via_ls as _fetch_title_via_ls,
+    is_cli_data_dir,
+    is_default_host_data_dir,
     is_subagent_transcript as _is_subagent_transcript,
     load_json,
     read_annotation_full as _read_annotation_full,
@@ -282,9 +292,17 @@ def resolve_festival_state(
     }
 
 
+def _resolve_shared_store_dir(data_dir: Path) -> Path:
+    """Share profile/config/quota cache under App data dir when running against live CLI data dir."""
+    if is_cli_data_dir(data_dir) and DEFAULT_DATA_DIR.parent.parent.is_dir():
+        return DEFAULT_DATA_DIR
+    return data_dir
+
+
 def read_profile(data_dir: Path) -> dict[str, Any]:
+    store_dir = _resolve_shared_store_dir(data_dir)
     prof = default_profile()
-    stored = load_json(data_dir / "pet_profile.json")
+    stored = load_json(store_dir / "pet_profile.json")
     for k in ("affection", "pats", "treats", "plays"):
         if isinstance(stored.get(k), (int, float)):
             prof[k] = int(stored[k])
@@ -295,7 +313,7 @@ def read_profile(data_dir: Path) -> dict[str, Any]:
     if isinstance(stored.get("alwaysOnTop"), bool):
         prof["alwaysOnTop"] = stored["alwaysOnTop"]
     else:
-        anchor = load_json(data_dir / "overlay_anchor.json")
+        anchor = load_json(store_dir / "overlay_anchor.json")
         if isinstance(anchor.get("followActiveOnly"), bool):
             prof["alwaysOnTop"] = not anchor["followActiveOnly"]
     if isinstance(stored.get("outfitMode"), str) and stored["outfitMode"].strip().lower() in VALID_OUTFIT_MODES:
@@ -306,34 +324,38 @@ def read_profile(data_dir: Path) -> dict[str, Any]:
 
 
 def set_lang(data_dir: Path, lang: str) -> dict[str, Any]:
-    prof = read_profile(data_dir)
+    store_dir = _resolve_shared_store_dir(data_dir)
+    prof = read_profile(store_dir)
     cleaned = str(lang or "en").strip().lower()
     prof["lang"] = cleaned if cleaned in VALID_LANGS else "en"
-    atomic_write_json(data_dir / "pet_profile.json", prof)
+    atomic_write_json(store_dir / "pet_profile.json", prof)
     return prof
 
 
 def set_outfit_mode(data_dir: Path, mode: str) -> dict[str, Any]:
-    prof = read_profile(data_dir)
+    store_dir = _resolve_shared_store_dir(data_dir)
+    prof = read_profile(store_dir)
     cleaned = str(mode or "auto").strip().lower()
     prof["outfitMode"] = cleaned if cleaned in VALID_OUTFIT_MODES else "auto"
-    atomic_write_json(data_dir / "pet_profile.json", prof)
+    atomic_write_json(store_dir / "pet_profile.json", prof)
     return prof
 
 
 def set_show_bubble(data_dir: Path, show_bubble: bool) -> dict[str, Any]:
-    prof = read_profile(data_dir)
+    store_dir = _resolve_shared_store_dir(data_dir)
+    prof = read_profile(store_dir)
     prof["showBubble"] = bool(show_bubble)
-    atomic_write_json(data_dir / "pet_profile.json", prof)
+    atomic_write_json(store_dir / "pet_profile.json", prof)
     return prof
 
 
 def set_always_on_top(data_dir: Path, always_on_top: bool) -> dict[str, Any]:
+    store_dir = _resolve_shared_store_dir(data_dir)
     val = bool(always_on_top)
-    prof = read_profile(data_dir)
+    prof = read_profile(store_dir)
     prof["alwaysOnTop"] = val
-    atomic_write_json(data_dir / "pet_profile.json", prof)
-    anchor_path = data_dir / "overlay_anchor.json"
+    atomic_write_json(store_dir / "pet_profile.json", prof)
+    anchor_path = store_dir / "overlay_anchor.json"
     anchor = load_json(anchor_path)
     if anchor:
         anchor["followActiveOnly"] = not val
@@ -342,7 +364,8 @@ def set_always_on_top(data_dir: Path, always_on_top: bool) -> dict[str, Any]:
 
 
 def record_interaction(data_dir: Path, action: str) -> dict[str, Any]:
-    prof = read_profile(data_dir)
+    store_dir = _resolve_shared_store_dir(data_dir)
+    prof = read_profile(store_dir)
     act = str(action or "pat").strip().lower()
     if act in ("pet", "pat"):
         prof["affection"] = int(prof.get("affection", 0)) + 2
@@ -360,12 +383,13 @@ def record_interaction(data_dir: Path, action: str) -> dict[str, Any]:
         prof["affection"] = int(prof.get("affection", 0)) + 1
         prof["pats"] = int(prof.get("pats", 0)) + 1
     prof["lastInteractionAt"] = round(time.time(), 3)
-    atomic_write_json(data_dir / "pet_profile.json", prof)
+    atomic_write_json(store_dir / "pet_profile.json", prof)
     return prof
 
 
 def read_adapter_config(data_dir: Path) -> dict[str, Any]:
-    return load_json(data_dir / "adapter_config.json")
+    store_dir = _resolve_shared_store_dir(data_dir)
+    return load_json(store_dir / "adapter_config.json")
 
 
 def _model_group_type(model_name: str) -> str:
@@ -501,6 +525,7 @@ PERSONAS = PERSONAS_I18N["en"]
 
 MODEL_CACHE_NAME = "model_cache.json"
 BG_TASKS_CACHE_NAME = "bg_tasks_cache.json"
+BG_TASKS_CACHE_VERSION = 2
 COMPACT_CACHE_NAME = "compact_cache.json"
 COMPACT_SHOW_SECONDS = 7.0
 COMPACT_AFTER_EMPTY_SECONDS = 12.0
@@ -510,18 +535,52 @@ _BG_TASK_SENDER_RE = re.compile(r"sender=([0-9a-fA-F-]{32,48}/task-\d+)(?=[\s\]]
 _BG_TASK_CANCEL_RE = re.compile(r'\ATask "([0-9a-fA-F-]{32,48}/task-\d+)" cancelled\.')
 _BG_TASK_LIST_RE = re.compile(r"You have (\d+) background task\(s\) currently running")
 _BG_TASK_JSON_RE = re.compile(r'"taskId"\s*:\s*"([0-9a-fA-F-]{32,48}/task-\d+)"')
+_BG_TASK_DESC_RE = re.compile(r"^Task Description:\s*(.+)$", re.MULTILINE)
+_BG_TIMER_DESC_RE = re.compile(r"\ATimer:\s*([^,\n]+?)(?:,\s*Prompt:\s*(.*))?\Z")
+_BG_CRON_DESC_RE = re.compile(r"\ACron:\s*([^,\n]+?)(?:,\s*Prompt:\s*(.*))?\Z")
+_BG_DUR_PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([hms])", re.IGNORECASE)
 _MODEL_SETTINGS_BLOCK_RE = re.compile(r"<USER_SETTINGS_CHANGE>([\s\S]*?)</USER_SETTINGS_CHANGE>")
 _MODEL_SELECTION_RE = re.compile(r"changed setting `Model Selection` from [^\n]+? to ([^.\n<]+)")
 
 
-def _clean_bg_summary(raw: Any, fallback: str = "后台任务") -> str:
+def _unquote_arg(raw: Any) -> str:
     txt = str(raw or "").strip()
     if len(txt) >= 2 and txt[0] == '"' and txt[-1] == '"':
         try:
             txt = json.loads(txt)
         except Exception:
             txt = txt.strip('"')
-    txt = " ".join(str(txt).split())[:42]
+    return str(txt).strip()
+
+
+def _parse_timer_duration_seconds(dur_text: str) -> float | None:
+    total = 0.0
+    for num_str, unit in _BG_DUR_PART_RE.findall(str(dur_text or "")):
+        try:
+            val = float(num_str)
+        except Exception:
+            continue
+        u = unit.lower()
+        if u == "h":
+            total += val * 3600.0
+        elif u == "m":
+            total += val * 60.0
+        else:
+            total += val
+    return total if total > 0 else None
+
+
+def _prune_expired_bg_tasks(tasks: list[dict[str, Any]], now_ts: float) -> list[dict[str, Any]]:
+    return [
+        t for t in tasks
+        if isinstance(t, dict)
+        and not (isinstance(t.get("expiresAt"), (int, float)) and now_ts > float(t["expiresAt"]))
+    ]
+
+
+def _clean_bg_summary(raw: Any, fallback: str = "后台任务") -> str:
+    txt = _unquote_arg(raw)
+    txt = " ".join(txt.split())[:42]
     return txt or fallback
 
 
@@ -716,6 +775,7 @@ def _inspect_child_subagent(
     fallback_model: str,
     cache: dict[str, Any],
     lang: str = "en",
+    brain_dir: Path | None = None,
 ) -> tuple[str, str, str, float, bool]:
     """Read child subagent's own transcript.jsonl for exact live model, state, actionLabel & mtime."""
     is_zh = lang == "zh"
@@ -724,7 +784,7 @@ def _inspect_child_subagent(
     lbl_start = "启动中" if is_zh else "Starting"
     lbl_work = "工作中" if is_zh else "Working"
     fb_model = _fallback_sub_model(type_name, model_arg, fallback_model)
-    tp = _find_latest_transcript("", sid)
+    tp = _find_latest_transcript("", sid, brain_dir=brain_dir)
     is_img_gen = (type_name or "").strip().lower() == "image-generator"
     if not tp or not tp.is_file():
         return fb_model, ("drawing" if is_img_gen else "working"), (lbl_draw if is_img_gen else lbl_start), 0.0, False
@@ -780,15 +840,25 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
     if not tp or not tp.is_file():
         return [], False
     try:
+        now_ts = time.time()
         st = tp.stat()
         key = str(tp)
         sig = f"{st.st_size}:{st.st_mtime_ns}"
         cached = cache.get(key)
-        if isinstance(cached, dict) and cached.get("sig") == sig and isinstance(cached.get("tasks"), list):
-            return list(cached["tasks"]), False
+        if (
+            isinstance(cached, dict)
+            and cached.get("v") == BG_TASKS_CACHE_VERSION
+            and cached.get("sig") == sig
+            and isinstance(cached.get("tasks"), list)
+        ):
+            live = _prune_expired_bg_tasks(cached["tasks"], now_ts)
+            if len(live) != len(cached["tasks"]):
+                cache[key] = {"v": BG_TASKS_CACHE_VERSION, "sig": sig, "tasks": live}
+                return list(live), True
+            return list(live), False
 
         active: dict[str, dict[str, Any]] = {}
-        step_meta: dict[int, list[tuple[str, str, bool, float | None]]] = {}
+        step_meta: dict[int, list[tuple[str, str, bool, float | None, str]]] = {}
         with tp.open("rb") as f:
             raw_text = f.read().decode("utf-8", errors="ignore")
         for line in raw_text.splitlines():
@@ -799,6 +869,7 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                 or "Task id " in line
                 or "cancelled." in line
                 or ("sender=" in line and "/task-" in line)
+                or ("[Message]" in line and "sender=" in line)
             ):
                 continue
             try:
@@ -823,23 +894,32 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                             bobj = json.loads(m_blk.group(0))
                             tid = str(bobj.get("taskId") or "").strip()
                             if tid:
-                                tname = str(bobj.get("toolName") or "run_command")
-                                desc = str(bobj.get("description") or "")
-                                is_oneshot_timer = tname == "schedule" and desc.startswith("Timer:")
-                                active[tid] = {
+                                tname = str(bobj.get("toolName") or "").strip() or "run_command"
+                                desc = str(bobj.get("description") or "").strip()
+                                m_td = _BG_TIMER_DESC_RE.match(desc)
+                                is_oneshot_timer = bool(m_td) or (tname == "schedule" and desc.startswith("Timer:"))
+                                if m_td:
+                                    tname = "schedule"
+                                created_at = _parse_iso_timestamp(bobj.get("startTime"))
+                                cp_item: dict[str, Any] = {
                                     "taskId": tid,
                                     "shortId": tid.split("task-")[-1],
                                     "toolName": tname,
                                     "summary": _clean_bg_summary(bobj.get("toolSummary") or tname),
                                     "isDaemon": bool(bobj.get("isDaemon")),
                                     "isOneShotTimer": is_oneshot_timer,
-                                    "createdAt": _parse_iso_timestamp(bobj.get("startTime")),
+                                    "createdAt": created_at,
                                 }
+                                if m_td and created_at > 0:
+                                    cp_dur = _parse_timer_duration_seconds(m_td.group(1))
+                                    if cp_dur is not None:
+                                        cp_item["expiresAt"] = created_at + cp_dur + 15.0
+                                active[tid] = cp_item
                         except Exception:
                             continue
             elif t == "PLANNER_RESPONSE" and isinstance(si, int):
                 calls = obj.get("tool_calls") or []
-                metas: list[tuple[str, str, bool, float | None]] = []
+                metas: list[tuple[str, str, bool, float | None, str]] = []
                 for tc in calls:
                     if not isinstance(tc, dict):
                         continue
@@ -850,12 +930,18 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                         raw_daemon = args.get("IsDaemon")
                         is_d = raw_daemon is True or str(raw_daemon).strip().lower() == "true"
                         dur_sec: float | None = None
-                        if tname == "schedule" and args.get("DurationSeconds") and not args.get("CronExpression"):
-                            try:
-                                dur_sec = float(args.get("DurationSeconds"))
-                            except Exception:
-                                dur_sec = None
-                        metas.append((tname, _clean_bg_summary(raw_sum, tname), is_d, dur_sec))
+                        timer_cond = ""
+                        if tname == "schedule":
+                            dur_str = _unquote_arg(args.get("DurationSeconds"))
+                            cron_str = _unquote_arg(args.get("CronExpression"))
+                            if dur_str and not cron_str:
+                                try:
+                                    dur_sec = float(dur_str)
+                                except Exception:
+                                    dur_sec = None
+                                raw_cond = _unquote_arg(args.get("TimerCondition"))
+                                timer_cond = "" if raw_cond.lower() == "never" else raw_cond
+                        metas.append((tname, _clean_bg_summary(raw_sum, tname), is_d, dur_sec, timer_cond))
                 if metas:
                     step_meta[si] = metas
             elif t == "GENERIC":
@@ -864,12 +950,50 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                     m_st = _BG_TASK_START_RE.search(c_strip)
                     if m_st:
                         tid = m_st.group(1)
-                        tname, summary, is_d, dur_sec = "run_command", "后台任务", False, None
+                        m_desc = _BG_TASK_DESC_RE.search(c_strip)
+                        desc_line = m_desc.group(1).strip() if m_desc else ""
+                        m_timer = _BG_TIMER_DESC_RE.match(desc_line)
+                        m_cron = _BG_CRON_DESC_RE.match(desc_line)
+                        expected_tool = (
+                            "schedule" if (m_timer or m_cron)
+                            else ("non_schedule" if desc_line else None)
+                        )
+                        tname, summary, is_d, dur_sec, timer_cond = "run_command", "后台任务", False, None, ""
                         if isinstance(si, int):
                             for back in range(1, 7):
-                                if (si - back) in step_meta and step_meta[si - back]:
-                                    tname, summary, is_d, dur_sec = step_meta[si - back].pop(0)
+                                bucket = step_meta.get(si - back)
+                                if not bucket:
+                                    continue
+                                pick_idx: int | None = None
+                                if expected_tool == "schedule":
+                                    for idx, entry in enumerate(bucket):
+                                        if entry[0] == "schedule":
+                                            pick_idx = idx
+                                            break
+                                elif expected_tool == "non_schedule":
+                                    for idx, entry in enumerate(bucket):
+                                        if entry[0] != "schedule":
+                                            pick_idx = idx
+                                            break
+                                else:
+                                    pick_idx = 0
+                                if pick_idx is not None:
+                                    tname, summary, is_d, dur_sec, timer_cond = bucket.pop(pick_idx)
                                     break
+                        if m_timer:
+                            tname = "schedule"
+                            is_oneshot = True
+                            if dur_sec is None:
+                                dur_sec = _parse_timer_duration_seconds(m_timer.group(1))
+                            if summary == "后台任务" or not summary:
+                                summary = _clean_bg_summary(m_timer.group(2) or "Timer", "schedule")
+                        elif m_cron:
+                            tname = "schedule"
+                            is_oneshot = False
+                            if summary == "后台任务" or not summary:
+                                summary = _clean_bg_summary(m_cron.group(2) or "Cron", "schedule")
+                        else:
+                            is_oneshot = (tname == "schedule" and dur_sec is not None)
                         created_at = _parse_iso_timestamp(obj.get("created_at"))
                         item: dict[str, Any] = {
                             "taskId": tid,
@@ -877,10 +1001,12 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                             "toolName": tname,
                             "summary": summary,
                             "isDaemon": is_d,
-                            "isOneShotTimer": (tname == "schedule" and dur_sec is not None),
+                            "isOneShotTimer": is_oneshot,
                             "createdAt": created_at,
                         }
-                        if dur_sec is not None and created_at > 0:
+                        if is_oneshot and timer_cond:
+                            item["timerCondition"] = timer_cond
+                        if is_oneshot and dur_sec is not None and created_at > 0:
                             item["expiresAt"] = created_at + dur_sec + 15.0
                         active[tid] = item
                 if "Command output:" not in c_strip:
@@ -905,16 +1031,18 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                     cur = active.get(tid)
                     if cur and (cur.get("isOneShotTimer") or cur.get("toolName") == "schedule"):
                         active.pop(tid, None)
+                # Prune one-shot timers cancelled early when their TimerCondition sender fires
+                msg_senders = set(_BG_TASK_SENDER_RE.findall(c)) | set(_SUB_SENDER_RE.findall(c))
+                for k in list(active):
+                    cond = str(active[k].get("timerCondition") or "").strip()
+                    if cond == "any" or (cond and cond != "never" and cond in msg_senders):
+                        active.pop(k, None)
 
-        now_ts = time.time()
-        for stale_tid in [
-            k for k, v in active.items()
-            if isinstance(v.get("expiresAt"), (int, float)) and now_ts > float(v["expiresAt"])
-        ]:
-            active.pop(stale_tid, None)
-
-        tasks = sorted(active.values(), key=lambda x: float(x.get("createdAt") or 0.0))
-        cache[key] = {"sig": sig, "tasks": tasks}
+        tasks = _prune_expired_bg_tasks(
+            sorted(active.values(), key=lambda x: float(x.get("createdAt") or 0.0)),
+            now_ts,
+        )
+        cache[key] = {"v": BG_TASKS_CACHE_VERSION, "sig": sig, "tasks": tasks}
         return list(tasks), True
     except Exception:
         return [], False
@@ -1229,12 +1357,14 @@ def read_hook_state(data_dir: Path, now: float) -> dict[str, Any]:
     return _compute_hook_state_from_record(load_json(data_dir / "state.json"), now)
 
 
-def _find_latest_transcript(state_tp: str, conv_id: str = "") -> Path | None:
+def _find_latest_transcript(
+    state_tp: str, conv_id: str = "", brain_dir: Path | None = None
+) -> Path | None:
     if state_tp:
         p = Path(state_tp).expanduser()
         if p.is_file() and p.name == "transcript.jsonl":
             return p
-    brain_root = Path.home() / ".gemini/antigravity/brain"
+    brain_root = brain_dir if brain_dir is not None else (Path.home() / ".gemini/antigravity/brain")
     if conv_id:
         if len(conv_id) >= 32:
             p = brain_root / conv_id / ".system_generated/logs/transcript.jsonl"
@@ -1248,6 +1378,79 @@ def _find_latest_transcript(state_tp: str, conv_id: str = "") -> Path | None:
         return None
     candidates.sort(key=lambda x: x.stat().st_mtime, reverse=True)
     return candidates[0]
+
+
+def _detect_live_locked_conversations(presence_dir: Path, limit: int = 24) -> set[str]:
+    """Return conversation IDs whose presence/<convId>.lock is currently flock-held by a live agy process."""
+    if not presence_dir.is_dir():
+        return set()
+    lock_files: list[tuple[int, Path]] = []
+    try:
+        for p in presence_dir.glob("*.lock"):
+            try:
+                lock_files.append((int(p.stat().st_mtime_ns), p))
+            except OSError:
+                continue
+    except OSError:
+        return set()
+    lock_files.sort(key=lambda item: item[0], reverse=True)
+    live: set[str] = set()
+    for _, lock_path in lock_files[: max(0, limit)]:
+        fd = -1
+        try:
+            fd = os.open(str(lock_path), os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    live.add(lock_path.stem)
+            else:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        except OSError:
+            continue
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    return live
+
+
+def _map_lock_holders(presence_dir: Path, conv_ids: set[str]) -> dict[str, int]:
+    """Map live presence lock conversationId -> holding agy PID via lsof (called only for >=2 live locks)."""
+    if len(conv_ids) < 2 or not presence_dir.is_dir():
+        return {}
+    paths = [str(presence_dir / f"{cid}.lock") for cid in sorted(conv_ids) if (presence_dir / f"{cid}.lock").is_file()]
+    if len(paths) < 2:
+        return {}
+    try:
+        proc = subprocess.run(
+            ["lsof", "-F", "pn", "--", *paths],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+    except Exception:
+        return {}
+    holders: dict[str, int] = {}
+    cur_pid = 0
+    for line in proc.stdout.splitlines():
+        if line.startswith("p"):
+            try:
+                cur_pid = int(line[1:])
+            except ValueError:
+                cur_pid = 0
+        elif line.startswith("n") and cur_pid > 0:
+            stem = Path(line[1:]).stem
+            if stem in conv_ids:
+                holders[stem] = cur_pid
+    return holders
 
 
 def _infer_context_limit(model_name: str, config: dict[str, Any]) -> tuple[int, bool]:
@@ -1369,8 +1572,14 @@ def read_antigravity_theme() -> dict[str, Any]:
     }
 
 
-def read_context_metrics(hook_state: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
-    tp = _find_latest_transcript(hook_state.get("transcriptPath", ""), hook_state.get("conversationId", ""))
+def read_context_metrics(
+    hook_state: dict[str, Any], config: dict[str, Any], brain_dir: Path | None = None
+) -> dict[str, Any]:
+    tp = _find_latest_transcript(
+        hook_state.get("transcriptPath", ""),
+        hook_state.get("conversationId", ""),
+        brain_dir=brain_dir,
+    )
     if not tp:
         return {
             "available": False,
@@ -1594,7 +1803,8 @@ def read_quota_metrics(
                 "allGroups": [],
             }
 
-    cache_path = data_dir / "usage_cache.json"
+    store_dir = _resolve_shared_store_dir(data_dir)
+    cache_path = store_dir / "usage_cache.json"
     cache = load_json(cache_path)
     fetched_at = float(cache.get("fetchedAt") or 0.0)
     raw_groups = cache.get("groups")
@@ -1799,34 +2009,28 @@ def _pick_viewed_conversation(
     return chosen
 
 
-def build_snapshot(
-    data_dir: Path | None = None,
-    plugin_root: Path | None = None,
-    force_refresh_quota: bool = False,
-    preview_state: str | None = None,
-    annotations_dir: Path | None = None,
+def _collect_host_candidates(
+    host_kind: str,
+    host_ddir: Path,
+    ann_dir: Path,
+    brain_dir: Path,
+    presence_dir: Path | None,
+    now: float,
+    scan_annotations: bool,
+    cli_pids: list[int] | None = None,
 ) -> dict[str, Any]:
-    now = time.time()
-    ddir = data_dir or DEFAULT_DATA_DIR
-    proot = plugin_root or PLUGIN_ROOT
-    ann_dir = annotations_dir if annotations_dir is not None else DEFAULT_ANNOTATIONS_DIR
-    config = read_adapter_config(ddir)
-    profile = read_profile(ddir)
-    lang = str(profile.get("lang") or "en")
-    is_zh = lang == "zh"
-    bubbles_map = STATE_BUBBLES_I18N[lang]
-
-    raw_state_file = load_json(ddir / "state.json")
+    raw_state_file = load_json(host_ddir / "state.json")
     raw_sessions = raw_state_file.get("sessions")
     sessions_map: dict[str, dict[str, Any]] = {}
     ann_map: dict[str, tuple[bool | None, str, float, bool]] = {}
     ann_mtime_map: dict[str, int] = {}
+
     if isinstance(raw_sessions, dict):
         for k, v in raw_sessions.items():
             if not (k and isinstance(v, dict)):
                 continue
             cid_s = str(k)
-            s_tp = _find_latest_transcript(str(v.get("transcriptPath") or ""), cid_s)
+            s_tp = _find_latest_transcript(str(v.get("transcriptPath") or ""), cid_s, brain_dir=brain_dir)
             if _is_subagent_transcript(s_tp):
                 continue
             if not s_tp and str(v.get("toolName") or "") == "send_message":
@@ -1839,7 +2043,7 @@ def build_snapshot(
             sessions_map[cid_s] = v
     if not sessions_map and raw_state_file.get("conversationId"):
         cid_top = str(raw_state_file["conversationId"])
-        s_tp = _find_latest_transcript(str(raw_state_file.get("transcriptPath") or ""), cid_top)
+        s_tp = _find_latest_transcript(str(raw_state_file.get("transcriptPath") or ""), cid_top, brain_dir=brain_dir)
         if not _is_subagent_transcript(s_tp):
             is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(cid_top, annotations_dir=ann_dir)
             ann_map[cid_top] = (is_pe, a_title, a_lv, a_arch)
@@ -1847,8 +2051,7 @@ def build_snapshot(
             sessions_map[cid_top] = raw_state_file
 
     # Scan recent annotations so opening an older conversation outside state.json's window still auto-follows it.
-    # Guarded so unit tests using an isolated temp data_dir without annotations_dir stay strictly isolated.
-    if annotations_dir is not None or ddir.resolve() == DEFAULT_DATA_DIR.resolve():
+    if scan_annotations:
         max_sess_lv = max((v[2] for v in ann_map.values()), default=0.0)
         for ext_cid, ext_pe, ext_title, ext_lv, ext_arch, ext_mt in _scan_recent_annotations(
             annotations_dir=ann_dir, limit=12
@@ -1857,7 +2060,7 @@ def build_snapshot(
                 continue
             if max_sess_lv > 0.0 and ext_lv < (max_sess_lv - 0.002):
                 continue
-            s_tp = _find_latest_transcript("", ext_cid)
+            s_tp = _find_latest_transcript("", ext_cid, brain_dir=brain_dir)
             if s_tp and not _is_subagent_transcript(s_tp):
                 ann_map[ext_cid] = (ext_pe, ext_title, ext_lv, ext_arch)
                 ann_mtime_map[ext_cid] = ext_mt
@@ -1873,15 +2076,186 @@ def build_snapshot(
                     "updatedAt": tp_mtime,
                 }
 
-    if sessions_map:
-        active_conv_id = _pick_viewed_conversation(sessions_map, ann_map, ann_mtime_map, ddir, now)
-        active_raw = sessions_map[active_conv_id]
+    live_locked_count = 0
+    candidate_ids = set(sessions_map.keys())
+    if host_kind == "cli" and presence_dir is not None:
+        live_locked = _detect_live_locked_conversations(presence_dir)
+        live_locked_count = len(live_locked)
+        if live_locked:
+            # Ensure any live locked CLI conversation with an annotation or transcript is included
+            for lcid in sorted(live_locked):
+                if lcid in sessions_map:
+                    continue
+                is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(lcid, annotations_dir=ann_dir)
+                if a_arch:
+                    continue
+                s_tp = _find_latest_transcript("", lcid, brain_dir=brain_dir)
+                if s_tp and not _is_subagent_transcript(s_tp):
+                    ann_map[lcid] = (is_pe, a_title, a_lv, a_arch)
+                    ann_mtime_map[lcid] = a_mt
+                    try:
+                        tp_mtime = s_tp.stat().st_mtime
+                    except Exception:
+                        tp_mtime = 0.0
+                    sessions_map[lcid] = {
+                        "conversationId": lcid,
+                        "state": "idle",
+                        "title": a_title,
+                        "transcriptPath": str(s_tp),
+                        "updatedAt": tp_mtime,
+                    }
+            live_in_map = live_locked & set(sessions_map.keys())
+            if live_in_map:
+                candidate_ids = live_in_map
+                norm_pids = {int(p) for p in (cli_pids or []) if isinstance(p, (int, float)) and int(p) > 0}
+                if norm_pids and len(candidate_ids) >= 2:
+                    holders = _map_lock_holders(presence_dir, candidate_ids)
+                    pid_filtered = {cid for cid in candidate_ids if holders.get(cid) in norm_pids}
+                    if pid_filtered:
+                        candidate_ids = pid_filtered
+
+    filtered_sessions = {cid: sessions_map[cid] for cid in candidate_ids}
+    if filtered_sessions:
+        active_conv_id = _pick_viewed_conversation(filtered_sessions, ann_map, ann_mtime_map, host_ddir, now)
+        active_raw = filtered_sessions[active_conv_id]
+        active_lv = float(ann_map.get(active_conv_id, (None, "", 0.0, False))[2] or 0.0)
+        active_upd = float(active_raw.get("updatedAt") or 0.0)
+        sort_score = active_lv if active_lv > 0.0 else active_upd
     else:
         active_conv_id = str(raw_state_file.get("conversationId") or "")
         active_raw = raw_state_file
+        active_lv = 0.0
+        active_upd = float(raw_state_file.get("updatedAt") or 0.0)
+        sort_score = active_upd
+
+    return {
+        "hostKind": host_kind,
+        "ddir": host_ddir,
+        "annDir": ann_dir,
+        "brainDir": brain_dir,
+        "activeConvId": active_conv_id,
+        "activeRaw": active_raw,
+        "annMap": ann_map,
+        "rawStateFile": raw_state_file,
+        "hasSession": bool(filtered_sessions or active_conv_id),
+        "liveLockedCount": live_locked_count,
+        "activeUpdatedAt": active_upd,
+        "sortScore": sort_score,
+    }
+
+
+def _choose_dual_host(
+    focus: str,
+    app_info: dict[str, Any],
+    cli_info: dict[str, Any],
+    now: float,
+) -> dict[str, Any]:
+    if focus == "cli":
+        return cli_info if cli_info["hasSession"] else app_info
+    if focus == "app":
+        if app_info["hasSession"]:
+            return app_info
+        return cli_info if cli_info["liveLockedCount"] > 0 else app_info
+
+    # focus == "auto"
+    if cli_info["liveLockedCount"] > 0 and not app_info["hasSession"]:
+        return cli_info
+    if cli_info["liveLockedCount"] == 0 and app_info["hasSession"]:
+        cli_recent = (
+            cli_info["hasSession"]
+            and cli_info["activeUpdatedAt"] > 0
+            and (now - cli_info["activeUpdatedAt"]) <= 10.0
+            and cli_info["activeUpdatedAt"] > app_info["activeUpdatedAt"]
+        )
+        return cli_info if cli_recent else app_info
+    if cli_info["hasSession"] and app_info["hasSession"]:
+        return cli_info if cli_info["sortScore"] > app_info["sortScore"] else app_info
+    return cli_info if cli_info["hasSession"] else app_info
+
+
+def build_snapshot(
+    data_dir: Path | None = None,
+    plugin_root: Path | None = None,
+    force_refresh_quota: bool = False,
+    preview_state: str | None = None,
+    annotations_dir: Path | None = None,
+    host_focus: str | None = None,
+    cli_data_dir: Path | None = None,
+    cli_annotations_dir: Path | None = None,
+    cli_presence_dir: Path | None = None,
+    cli_brain_dir: Path | None = None,
+    cli_pids: list[int] | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    ddir = data_dir or DEFAULT_DATA_DIR
+    store_dir = _resolve_shared_store_dir(ddir)
+    proot = plugin_root or PLUGIN_ROOT
+    ann_dir = annotations_dir if annotations_dir is not None else DEFAULT_ANNOTATIONS_DIR
+    config = read_adapter_config(store_dir)
+    profile = read_profile(store_dir)
+    lang = str(profile.get("lang") or "en")
+    is_zh = lang == "zh"
+    bubbles_map = STATE_BUBBLES_I18N[lang]
+
+    enable_dual = (cli_data_dir is not None) or (annotations_dir is None and is_default_host_data_dir(ddir))
+    if enable_dual:
+        eff_focus = (host_focus or ("cli" if is_cli_data_dir(ddir) else "app")).strip().lower()
+        if eff_focus not in {"app", "cli", "auto"}:
+            eff_focus = "auto"
+        app_ddir = ddir if cli_data_dir is not None else DEFAULT_DATA_DIR
+        app_ann = annotations_dir if annotations_dir is not None else DEFAULT_ANNOTATIONS_DIR
+        app_brain = (derive_antigravity_home(app_ddir) if cli_data_dir is not None else DEFAULT_APP_HOME) / "brain"
+        c_ddir = cli_data_dir if cli_data_dir is not None else DEFAULT_CLI_DATA_DIR
+        c_ann = cli_annotations_dir if cli_annotations_dir is not None else DEFAULT_CLI_ANNOTATIONS_DIR
+        c_brain = cli_brain_dir if cli_brain_dir is not None else (DEFAULT_CLI_HOME / "brain")
+        c_pres = cli_presence_dir if cli_presence_dir is not None else DEFAULT_CLI_PRESENCE_DIR
+
+        scan_app = (annotations_dir is not None) or (app_ann.is_dir())
+        scan_cli = c_ann.is_dir()
+        if eff_focus == "cli":
+            cli_info = _collect_host_candidates("cli", c_ddir, c_ann, c_brain, c_pres, now, scan_cli, cli_pids=cli_pids)
+            if cli_info["hasSession"]:
+                chosen = cli_info
+            else:
+                chosen = _collect_host_candidates("app", app_ddir, app_ann, app_brain, None, now, scan_app)
+        elif eff_focus == "app":
+            app_info = _collect_host_candidates("app", app_ddir, app_ann, app_brain, None, now, scan_app)
+            if app_info["hasSession"]:
+                chosen = app_info
+            else:
+                cli_info = _collect_host_candidates("cli", c_ddir, c_ann, c_brain, c_pres, now, scan_cli, cli_pids=cli_pids)
+                chosen = cli_info if cli_info["liveLockedCount"] > 0 else app_info
+        else:
+            app_info = _collect_host_candidates("app", app_ddir, app_ann, app_brain, None, now, scan_app)
+            cli_info = _collect_host_candidates("cli", c_ddir, c_ann, c_brain, c_pres, now, scan_cli, cli_pids=cli_pids)
+            chosen = _choose_dual_host("auto", app_info, cli_info, now)
+    else:
+        single_kind = "cli" if is_cli_data_dir(ddir) else "app"
+        single_home = derive_antigravity_home(ddir)
+        single_brain = single_home / "brain"
+        scan_single = (annotations_dir is not None) or is_default_host_data_dir(ddir)
+        chosen = _collect_host_candidates(
+            single_kind,
+            ddir,
+            ann_dir,
+            single_brain,
+            None,
+            now,
+            scan_single,
+            cli_pids=cli_pids,
+        )
+
+    active_source = str(chosen["hostKind"])
+    cache_dir = chosen["ddir"]
+    active_ann_dir = chosen["annDir"]
+    active_brain_dir = chosen["brainDir"]
+    active_conv_id = str(chosen["activeConvId"])
+    active_raw = chosen["activeRaw"]
+    ann_map = chosen["annMap"]
+    raw_state_file = chosen["rawStateFile"]
 
     hook_state = _compute_hook_state_from_record(active_raw, now, lang=lang)
-    context = read_context_metrics(hook_state, config)
+    context = read_context_metrics(hook_state, config, brain_dir=active_brain_dir)
 
     # Reconcile stale active state against ground-truth transcript.jsonl:
     # If the very last transcript entry is a final PLANNER_RESPONSE with zero tool calls
@@ -1900,19 +2274,23 @@ def build_snapshot(
         hook_state["settleAfterSeconds"] = round(max(1.0, 120.0 - hook_state["ageSeconds"]), 2)
 
     # Cached read-only lookup of user's explicit Model Selection & live Orchestrator phase from transcript.jsonl + annotations
-    model_cache_path = ddir / MODEL_CACHE_NAME
+    model_cache_path = cache_dir / MODEL_CACHE_NAME
     model_cache = load_json(model_cache_path)
     model_cache_dirty = False
-    bg_cache_path = ddir / BG_TASKS_CACHE_NAME
+    bg_cache_path = cache_dir / BG_TASKS_CACHE_NAME
     bg_cache = load_json(bg_cache_path)
     bg_cache_dirty = False
-    sub_cache_path = ddir / SUBAGENTS_CACHE_NAME
+    sub_cache_path = cache_dir / SUBAGENTS_CACHE_NAME
     sub_cache = load_json(sub_cache_path)
     sub_cache_dirty = False
-    compact_cache_path = ddir / COMPACT_CACHE_NAME
+    compact_cache_path = cache_dir / COMPACT_CACHE_NAME
     compact_cache = load_json(compact_cache_path)
     compact_cache_dirty = False
-    active_tp = _find_latest_transcript(hook_state.get("transcriptPath", ""), hook_state.get("conversationId", ""))
+    active_tp = _find_latest_transcript(
+        hook_state.get("transcriptPath", ""),
+        hook_state.get("conversationId", ""),
+        brain_dir=active_brain_dir,
+    )
     tp_bg_tasks, bg_d = _extract_bg_tasks_from_transcript(active_tp, bg_cache)
     if bg_d:
         bg_cache_dirty = True
@@ -1927,7 +2305,7 @@ def build_snapshot(
     ann_pe, ann_title = (
         (active_ann[0], active_ann[1])
         if active_ann is not None
-        else _read_annotation_with_mtime(active_conv_id, annotations_dir=ann_dir)[:2]
+        else _read_annotation_with_mtime(active_conv_id, annotations_dir=active_ann_dir)[:2]
     )
 
     # Detect live compaction (NEVER replay compaction AFTER compaction has already finished and moved to next step!)
@@ -2040,7 +2418,7 @@ def build_snapshot(
     ctx_model = str(context.get("model") or "")
     quota_model = ctx_model if ctx_model and _model_group_type(ctx_model) == _model_group_type(active_model) else active_model
     active_persona_id = _resolve_persona_id(active_model)
-    quota = read_quota_metrics(ddir, quota_model, config, now, force_refresh=force_refresh_quota, lang=lang)
+    quota = read_quota_metrics(store_dir, quota_model, config, now, force_refresh=force_refresh_quota, lang=lang)
     mood, alerts, alert_bubble = compute_alerts(hook_state["effectiveState"], context, quota, lang=lang)
     theme_info = read_antigravity_theme()
 
@@ -2089,7 +2467,7 @@ def build_snapshot(
         s_role = str(sentry.get("role") or "")
         s_marg = str(sentry.get("modelArg") or "")
         s_model, s_state, s_label, child_mtime, ch_dirty = _inspect_child_subagent(
-            sid, s_type, s_marg, active_model, sub_cache, lang=lang
+            sid, s_type, s_marg, active_model, sub_cache, lang=lang, brain_dir=active_brain_dir
         )
         if ch_dirty:
             sub_cache_dirty = True
@@ -2133,7 +2511,7 @@ def build_snapshot(
     for item in active_subagents:
         item.pop("startedAt", None)
 
-    title_cache_path = ddir / "session_titles.json"
+    title_cache_path = cache_dir / "session_titles.json"
     title_cache = load_json(title_cache_path)
     title_cache_dirty = False
 
@@ -2171,6 +2549,7 @@ def build_snapshot(
         "persona": PERSONAS_I18N[lang][active_persona_id],
         "activeConversationId": active_conv_id,
         "activeSessionTitle": active_title,
+        "activeSource": active_source,
         "subagents": active_subagents,
         "subagentCount": len(sub_candidates),
         "bgTasks": bg_tasks,
@@ -2212,7 +2591,20 @@ def handle_serve_request(ddir: Path, req: dict[str, Any]) -> dict[str, Any]:
         record_interaction(ddir, str(req.get("value") or "pat"))
     else:
         raise ValueError(f"unknown cmd: {cmd}")
-    return build_snapshot(data_dir=ddir, force_refresh_quota=force_refresh)
+    raw_host = req.get("host")
+    host_focus = str(raw_host).strip().lower() if isinstance(raw_host, str) and raw_host.strip() else None
+    raw_pids = req.get("cliPids")
+    cli_pids = (
+        [int(p) for p in raw_pids if isinstance(p, (int, float)) and int(p) > 0]
+        if isinstance(raw_pids, list)
+        else None
+    )
+    return build_snapshot(
+        data_dir=ddir,
+        force_refresh_quota=force_refresh,
+        host_focus=host_focus,
+        cli_pids=cli_pids,
+    )
 
 
 def serve_ndjson_loop(ddir: Path) -> None:

@@ -221,6 +221,49 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
         self.assertGreater((REPO_ROOT / "ui/overlay.html").stat().st_size, 500_000)
         self.assertGreater((REPO_ROOT / "ui/stage.html").stat().st_size, 500_000)
 
+    def test_pet_bubble_fixed_width_multiline_wrap_no_pet_shift(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        css_block = pet_view.split("export const PET_SHARED_CSS = `", 1)[1].split("`;", 1)[0]
+        bubble_css = css_block.split(".pet-bubble {", 1)[1].split("}", 1)[0]
+        perch_css = css_block.split(".perch {", 1)[1].split("}", 1)[0]
+        self.assertIn("width: 192px;", perch_css)
+        for expected in (
+            "position: absolute;",
+            "transform: translateX(-50%)",
+            "width: 192px;",
+            "min-width: 192px;",
+            "max-width: 192px;",
+            "box-sizing: border-box;",
+            "white-space: normal;",
+            "overflow-wrap: anywhere;",
+            "word-break: break-word;",
+            "overflow: visible;",
+        ):
+            self.assertIn(expected, bubble_css)
+        for forbidden in (
+            "white-space: nowrap",
+            "text-overflow: ellipsis",
+            "overflow: hidden",
+            "--card-shift-x",
+        ):
+            self.assertNotIn(forbidden, bubble_css)
+
+        self.assertIn("function syncBubbleHeight(", pet_view)
+        self.assertIn("--bubble-h", pet_view)
+
+        overlay_entry = (REPO_ROOT / "ui-src/src/overlayEntry.ts").read_text(encoding="utf-8")
+        self.assertNotIn("petBubble", overlay_entry)
+        self.assertNotIn(".pet-bubble", overlay_entry)
+
+        for bundle_name in ("ui/overlay.html", "ui/stage.html"):
+            bundle = (REPO_ROOT / bundle_name).read_text(encoding="utf-8")
+            for expected in (
+                "width: 192px;",
+                "white-space: normal;",
+                "overflow-wrap: anywhere;",
+            ):
+                self.assertIn(expected, bundle, f"{bundle_name} missing {expected}")
+
     def test_stale_post_tool_use_settles_accurately_to_idle(self) -> None:
         now = 1_700_000_000.0
         st_fresh = telemetry._compute_hook_state_from_record(
@@ -462,10 +505,10 @@ class TestHookStateAndTelemetryDaemon(unittest.TestCase):
             write_ann(cid_old, "Old Conv", 1030, 1_030_000_000_000)
             orig_find_tp = telemetry._find_latest_transcript
 
-            def fake_find_tp(state_tp: str, conv_id: str = "") -> Path | None:
+            def fake_find_tp(state_tp: str, conv_id: str = "", brain_dir: Path | None = None) -> Path | None:
                 if conv_id == cid_old:
                     return old_tp
-                return orig_find_tp(state_tp, conv_id)
+                return orig_find_tp(state_tp, conv_id, brain_dir=brain_dir)
 
             with mock.patch.object(telemetry, "_find_latest_transcript", side_effect=fake_find_tp):
                 snap5 = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
@@ -636,6 +679,159 @@ class TestThemeContrastAndLivingWallpapers(unittest.TestCase):
             tasks2, _ = telemetry._extract_bg_tasks_from_transcript(tr, {})
             self.assertEqual(tasks2, [])
 
+    def test_bg_task_cache_version_invalidation_and_hit_expiry(self) -> None:
+        cid = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+        with tempfile.TemporaryDirectory() as td:
+            tr = Path(td) / "transcript.jsonl"
+            tr.write_text(
+                json.dumps({"type": "PLANNER_RESPONSE", "step_index": 1, "content": "Done"}) + "\n",
+                encoding="utf-8",
+            )
+            st = tr.stat()
+            sig = f"{st.st_size}:{st.st_mtime_ns}"
+
+            # 1. Legacy unversioned cache entry must be invalidated and re-scanned
+            legacy_cache = {
+                str(tr): {
+                    "sig": sig,
+                    "tasks": [{"taskId": f"{cid}/task-9", "toolName": "schedule", "summary": "old"}],
+                }
+            }
+            tasks, dirty = telemetry._extract_bg_tasks_from_transcript(tr, legacy_cache)
+            self.assertEqual(tasks, [])
+            self.assertTrue(dirty)
+            self.assertEqual(legacy_cache[str(tr)]["v"], telemetry.BG_TASKS_CACHE_VERSION)
+
+            # 2. Versioned cache hit must still prune expired timers and mark cache dirty
+            expired_task = {
+                "taskId": f"{cid}/task-10",
+                "toolName": "schedule",
+                "isOneShotTimer": True,
+                "expiresAt": time.time() - 5.0,
+                "createdAt": time.time() - 120.0,
+            }
+            live_task = {
+                "taskId": f"{cid}/task-11",
+                "toolName": "run_command",
+                "isOneShotTimer": False,
+                "createdAt": time.time() - 10.0,
+            }
+            v2_cache = {
+                str(tr): {
+                    "v": telemetry.BG_TASKS_CACHE_VERSION,
+                    "sig": sig,
+                    "tasks": [expired_task, live_task],
+                }
+            }
+            tasks2, dirty2 = telemetry._extract_bg_tasks_from_transcript(tr, v2_cache)
+            self.assertEqual([t["taskId"] for t in tasks2], [f"{cid}/task-11"])
+            self.assertTrue(dirty2)
+            self.assertEqual([t["taskId"] for t in v2_cache[str(tr)]["tasks"]], [f"{cid}/task-11"])
+
+    def test_bg_task_scanner_matches_timer_desc_and_timer_condition(self) -> None:
+        cid = "cccccccc-dddd-eeee-ffff-111111111111"
+        now_ts = time.time()
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts))
+        with tempfile.TemporaryDirectory() as td:
+            tr = Path(td) / "transcript.jsonl"
+            # Sync run_command + background schedule in same PLANNER_RESPONSE
+            lines = [
+                json.dumps({
+                    "type": "PLANNER_RESPONSE", "step_index": 75,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"toolSummary": "Sync check"}},
+                        {"name": "schedule", "args": {"DurationSeconds": "600", "Prompt": "\"Check actor\""}},
+                    ],
+                }),
+                json.dumps({
+                    "type": "GENERIC", "step_index": 76, "status": "DONE",
+                    "content": "Command exited with code 0.",
+                }),
+                json.dumps({
+                    "type": "GENERIC", "step_index": 77, "status": "RUNNING", "created_at": now_iso,
+                    "content": (
+                        f"Created At: {now_iso}\n"
+                        f"Tool is running as a background task with task id: {cid}/task-77\n"
+                        f"Task Description: Timer: 1m 30s, Prompt: Check actor"
+                    ),
+                }),
+            ]
+            tr.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tasks, _ = telemetry._extract_bg_tasks_from_transcript(tr, {})
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(tasks[0]["toolName"], "schedule")
+            self.assertTrue(tasks[0]["isOneShotTimer"])
+            self.assertIn("expiresAt", tasks[0])
+
+            # Fired timer removed via sender=
+            lines.append(json.dumps({
+                "type": "SYSTEM_MESSAGE", "step_index": 79,
+                "content": f"[Message] timestamp={now_iso} sender={cid}/task-77 priority=HIGH content=Check actor",
+            }))
+            tr.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tasks_after, _ = telemetry._extract_bg_tasks_from_transcript(tr, {})
+            self.assertEqual(tasks_after, [])
+
+            # Standalone Timer: description without preceding PLANNER_RESPONSE
+            tr_standalone = Path(td) / "standalone.jsonl"
+            tr_standalone.write_text(
+                json.dumps({
+                    "type": "GENERIC", "step_index": 5, "status": "RUNNING", "created_at": now_iso,
+                    "content": (
+                        f"Tool is running as a background task with task id: {cid}/task-5\n"
+                        f"Task Description: Timer: 1m 30s, Prompt: Standalone wake"
+                    ),
+                }) + "\n",
+                encoding="utf-8",
+            )
+            st_tasks, _ = telemetry._extract_bg_tasks_from_transcript(tr_standalone, {})
+            self.assertEqual(len(st_tasks), 1)
+            self.assertEqual(st_tasks[0]["toolName"], "schedule")
+            self.assertTrue(st_tasks[0]["isOneShotTimer"])
+            self.assertEqual(st_tasks[0]["summary"], "Standalone wake")
+            self.assertAlmostEqual(
+                st_tasks[0]["expiresAt"] - st_tasks[0]["createdAt"],
+                105.0,
+                places=1,
+            )
+
+            # TimerCondition early cancellation when referenced task sends a [Message]
+            tr_cond = Path(td) / "cond.jsonl"
+            cond_lines = [
+                json.dumps({
+                    "type": "PLANNER_RESPONSE", "step_index": 100,
+                    "tool_calls": [
+                        {
+                            "name": "schedule",
+                            "args": {
+                                "DurationSeconds": "600",
+                                "Prompt": "\"Check build\"",
+                                "TimerCondition": f"\"{cid}/task-187\"",
+                            },
+                        },
+                    ],
+                }),
+                json.dumps({
+                    "type": "GENERIC", "step_index": 101, "status": "RUNNING", "created_at": now_iso,
+                    "content": (
+                        f"Tool is running as a background task with task id: {cid}/task-101\n"
+                        f"Task Description: Timer: 10m, Prompt: Check build"
+                    ),
+                }),
+            ]
+            tr_cond.write_text("\n".join(cond_lines) + "\n", encoding="utf-8")
+            before_cond, _ = telemetry._extract_bg_tasks_from_transcript(tr_cond, {})
+            self.assertEqual([t["taskId"] for t in before_cond], [f"{cid}/task-101"])
+            self.assertEqual(before_cond[0]["timerCondition"], f"{cid}/task-187")
+
+            cond_lines.append(json.dumps({
+                "type": "SYSTEM_MESSAGE", "step_index": 102,
+                "content": f'[Message] timestamp={now_iso} sender={cid}/task-187 priority=HIGH content=Task id "{cid}/task-187" finished',
+            }))
+            tr_cond.write_text("\n".join(cond_lines) + "\n", encoding="utf-8")
+            after_cond, _ = telemetry._extract_bg_tasks_from_transcript(tr_cond, {})
+            self.assertEqual(after_cond, [])
+
 
 class TestAnimationAuditRegressions(unittest.TestCase):
     def test_shader_tail_mask_respects_props_and_sleepy(self) -> None:
@@ -767,6 +963,438 @@ class TestAnimationAuditRegressions(unittest.TestCase):
                     self.assertGreater(sp.stat().st_size, 40_000, f"{sp.relative_to(REPO_ROOT)} too small")
                     with Image.open(sp) as im:
                         self.assertEqual(im.size[0] // im.size[1], 18, f"{fid}/{pid}/{act}.webp expected 18 frames")
+
+    def test_no_f17_glitch_or_helium_idle_jitter(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+        mesh_src = (REPO_ROOT / "ui-src/src/petMeshRenderer.ts").read_text(encoding="utf-8")
+
+        self.assertIn("if (cols === 18) return Array.from({ length: 17 }, (_, i) => i);", pet_view)
+        self.assertIn("if (cols === 18) return Array.from({ length: 17 }, (_, i) => i);", stage_entry)
+        self.assertIn("0.5 / Math.max(1, img.naturalWidth)", mesh_src)
+        self.assertIn("headBobAmp: 0.0", pet_view.split("function drawMeshFrame(", 1)[1].split("function disableCanvasLayer(", 1)[0])
+        self.assertIn("swayAmp: 0.0", pet_view.split("function drawMeshFrame(", 1)[1].split("function disableCanvasLayer(", 1)[0])
+        canvas_moods_block = pet_view.split("const CANVAS_DRIVEN_MOODS = new Set<PetMood>([", 1)[1].split("]);", 1)[0]
+        self.assertIn("'idle'", canvas_moods_block)
+        self.assertIn("'sleepy'", canvas_moods_block)
+        self.assertIn(".pet-actor.raf-motion", pet_view)
+
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            return
+
+        sp = REPO_ROOT / "assets/pet/strips/helium/idle.webp"
+        im = Image.open(sp).convert("RGBA")
+        w, h = im.size
+        n = w // h
+        self.assertEqual(n, 18)
+        arr = np.asarray(im, dtype=np.float32)
+        hcys = []
+        for i in range(n):
+            a = arr[:, i * h : (i + 1) * h, 3]
+            ys, xs = np.where(a > 20)
+            y0, y1 = int(ys.min()), int(ys.max())
+            hm = (a > 20).copy()
+            hm[y0 + int((y1 - y0) * 0.45) :, :] = False
+            hys, _ = np.where(hm)
+            hcys.append(float(hys.mean()))
+        dys = [hcys[i + 1] - hcys[i] for i in range(len(hcys) - 1)]
+        rev_y = sum(1 for i in range(len(dys) - 1) if dys[i] * dys[i + 1] < 0 and min(abs(dys[i]), abs(dys[i + 1])) > 0.7)
+        hf_y = float(np.mean([abs(dys[i + 1] - dys[i]) for i in range(len(dys) - 1)]))
+        d16_0 = float(np.abs(arr[:, 16 * h : 17 * h, :] - arr[:, 0:h, :]).mean())
+        self.assertLessEqual(rev_y, 1, f"helium/idle.webp rev_y too high: {rev_y}")
+        self.assertLess(hf_y, 0.6, f"helium/idle.webp hf_y too high: {hf_y:.3f}")
+        self.assertLess(d16_0, 4.0, f"helium/idle.webp d(f16,f00) too high: {d16_0:.3f}")
+
+    def test_animation_bubble_pools_bilingual_parity_and_isolation(self) -> None:
+        import re
+        import shutil
+
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+
+        i18n_path = REPO_ROOT / "ui-src/src/i18n.ts"
+        script = (
+            "const fs=require('fs'),path=require('path');"
+            "const esbuild=require(path.join(process.cwd(),'ui-src/node_modules/esbuild'));"
+            f"const src=fs.readFileSync({json.dumps(str(i18n_path))},'utf-8');"
+            "const out=esbuild.transformSync(src,{loader:'ts',format:'cjs'}).code;"
+            "const m={exports:{}}; new Function('exports','require','module',out)(m.exports,require,m);"
+            "console.log(JSON.stringify({"
+            "PERSONA_MOOD_BUBBLES_I18N:m.exports.PERSONA_MOOD_BUBBLES_I18N,"
+            "FESTIVAL_I18N:m.exports.FESTIVAL_I18N,"
+            "MOOD_I18N:m.exports.MOOD_I18N,"
+            "CLAUDE_BUBBLES_I18N:m.exports.CLAUDE_BUBBLES_I18N"
+            "}));"
+        )
+        proc = subprocess.run(
+            ["node", "-e", script],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(proc.stdout)
+
+        personas = ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet")
+        gemini_personas = ("neon", "carbon", "helium", "hydrogen")
+        claude_personas = ("opus", "sonnet")
+        moods = (
+            "idle", "greet", "thinking", "reading", "coding", "running",
+            "exploring", "working", "compacting", "summoning", "drawing",
+            "bg_tasks", "handoff_commander", "handoff_executor", "happy",
+            "error", "surprised", "celebrate", "goal", "quota_warn", "sleepy",
+        )
+        festivals = ("normal", "commander", "christmas", "spring", "midautumn", "halloween")
+
+        claude_banned_substr = ("猫", "爪", "踩奶", "喵", "512K", "512k", "Gemini", "香蕉", "Banana", "✦")
+        claude_banned_word = re.compile(r"\b(cat|cats|paw|paws|knead|kneading|nya)\b", re.IGNORECASE)
+        gemini_banned_substr = ("840K", "840k", "✳")
+
+        def check_pair(label: str, en_list: list[str], zh_list: list[str], family: str) -> None:
+            self.assertIsInstance(en_list, list, label)
+            self.assertIsInstance(zh_list, list, label)
+            self.assertGreaterEqual(len(en_list), 4, f"{label} en has fewer than 4 variants")
+            self.assertEqual(len(en_list), len(zh_list), f"{label} en/zh count mismatch")
+            self.assertEqual(len(set(en_list)), len(en_list), f"{label} en has duplicate lines")
+            self.assertEqual(len(set(zh_list)), len(zh_list), f"{label} zh has duplicate lines")
+            for s in en_list:
+                self.assertTrue(s.strip(), f"{label} empty en line")
+                self.assertLessEqual(len(s), 72, f"{label} en line too long ({len(s)}): {s}")
+            for s in zh_list:
+                self.assertTrue(s.strip(), f"{label} empty zh line")
+                self.assertLessEqual(len(s), 32, f"{label} zh line too long ({len(s)}): {s}")
+            if family == "claude":
+                for s in en_list + zh_list:
+                    for tok in claude_banned_substr:
+                        self.assertNotIn(tok, s, f"{label} claude leak {tok!r}: {s}")
+                    self.assertIsNone(claude_banned_word.search(s), f"{label} claude word leak: {s}")
+            else:
+                for s in en_list + zh_list:
+                    for tok in gemini_banned_substr:
+                        self.assertNotIn(tok, s, f"{label} gemini leak {tok!r}: {s}")
+
+        pmb = data["PERSONA_MOOD_BUBBLES_I18N"]
+        for pid in personas:
+            family = "claude" if pid in claude_personas else "gemini"
+            for mood in moods:
+                check_pair(
+                    f"{pid}.{mood}",
+                    pmb["en"][pid].get(mood),
+                    pmb["zh"][pid].get(mood),
+                    family,
+                )
+
+        fest = data["FESTIVAL_I18N"]
+        for fid in festivals:
+            check_pair(f"festival.{fid}.greets", fest["en"][fid].get("greets"), fest["zh"][fid].get("greets"), "gemini")
+            check_pair(f"festival.{fid}.greetsClaude", fest["en"][fid].get("greetsClaude"), fest["zh"][fid].get("greetsClaude"), "claude")
+
+        self.assertTrue(data["MOOD_I18N"]["en"]["drawing"]["bubble"])
+        self.assertTrue(data["MOOD_I18N"]["zh"]["drawing"]["bubble"])
+        self.assertTrue(data["CLAUDE_BUBBLES_I18N"]["en"]["drawing"])
+        self.assertTrue(data["CLAUDE_BUBBLES_I18N"]["zh"]["drawing"])
+        self.assertEqual(data["MOOD_I18N"]["en"]["idle"]["bubble"], "")
+        self.assertEqual(data["MOOD_I18N"]["zh"]["idle"]["bubble"], "")
+        self.assertEqual(data["MOOD_I18N"]["en"]["sleepy"]["bubble"], "")
+        self.assertEqual(data["MOOD_I18N"]["zh"]["sleepy"]["bubble"], "")
+
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+        active_bubbles = pet_view.split("const ACTIVE_BUBBLE_MOODS = new Set<PetMood>([", 1)[1].split("]);", 1)[0]
+        self.assertIn("'drawing'", active_bubbles)
+        self.assertNotIn("'idle'", active_bubbles)
+        self.assertNotIn("'sleepy'", active_bubbles)
+        for tok in ("BUBBLE_ROTATE_MS", "function nextBubbleIndex(", "function cycleBubble(", "getMoodBubblePool("):
+            self.assertIn(tok, pet_view)
+        self.assertIn("pet.cycleBubble()", stage_entry)
+
+
+class TestDualHostAppAndCli(unittest.TestCase):
+    def test_shared_io_path_derivation(self) -> None:
+        app_dir = Path.home() / ".gemini/antigravity/plugin_data/hajimi-starlight"
+        cli_dir = Path.home() / ".gemini/antigravity-cli/plugin_data/hajimi-starlight"
+        tmp_dir = Path("/tmp/isolated-hajimi-test")
+
+        self.assertEqual(shared_io.derive_antigravity_home(app_dir), Path.home() / ".gemini/antigravity")
+        self.assertEqual(shared_io.derive_antigravity_home(cli_dir), Path.home() / ".gemini/antigravity-cli")
+        self.assertEqual(shared_io.derive_antigravity_home(tmp_dir), shared_io.DEFAULT_APP_HOME)
+        self.assertFalse(shared_io.is_cli_data_dir(app_dir))
+        self.assertTrue(shared_io.is_cli_data_dir(cli_dir))
+        self.assertFalse(shared_io.is_cli_data_dir(tmp_dir))
+        self.assertTrue(shared_io.is_default_host_data_dir(app_dir))
+        self.assertTrue(shared_io.is_default_host_data_dir(cli_dir))
+        self.assertFalse(shared_io.is_default_host_data_dir(tmp_dir))
+
+    def test_hook_state_resolves_sibling_cli_brain_and_annotations(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cli_home = Path(td) / "antigravity-cli"
+            cli_data = cli_home / "plugin_data/hajimi-starlight"
+            cli_brain = cli_home / "brain"
+            cli_ann = cli_home / "annotations"
+            cid = "aaaaaaaa-1111-2222-3333-444444444444"
+            sub_id = "bbbbbbbb-1111-2222-3333-444444444444"
+
+            main_tp = cli_brain / cid / ".system_generated/logs/transcript.jsonl"
+            main_tp.parent.mkdir(parents=True)
+            main_tp.write_text(json.dumps({"type": "USER_INPUT", "content": "hi", "step_index": 1}) + "\n", encoding="utf-8")
+
+            sub_tp = cli_brain / sub_id / ".system_generated/logs/transcript.jsonl"
+            sub_tp.parent.mkdir(parents=True)
+            sub_tp.write_text(json.dumps({"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "sub"}) + "\n", encoding="utf-8")
+
+            cli_ann.mkdir(parents=True)
+            (cli_ann / f"{cid}.pbtxt").write_text('title:"CLI Hook Test" plan_execute:true\n', encoding="utf-8")
+
+            env = {**os.environ, "PLUGIN_DATA": str(cli_data)}
+            # Main CLI session with empty transcriptPath (matching real agy CLI hook payload)
+            proc = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts/hook_state.py")],
+                input=json.dumps(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "conversationId": cid,
+                        "modelName": "gemini-4-neon-high",
+                        "transcriptPath": "",
+                        "toolCall": {"name": "read_file"},
+                    }
+                ),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(proc.stdout), {"decision": "allow"})
+
+            # Subagent identified purely from sibling CLI brain transcript
+            subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts/hook_state.py")],
+                input=json.dumps(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "conversationId": sub_id,
+                        "modelName": "gemini-4-helium-high",
+                        "transcriptPath": "",
+                        "toolCall": {"name": "edit_file"},
+                    }
+                ),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+            st = shared_io.load_json(cli_data / "state.json")
+            self.assertEqual(st["title"], "CLI Hook Test")
+            self.assertTrue(st["orchestratorEnabled"])
+            self.assertEqual(Path(st["transcriptPath"]).resolve(), main_tp.resolve())
+            self.assertIn(cid, st["sessions"])
+            self.assertNotIn(sub_id, st["sessions"])
+            self.assertIn(sub_id, st["subagents"])
+
+    def test_dual_host_snapshot_cli_plan_a_and_live_locks(self) -> None:
+        import fcntl
+
+        now = time.time()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app_data = root / "app_data"
+            app_ann = root / "app_ann"
+            cli_data = root / "cli_data"
+            cli_ann = root / "cli_ann"
+            cli_brain = root / "cli_brain"
+            cli_pres = root / "cli_presence"
+            for d in (app_data, app_ann, cli_data, cli_ann, cli_brain, cli_pres):
+                d.mkdir(parents=True)
+
+            app_cid = "10000000-0000-0000-0000-000000000001"
+            cli_a = "20000000-0000-0000-0000-000000000001"
+            cli_b = "20000000-0000-0000-0000-000000000002"
+            cli_dead = "20000000-0000-0000-0000-000000000003"
+
+            def write_tp(brain_root: Path, cid: str, tokens: int) -> None:
+                p = brain_root / cid / ".system_generated/logs/transcript.jsonl"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "step_index": 2,
+                            "model": "gemini-4-neon-high",
+                            "input_tokens": tokens,
+                            "cache_read_tokens": 0,
+                            "output_tokens": 100,
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            def write_ann(ann_dir: Path, cid: str, title: str, lv_sec: int) -> None:
+                p = ann_dir / f"{cid}.pbtxt"
+                p.write_text(f'title:"{title}" last_user_view_time:{{seconds:{lv_sec} nanos:0}}\n', encoding="utf-8")
+
+            write_tp(cli_brain, cli_a, 12345)
+            write_tp(cli_brain, cli_b, 23456)
+            write_tp(cli_brain, cli_dead, 34567)
+
+            write_ann(app_ann, app_cid, "Desktop App Conv", 2000)
+            write_ann(cli_ann, cli_a, "CLI Tab A", 2100)
+            write_ann(cli_ann, cli_b, "CLI Tab B", 1900)
+            write_ann(cli_ann, cli_dead, "CLI Exited Tab", 9999)
+
+            shared_io.atomic_write_json(
+                app_data / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Gemini", "buckets": []}]},
+            )
+            shared_io.atomic_write_json(
+                app_data / "state.json",
+                {
+                    "conversationId": app_cid,
+                    "state": "thinking",
+                    "updatedAt": now - 5.0,
+                    "modelName": "gemini-4-carbon-high",
+                    "sessions": {
+                        app_cid: {
+                            "conversationId": app_cid,
+                            "state": "thinking",
+                            "updatedAt": now - 5.0,
+                            "modelName": "gemini-4-carbon-high",
+                        }
+                    },
+                },
+            )
+            shared_io.atomic_write_json(
+                cli_data / "state.json",
+                {
+                    "conversationId": cli_b,
+                    "state": "running",
+                    "updatedAt": now - 1.0,
+                    "modelName": "gemini-4-neon-high",
+                    "sessions": {
+                        cli_a: {"conversationId": cli_a, "state": "thinking", "updatedAt": now - 12.0, "modelName": "gemini-4-neon-high"},
+                        cli_b: {"conversationId": cli_b, "state": "running", "updatedAt": now - 1.0, "modelName": "gemini-4-neon-high"},
+                        cli_dead: {"conversationId": cli_dead, "state": "celebrate", "updatedAt": now - 2.0, "modelName": "gemini-4-neon-high"},
+                    },
+                },
+            )
+
+            # Hold real OS flock locks only for cli_a and cli_b; leave cli_dead unlocked
+            fds = []
+            try:
+                for lcid in (cli_a, cli_b):
+                    lp = cli_pres / f"{lcid}.lock"
+                    lp.touch()
+                    fd = os.open(str(lp), os.O_RDONLY)
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fds.append(fd)
+                (cli_pres / f"{cli_dead}.lock").touch()
+
+                # Verify live lock detection excludes unlocked cli_dead
+                detected = telemetry._detect_live_locked_conversations(cli_pres)
+                self.assertEqual(detected, {cli_a, cli_b})
+
+                kwargs = dict(
+                    data_dir=app_data,
+                    plugin_root=REPO_ROOT,
+                    annotations_dir=app_ann,
+                    cli_data_dir=cli_data,
+                    cli_annotations_dir=cli_ann,
+                    cli_presence_dir=cli_pres,
+                    cli_brain_dir=cli_brain,
+                )
+
+                # 1. host_focus="app" stays on Desktop App
+                snap_app = telemetry.build_snapshot(host_focus="app", **kwargs)
+                self.assertEqual(snap_app["activeSource"], "app")
+                self.assertEqual(snap_app["activeConversationId"], app_cid)
+
+                # 2. host_focus="cli" applies Plan A: picks cli_a (lv=2100) over cli_b (newer hook, lv=1900) and cli_dead (unlocked, lv=9999)
+                snap_cli = telemetry.build_snapshot(host_focus="cli", **kwargs)
+                self.assertEqual(snap_cli["activeSource"], "cli")
+                self.assertEqual(snap_cli["activeConversationId"], cli_a)
+                self.assertEqual(snap_cli["activeSessionTitle"], "CLI Tab A")
+                self.assertTrue(snap_cli["context"]["available"])
+                self.assertEqual(snap_cli["context"]["usedTokens"], 12445)
+
+                # 3. host_focus="auto" picks cli_a because lv(2100) > app lv(2000)
+                snap_auto = telemetry.build_snapshot(host_focus="auto", **kwargs)
+                self.assertEqual(snap_auto["activeSource"], "cli")
+                self.assertEqual(snap_auto["activeConversationId"], cli_a)
+            finally:
+                for fd in fds:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    finally:
+                        os.close(fd)
+
+    def test_telemetry_serve_accepts_host_and_cli_pids(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            shared_io.atomic_write_json(
+                Path(td) / "usage_cache.json",
+                {"fetchedAt": time.time(), "groups": [{"name": "Gemini", "buckets": []}]},
+            )
+            with subprocess.Popen(
+                [sys.executable, str(REPO_ROOT / "adapters/telemetry.py"), f"--data-dir={td}", "--serve"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ) as proc:
+                assert proc.stdin and proc.stdout
+                try:
+                    proc.stdin.write(json.dumps({"cmd": "snapshot", "refresh": False, "host": "cli", "cliPids": [12345]}) + "\n")
+                    proc.stdin.flush()
+                    resp = json.loads(proc.stdout.readline())
+                    self.assertNotIn("error", resp)
+                    self.assertIn("activeSource", resp)
+                    proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
+                    proc.stdin.flush()
+                    proc.wait(timeout=5)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+    def test_redesigned_silky_handoff_transformation(self) -> None:
+        handoff_fx = (REPO_ROOT / "ui-src/src/handoffFx.ts").read_text(encoding="utf-8")
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+
+        for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
+            self.assertIn(f"  {pid}: {{", handoff_fx, f"Missing curated spin entry for {pid}")
+        self.assertIn("export function drawSilkyTurnaroundFrame(", handoff_fx)
+        self.assertIn("export function drawHandoffParticleLayer(", handoff_fx)
+        self.assertIn("export function computeOutfitHandoffState(", handoff_fx)
+        self.assertIn("export function drawHandoffCharacter(", handoff_fx)
+        self.assertIn("NON_DAILY_SPIN_SCALE", handoff_fx)
+        self.assertNotIn("sliceDw + 0.4", handoff_fx)
+        self.assertNotIn("shadowBlur", handoff_fx)
+        self.assertNotIn("createRadialGradient", handoff_fx)
+        self.assertNotIn("strokeRect", handoff_fx)
+
+        self.assertIn("from './handoffFx'", pet_view)
+        self.assertIn("computeOutfitHandoffState", pet_view)
+        self.assertIn("drawHandoffCharacter", pet_view)
+        self.assertIn('id="fxHandoffBack"', pet_view)
+        self.assertIn('id="fxHandoffFront"', pet_view)
+        self.assertNotIn("cw * 0.86", pet_view)
+        self.assertNotIn("Math.max(0.06, Math.abs(Math.cos(", pet_view)
+
+        self.assertIn("from './handoffFx'", stage_entry)
+        self.assertIn("computeOutfitHandoffState", stage_entry)
+        self.assertIn("drawHandoffCharacter", stage_entry)
+        self.assertIn("drawGalleryHandoffTurnaround", stage_entry)
+        self.assertNotIn("squashX", stage_entry)
+
+    def test_readme_previews_in_sync(self) -> None:
+        res = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts/build_readme_previews.py"), "--check"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"README previews out of sync:\n{res.stdout}\n{res.stderr}")
 
 
 if __name__ == "__main__":

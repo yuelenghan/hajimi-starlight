@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if ! python3 scripts/build_readme_previews.py --check; then
+  echo ""
+  echo "Commit blocked: README preview GIFs are out of sync with animation sources."
+  echo "Fix: run 'python3 scripts/build_readme_previews.py', inspect the result, and stage docs/previews/."
+  exit 1
+fi

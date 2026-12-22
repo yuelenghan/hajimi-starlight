@@ -142,6 +142,10 @@ final class TelemetryWorker {
 final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     private let pluginRoot: URL
     private let dataDir: URL
+    private let cliDataDir: URL
+    private let cliAnnotationsDir: URL
+    private let cliPresenceDir: URL
+    private let enableCliHost: Bool
     private let overlayHtml: URL
     private let telemetryScript: URL
     private let anchorFile: URL
@@ -149,7 +153,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private let pythonBin: String
     private let runDragTest: Bool
     private let runTopmostTest: Bool
-    private let ownerPid: pid_t?
+    private var currentOwnerPid: pid_t?
     private var ownerWatcher: DispatchSourceProcess?
 
     private var window: NonActivatingPanel!
@@ -183,6 +187,18 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var annotationsDirFD: CInt = -1
     private var annotationsDirWatcher: DispatchSourceFileSystemObject?
     private var annotationsDebounceWork: DispatchWorkItem?
+    private var cliDirFD: CInt = -1
+    private var cliDirWatcher: DispatchSourceFileSystemObject?
+    private var cliAnnotationsDirFD: CInt = -1
+    private var cliAnnotationsDirWatcher: DispatchSourceFileSystemObject?
+    private var cliPresenceDirFD: CInt = -1
+    private var cliPresenceDirWatcher: DispatchSourceFileSystemObject?
+    private var cliDebounceWork: DispatchWorkItem?
+    private var cliPidWatchers: [pid_t: DispatchSourceProcess] = [:]
+    private var activeHostSource: String = "auto"
+    private var activeHostOwnerPid: pid_t? = nil
+    private var activeCliPids: [pid_t] = []
+    private var lastCliStateSig: String = ""
     private var watchedTranscriptPath: String = ""
     private var transcriptFD: CInt = -1
     private var transcriptWatcher: DispatchSourceFileSystemObject?
@@ -223,9 +239,17 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     init(pluginRoot: URL, dataDir: URL, runDragTest: Bool = false, runTopmostTest: Bool = false, ownerPid: pid_t? = nil) {
         self.pluginRoot = pluginRoot
         self.dataDir = dataDir
+        let homeDir = FileManager.default.homeDirectoryForCurrentUser
+        let defaultAppData = homeDir.appendingPathComponent(".gemini/antigravity/plugin_data/hajimi-starlight").standardizedFileURL.path
+        let defaultCliData = homeDir.appendingPathComponent(".gemini/antigravity-cli/plugin_data/hajimi-starlight").standardizedFileURL.path
+        let resolvedData = dataDir.standardizedFileURL.path
+        self.cliDataDir = homeDir.appendingPathComponent(".gemini/antigravity-cli/plugin_data/hajimi-starlight")
+        self.cliAnnotationsDir = homeDir.appendingPathComponent(".gemini/antigravity-cli/annotations")
+        self.cliPresenceDir = homeDir.appendingPathComponent(".gemini/antigravity-cli/presence")
+        self.enableCliHost = !runDragTest && !runTopmostTest && (resolvedData == defaultAppData || resolvedData == defaultCliData)
         self.runDragTest = runDragTest
         self.runTopmostTest = runTopmostTest
-        self.ownerPid = ownerPid
+        self.currentOwnerPid = ownerPid
         self.overlayHtml = pluginRoot.appendingPathComponent("ui/overlay.html")
         self.telemetryScript = pluginRoot.appendingPathComponent("adapters/telemetry.py")
         self.anchorFile = dataDir.appendingPathComponent("overlay_anchor.json")
@@ -267,41 +291,98 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         startConfigDirWatcher()
         startAppStorageDirWatcher()
         startAnnotationsDirWatcher()
+        if enableCliHost {
+            startCliWatchers()
+        }
         startOwnerWatcher()
         if window.isVisible {
             fetchTelemetry(forceRefresh: false)
         }
     }
 
-    private func startOwnerWatcher() {
-        guard let pid = ownerPid, pid > 1 else { return }
-        if kill(pid, 0) != 0 && errno == ESRCH {
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-            return
+    private func findSurvivingMcpOwnerPid(excluding deadPid: pid_t) -> pid_t? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-axo", "pid=,args="]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        proc.standardInput = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0,
+                  let text = String(data: data, encoding: .utf8) else { return nil }
+            for line in text.split(separator: "\n") {
+                if !line.contains("hajimi_mcp.py") { continue }
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard let firstTok = trimmed.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace }).first,
+                      let pid = pid_t(firstTok),
+                      pid > 1,
+                      pid != deadPid,
+                      kill(pid, 0) == 0 else { continue }
+                return pid
+            }
+        } catch {
+            return nil
         }
+        return nil
+    }
+
+    private func attachOwnerWatcher(to pid: pid_t) {
+        ownerWatcher?.cancel()
+        ownerWatcher = nil
+        currentOwnerPid = pid
         let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
         src.setEventHandler { [weak self] in
-            self?.saveAnchor()
+            guard let self = self else { return }
+            if self.enableCliHost, let nextOwner = self.findSurvivingMcpOwnerPid(excluding: pid) {
+                self.attachOwnerWatcher(to: nextOwner)
+                return
+            }
+            self.saveAnchor()
             NSApp.terminate(nil)
         }
         src.resume()
         ownerWatcher = src
     }
 
+    private func startOwnerWatcher() {
+        guard let pid = currentOwnerPid, pid > 1 else { return }
+        if kill(pid, 0) != 0 && errno == ESRCH {
+            if enableCliHost, let nextOwner = findSurvivingMcpOwnerPid(excluding: pid) {
+                attachOwnerWatcher(to: nextOwner)
+                return
+            }
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return
+        }
+        attachOwnerWatcher(to: pid)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         ownerWatcher?.cancel()
         ownerWatcher = nil
+        for (_, src) in cliPidWatchers {
+            src.cancel()
+        }
+        cliPidWatchers.removeAll()
         pendingSingleClick?.cancel()
         pendingSingleClick = nil
         debounceWork?.cancel()
         configDebounceWork?.cancel()
         appStorageDebounceWork?.cancel()
         annotationsDebounceWork?.cancel()
+        cliDebounceWork?.cancel()
         transcriptDebounceWork?.cancel()
         dirWatcher?.cancel()
         configDirWatcher?.cancel()
         appStorageDirWatcher?.cancel()
         annotationsDirWatcher?.cancel()
+        cliDirWatcher?.cancel()
+        cliAnnotationsDirWatcher?.cancel()
+        cliPresenceDirWatcher?.cancel()
         transcriptWatcher?.cancel()
         transcriptDirWatcher?.cancel()
         pollQueue.sync {
@@ -401,6 +482,13 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         }
     }
 
+    private func withHostContext(_ payload: [String: Any]) -> [String: Any] {
+        var out = payload
+        out["host"] = activeHostSource
+        out["cliPids"] = activeCliPids.map { Int($0) }
+        return out
+    }
+
     private func syncHostStateFromSnapshot(_ obj: [String: Any]) {
         if let prof = obj["profile"] as? [String: Any],
            let sb = prof["showBubble"] as? Bool,
@@ -430,7 +518,8 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             self.themeMenuItem?.title = self.themeMenuTitle()
         }
         if let cid = obj["activeConversationId"] as? String {
-            self.updateTranscriptWatcher(convId: cid)
+            let src = (obj["activeSource"] as? String) ?? "app"
+            self.updateTranscriptWatcher(convId: cid, source: src)
         }
         if let fest = obj["festival"] as? [String: Any],
            let om = fest["outfitMode"] as? String,
@@ -440,7 +529,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func persistAlwaysOnTop(_ val: Bool) {
-        dispatchTelemetryPayload(["cmd": "set_always_on_top", "value": val])
+        dispatchTelemetryPayload(withHostContext(["cmd": "set_always_on_top", "value": val]))
     }
 
     private func setAlwaysOnTop(_ enabled: Bool, persistProfile: Bool = true) {
@@ -449,7 +538,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         if enabled {
             anchor.pinnedScreenX = Double(window.frame.origin.x)
             anchor.pinnedScreenY = Double(window.frame.origin.y)
-        } else if changed, let target = findAntigravityWindowFrame() {
+        } else if changed, let target = findActiveHostWindowFrame() {
             lastAppliedTargetFrame = target
             anchor.dxFromRight = Double(target.maxX - window.frame.maxX)
             anchor.dyFromBottom = Double((window.frame.minY + petBottomPadDelta) - target.minY)
@@ -465,19 +554,170 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func persistShowBubble(_ val: Bool) {
-        dispatchTelemetryPayload(["cmd": "set_bubble", "value": val])
+        dispatchTelemetryPayload(withHostContext(["cmd": "set_bubble", "value": val]))
     }
 
     private func persistOutfitMode(_ mode: String) {
         let cleaned = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let valid = ["auto", "normal", "commander", "christmas", "spring", "midautumn", "halloween"].contains(cleaned) ? cleaned : "auto"
-        dispatchTelemetryPayload(["cmd": "set_outfit", "value": valid])
+        dispatchTelemetryPayload(withHostContext(["cmd": "set_outfit", "value": valid]))
     }
 
     private func persistInteraction(_ action: String) {
         let cleaned = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let valid = ["pet", "pat", "poke", "tap", "feed", "play"].contains(cleaned) ? cleaned : "pat"
-        dispatchTelemetryPayload(["cmd": "interact", "value": valid])
+        dispatchTelemetryPayload(withHostContext(["cmd": "interact", "value": valid]))
+    }
+
+    private func findWindowFrame(forOwnerPid ownerPid: pid_t) -> NSRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 900
+        for w in list {
+            let pid = w[kCGWindowOwnerPID as String] as? Int ?? -1
+            let layer = w[kCGWindowLayer as String] as? Int ?? -1
+            if layer != 0 || pid != Int(ownerPid) { continue }
+            guard let b = w[kCGWindowBounds as String] as? [String: Any],
+                  let x = b["X"] as? Double,
+                  let y = b["Y"] as? Double,
+                  let bw = b["Width"] as? Double,
+                  let bh = b["Height"] as? Double,
+                  bw > 320, bh > 220 else { continue }
+            let appKitY = primaryMaxY - CGFloat(y) - CGFloat(bh)
+            return NSRect(x: CGFloat(x), y: appKitY, width: CGFloat(bw), height: CGFloat(bh))
+        }
+        return nil
+    }
+
+    private func findActiveHostWindowFrame() -> NSRect? {
+        if let ownerPid = activeHostOwnerPid, let f = findWindowFrame(forOwnerPid: ownerPid) {
+            return f
+        }
+        return findAntigravityWindowFrame()
+    }
+
+    private func findInteractiveAgyPids(ownedBy frontPid: pid_t) -> [pid_t] {
+        let nonInteractiveTokens: Set<String> = [
+            "-p", "--print", "--prompt", "--help", "-h",
+            "help", "usage", "plugin", "plugins", "mcp", "server",
+            "login", "logout", "update", "acp", "changelog", "models",
+            "conversations", "install", "mic-serve", "remote-control",
+            "agent", "agents",
+        ]
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-axo", "pid=,ppid=,tty=,args="]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        proc.standardInput = FileHandle.nullDevice
+        guard (try? proc.run()) != nil else { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0,
+              let text = String(data: data, encoding: .utf8) else { return [] }
+
+        var ppidOf: [pid_t: pid_t] = [:]
+        var basenameOf: [pid_t: String] = [:]
+        var ttyOf: [pid_t: String] = [:]
+        var agyCandidates: [pid_t] = []
+        var multiplexerPids: [pid_t] = []
+
+        for rawLine in text.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            let parts = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 4,
+                  let pid = pid_t(parts[0]),
+                  let ppid = pid_t(parts[1]) else { continue }
+            let tty = String(parts[2])
+            let argsStr = String(parts[3])
+            let argTokens = argsStr.split(omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace }).map(String.init)
+            guard let cmd0 = argTokens.first else { continue }
+            let base = URL(fileURLWithPath: cmd0).lastPathComponent.lowercased()
+            ppidOf[pid] = ppid
+            basenameOf[pid] = base
+            ttyOf[pid] = tty
+            let hasRealTty = !tty.isEmpty && tty != "?" && tty != "??"
+            if hasRealTty && (base == "tmux" || base == "screen") {
+                multiplexerPids.append(pid)
+            }
+            if hasRealTty && base == "agy" {
+                let tailTokens = argTokens.dropFirst().map { $0.lowercased() }
+                let isNonInteractive = tailTokens.contains { tok in
+                    nonInteractiveTokens.contains(tok) || tok.hasPrefix("--print=") || tok.hasPrefix("--prompt=")
+                }
+                if !isNonInteractive {
+                    agyCandidates.append(pid)
+                }
+            }
+        }
+        if agyCandidates.isEmpty { return [] }
+
+        func hasAncestor(_ pid: pid_t, matching target: (pid_t) -> Bool) -> Bool {
+            var cur = pid
+            for _ in 0..<32 {
+                guard let parent = ppidOf[cur], parent > 0, parent != cur else { break }
+                if target(parent) { return true }
+                cur = parent
+            }
+            return false
+        }
+
+        var matched: [pid_t] = []
+        for apid in agyCandidates {
+            if hasAncestor(apid, matching: { $0 == frontPid }) {
+                matched.append(apid)
+            }
+        }
+        if matched.isEmpty {
+            let frontHasMux = multiplexerPids.contains { hasAncestor($0, matching: { $0 == frontPid }) }
+            if frontHasMux {
+                for apid in agyCandidates {
+                    if hasAncestor(apid, matching: { p in
+                        let b = basenameOf[p] ?? ""
+                        return b == "tmux" || b == "screen"
+                    }) {
+                        matched.append(apid)
+                    }
+                }
+            }
+        }
+        return matched.sorted()
+    }
+
+    private func updateCliPidWatchers(_ pids: [pid_t]) {
+        let wanted = Set(pids)
+        for (oldPid, src) in cliPidWatchers where !wanted.contains(oldPid) {
+            src.cancel()
+            cliPidWatchers.removeValue(forKey: oldPid)
+        }
+        for pid in wanted where cliPidWatchers[pid] == nil && pid > 1 {
+            let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+            src.setEventHandler { [weak self] in
+                guard let self = self else { return }
+                self.cliPidWatchers[pid]?.cancel()
+                self.cliPidWatchers.removeValue(forKey: pid)
+                self.syncWithAntigravityWindow(force: true)
+            }
+            src.resume()
+            cliPidWatchers[pid] = src
+        }
+    }
+
+    private func resolveFrontmostHost() -> (source: String, ownerPid: pid_t, cliPids: [pid_t])? {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        let name = front.localizedName ?? ""
+        if name == "Antigravity" || name == "Google Antigravity" {
+            return ("app", front.processIdentifier, [])
+        }
+        if enableCliHost {
+            let pids = findInteractiveAgyPids(ownedBy: front.processIdentifier)
+            if !pids.isEmpty {
+                return ("cli", front.processIdentifier, pids)
+            }
+        }
+        return nil
     }
 
     private func findAntigravityWindowFrame() -> NSRect? {
@@ -624,7 +864,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func setupWindow() {
         let size = panelSize
-        let target = findAntigravityWindowFrame()
+        let target = findActiveHostWindowFrame()
         lastAppliedTargetFrame = target
         let origin = desiredOrigin(targetFrame: target, size: size)
         let rect = NSRect(origin: origin, size: size)
@@ -821,6 +1061,9 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     return
                 }
                 self.updateMousePassthrough(at: loc)
+                if self.window.isVisible && !self.alwaysOnTop && !self.isDragging {
+                    self.syncWithAntigravityWindow(force: false)
+                }
             case .leftMouseDown:
                 if self.window.isVisible && !self.isPointInHitRects(loc) {
                     self.isCardOpen = false
@@ -1067,7 +1310,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         composerPreset.target = self
         menu.addItem(composerPreset)
 
-        let activeItem = NSMenuItem(title: tr("📌 Always on Top (Outside Antigravity)", "📌 全局置顶（离开 Antigravity 仍显示）"), action: #selector(toggleAlwaysOnTop), keyEquivalent: "t")
+        let activeItem = NSMenuItem(title: tr("📌 Always on Top (Outside Antigravity / CLI)", "📌 全局置顶（离开 Antigravity / CLI 仍显示）"), action: #selector(toggleAlwaysOnTop), keyEquivalent: "t")
         activeItem.target = self
         activeItem.state = alwaysOnTop ? .on : .off
         activeOnlyItem = activeItem
@@ -1087,7 +1330,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func persistLang(_ lang: String) {
         let clean = (lang == "zh") ? "zh" : "en"
-        dispatchTelemetryPayload(["cmd": "set_lang", "value": clean])
+        dispatchTelemetryPayload(withHostContext(["cmd": "set_lang", "value": clean]))
     }
 
     @objc private func toggleLanguage() {
@@ -1174,7 +1417,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private func applyDockPreset(dxFromRight: Double, dyFromBottom: Double) {
         anchor.dxFromRight = dxFromRight
         anchor.dyFromBottom = dyFromBottom
-        let target = findAntigravityWindowFrame()
+        let target = findActiveHostWindowFrame()
         lastAppliedTargetFrame = target
         let nextOrigin = desiredOrigin(targetFrame: target, size: window.frame.size)
         if alwaysOnTop {
@@ -1200,7 +1443,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             NSPoint(x: vf.maxX - 10 - ins.right, y: vf.minY + 10 - ins.bottom),
             preferredScreen: screen
         )
-        let target = findAntigravityWindowFrame()
+        let target = findActiveHostWindowFrame()
         lastAppliedTargetFrame = target
         let base = target ?? vf
         anchor.dxFromRight = Double(base.maxX - (nextOrigin.x + window.frame.size.width))
@@ -1272,7 +1515,24 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func syncWithAntigravityWindow(force: Bool) {
         if isDragging || mouseDownActive || userHidden { return }
-        let target = findAntigravityWindowFrame()
+        let host = resolveFrontmostHost()
+        let nextSource = host?.source ?? (enableCliHost ? "auto" : "app")
+        let nextOwner = host?.ownerPid
+        let nextPids = host?.cliPids ?? []
+        let hostChanged = (nextSource != activeHostSource) || (nextPids != activeCliPids)
+        activeHostSource = nextSource
+        activeHostOwnerPid = nextOwner
+        activeCliPids = nextPids
+        if enableCliHost {
+            updateCliPidWatchers(nextPids)
+        }
+
+        let target: NSRect?
+        if let h = host {
+            target = findWindowFrame(forOwnerPid: h.ownerPid) ?? (h.source == "app" ? findAntigravityWindowFrame() : nil)
+        } else {
+            target = findAntigravityWindowFrame()
+        }
         var becameVisible = false
 
         if alwaysOnTop {
@@ -1288,14 +1548,14 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     applyWindowOrigin(window.frame.origin)
                 }
             }
-            if becameVisible && !runDragTest && !runTopmostTest {
+            if (becameVisible || hostChanged) && !runDragTest && !runTopmostTest {
                 fetchTelemetry(forceRefresh: false)
             }
             return
         }
 
         if anchor.followActiveOnly && !runDragTest && !runTopmostTest {
-            let show = (target != nil) && isAntigravityFrontmost()
+            let show = (host != nil) && (target != nil)
             if show && !window.isVisible {
                 window.orderFrontRegardless()
                 setWebViewPaused(false)
@@ -1313,7 +1573,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         }
 
         let targetChanged = rectsDiffer(target, lastAppliedTargetFrame)
-        if force || (target != nil && targetChanged) {
+        if force || hostChanged || (target != nil && targetChanged) {
             lastAppliedTargetFrame = target
             let nextOrigin = desiredOrigin(targetFrame: target, size: window.frame.size)
             if abs(nextOrigin.x - window.frame.origin.x) > 1.0 || abs(nextOrigin.y - window.frame.origin.y) > 1.0 {
@@ -1322,13 +1582,13 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             syncEdgeLayoutWithWebView()
         }
 
-        if becameVisible && !runDragTest && !runTopmostTest {
+        if (becameVisible || hostChanged) && !runDragTest && !runTopmostTest {
             fetchTelemetry(forceRefresh: false)
         }
     }
 
     private func updateRelativeAnchorFromWindow() {
-        let target = findAntigravityWindowFrame()
+        let target = findActiveHostWindowFrame()
         if alwaysOnTop {
             anchor.pinnedScreenX = Double(window.frame.origin.x)
             anchor.pinnedScreenY = Double(window.frame.origin.y)
@@ -1406,7 +1666,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     let py = self.anchor.pinnedScreenY ?? Double(self.window.frame.origin.y)
                     self.applyWindowOrigin(NSPoint(x: px, y: py))
                 } else {
-                    let target = self.findAntigravityWindowFrame()
+                    let target = self.findActiveHostWindowFrame()
                     let desired = self.desiredOrigin(targetFrame: target, size: self.window.frame.size)
                     self.applyWindowOrigin(desired)
                 }
@@ -1624,10 +1884,88 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         source.resume()
     }
 
-    private func updateTranscriptWatcher(convId: String) {
+    private func scheduleCliRefresh() {
+        guard !self.userHidden else { return }
+        self.cliDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.userHidden else { return }
+            if !self.window.isVisible {
+                self.syncWithAntigravityWindow(force: false)
+            }
+            if self.window.isVisible {
+                self.fetchTelemetry(forceRefresh: false)
+            }
+        }
+        self.cliDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
+    }
+
+    private func startCliWatchers() {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: cliDataDir.path) {
+            let cliStateFile = cliDataDir.appendingPathComponent("state.json")
+            lastCliStateSig = fileSig(cliStateFile)
+            let fd = open(cliDataDir.path, O_EVTONLY)
+            if fd >= 0 {
+                cliDirFD = fd
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
+                    eventMask: [.write, .rename, .extend],
+                    queue: DispatchQueue.main
+                )
+                source.setEventHandler { [weak self] in
+                    guard let self = self else { return }
+                    let cur = self.fileSig(cliStateFile)
+                    if cur == self.lastCliStateSig { return }
+                    self.lastCliStateSig = cur
+                    self.scheduleCliRefresh()
+                }
+                source.setCancelHandler { close(fd) }
+                cliDirWatcher = source
+                source.resume()
+            }
+        }
+        if fm.fileExists(atPath: cliAnnotationsDir.path) {
+            let fd = open(cliAnnotationsDir.path, O_EVTONLY)
+            if fd >= 0 {
+                cliAnnotationsDirFD = fd
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
+                    eventMask: [.write, .rename, .extend],
+                    queue: DispatchQueue.main
+                )
+                source.setEventHandler { [weak self] in
+                    self?.scheduleCliRefresh()
+                }
+                source.setCancelHandler { close(fd) }
+                cliAnnotationsDirWatcher = source
+                source.resume()
+            }
+        }
+        if fm.fileExists(atPath: cliPresenceDir.path) {
+            let fd = open(cliPresenceDir.path, O_EVTONLY)
+            if fd >= 0 {
+                cliPresenceDirFD = fd
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
+                    eventMask: [.write, .rename, .extend, .delete],
+                    queue: DispatchQueue.main
+                )
+                source.setEventHandler { [weak self] in
+                    self?.scheduleCliRefresh()
+                }
+                source.setCancelHandler { close(fd) }
+                cliPresenceDirWatcher = source
+                source.resume()
+            }
+        }
+    }
+
+    private func updateTranscriptWatcher(convId: String, source: String = "app") {
         guard !convId.isEmpty, convId.count >= 32 else { return }
+        let rootSub = (source == "cli") ? ".gemini/antigravity-cli" : ".gemini/antigravity"
         let tp = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/antigravity/brain/\(convId)/.system_generated/logs/transcript.jsonl")
+            .appendingPathComponent("\(rootSub)/brain/\(convId)/.system_generated/logs/transcript.jsonl")
         guard tp.path != watchedTranscriptPath else { return }
         let logsDir = tp.deletingLastPathComponent()
         guard FileManager.default.fileExists(atPath: logsDir.path) else { return }
@@ -1671,7 +2009,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             return
         }
         isPolling = true
-        dispatchTelemetryPayload(["cmd": "snapshot", "refresh": forceRefresh], syncHostState: true) { [weak self] in
+        dispatchTelemetryPayload(withHostContext(["cmd": "snapshot", "refresh": forceRefresh]), syncHostState: true) { [weak self] in
             guard let self = self else { return }
             self.isPolling = false
             if self.pollQueued {

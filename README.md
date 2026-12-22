@@ -44,7 +44,7 @@ Every animation is driven in real time by **official Antigravity lifecycle hooks
 | <img src="docs/previews/action-draw.gif" width="136" alt="Drawing" /> | <img src="docs/previews/action-summon.gif" width="136" alt="Summoning Clones" /> | <img src="docs/previews/action-compact.gif" width="136" alt="Compacting" /> | <img src="docs/previews/action-bg.gif" width="136" alt="Background Tasks" /> |
 | **Drawing** (`generate_image`)<br/>Nano Banana 🍌 paw-painting | **Summoning** (`invoke_subagent`)<br/>Feline ninja-crouch clone seal | **Compacting** (`/compact`)<br/>Kneading 512K memory cube | **Background Tasks**<br/>Batting floating 4-color orbs |
 | <img src="docs/previews/action-goal.gif" width="136" alt="Goal Mode" /> | <img src="docs/previews/action-spin.gif" width="136" alt="360° Transformation" /> | <img src="docs/previews/action-celebrate.gif" width="136" alt="Celebrate" /> | <img src="docs/previews/action-sonnet-coding.gif" width="136" alt="Claude Coding" /> |
-| **Goal Mode** (`/goal`)<br/>Hachimaki marathon sprint | **Role Handoff**<br/>Sailor-style 360° spin transform | **All Done** (`Stop`)<br/>Happy cat-pounce victory cheer | **Multi-Persona Sync**<br/>Claude Opus & Sonnet custom art |
+| **Goal Mode** (`/goal`)<br/>Hachimaki marathon sprint | **Role Handoff**<br/>3D starlight-orbit 360° transform | **All Done** (`Stop`)<br/>Happy cat-pounce victory cheer | **Multi-Persona Sync**<br/>Claude Opus & Sonnet custom art |
 
 ---
 
@@ -63,7 +63,7 @@ Unlock **Star Commander** automatically whenever Orchestrator Planner mode takes
 - **100% Official Antigravity Plugin Spec** — Zero `app.asar` patching; survives client updates cleanly.
 - **6 Model-Matched Personas & Full 6-Outfit Wardrobe (360 18-Frame Strips)**
   - Automatic persona switching across **Gemini Neon, Carbon, Helium, Hydrogen** (heterochromatic catgirls with **Gemini 4-point star `✦`** headpieces) and **Claude Opus, Sonnet** (with **Claude starburst `✳`** headpieces).
-  - **Star Commander** outfit activates automatically in Orchestrator Planner mode with a 360° Sailor-style spin transformation (`handoff_commander` / `handoff_executor`).
+  - **Star Commander** outfit activates automatically in Orchestrator Planner mode with a silky 60fps 3D orbiting starlight particle 360° transformation and Starlight Silhouette Weave across Commander & festival outfits (`handoff_commander` / `handoff_executor`).
   - **4 Complete Festival Outfits** included: Christmas, Spring Koi, Mid-Autumn, and Halloween — all 5 extra outfits include 6 personas × 8 core 18-frame strips (`bg`, `coding`, `compact`, `draw`, `goal`, `read`, `sew`, `think`), plus dedicated 18-frame strips for Halloween `celebrate`/`summon` and Star Commander `idle`/`sleepy`, 30/30 homomorphic festival `idle_blink` sprites, and smooth 18-frame `run`/`spin` & subagent clones with zero 2-frame hard cuts.
 - **15 Real Hook-Driven Animations (No Blind Loops)**
   - Driven directly by Antigravity lifecycle hooks (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) and live `/goal` session detection:

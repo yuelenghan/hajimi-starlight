@@ -419,7 +419,7 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
 
     const cols = Math.max(1, totalCols);
     const idx = Math.max(0, Math.min(cols - 1, frameIdx));
-    const inset = 0.25 / Math.max(1, img.naturalWidth);
+    const inset = 0.5 / Math.max(1, img.naturalWidth);
     const frameScale = (1.0 / cols) - inset * 2.0;
     const frameOffset = (idx / cols) + inset;
 

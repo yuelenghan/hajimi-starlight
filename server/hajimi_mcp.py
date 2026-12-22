@@ -27,6 +27,7 @@ DEFAULT_DATA_DIR = Path.home() / ".gemini/antigravity/plugin_data/hajimi-starlig
 APP_URI = "ui://hajimi-starlight/stage.html"
 
 sys.path.insert(0, str(PLUGIN_ROOT / "adapters"))
+import shared_io  # noqa: E402
 import telemetry  # noqa: E402
 
 
@@ -312,11 +313,46 @@ def _is_overlay_running() -> bool:
     return False
 
 
+def _has_other_mcp_server_running() -> bool:
+    """Return True if another hajimi_mcp.py process (App or CLI) is still running."""
+    my_pid = os.getpid()
+    try:
+        res = subprocess.run(
+            ["ps", "-axo", "pid=,args="],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode != 0:
+            return False
+        for line in res.stdout.splitlines():
+            if "hajimi_mcp.py" not in line:
+                continue
+            parts = line.strip().split(None, 1)
+            if len(parts) < 2:
+                continue
+            try:
+                pid = int(parts[0])
+            except ValueError:
+                continue
+            if pid > 1 and pid != my_pid:
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def _stop_owned_overlay() -> None:
     global _OVERLAY_PROC
     proc = _OVERLAY_PROC
     _OVERLAY_PROC = None
     if proc is None:
+        return
+    # Keep the shared overlay alive if the sibling host (App or CLI) still has an active MCP server
+    if _has_other_mcp_server_running():
         return
     try:
         if proc.poll() is None:
@@ -328,7 +364,8 @@ def _stop_owned_overlay() -> None:
     except Exception:
         pass
     try:
-        pid_file = DATA_DIR / "overlay.pid"
+        overlay_data_dir = DEFAULT_DATA_DIR if shared_io.is_cli_data_dir(DATA_DIR) else DATA_DIR
+        pid_file = overlay_data_dir / "overlay.pid"
         if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip() == str(proc.pid):
             pid_file.unlink(missing_ok=True)
     except Exception:
@@ -347,16 +384,17 @@ def _ensure_overlay_started() -> None:
     if _is_overlay_running():
         return
     try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        overlay_data_dir = DEFAULT_DATA_DIR if shared_io.is_cli_data_dir(DATA_DIR) else DATA_DIR
+        overlay_data_dir.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
-            [str(bin_path), f"--plugin-root={PLUGIN_ROOT}", f"--data-dir={DATA_DIR}", f"--owner-pid={os.getpid()}"],
+            [str(bin_path), f"--plugin-root={PLUGIN_ROOT}", f"--data-dir={overlay_data_dir}", f"--owner-pid={os.getpid()}"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         _OVERLAY_PROC = proc
         try:
-            (DATA_DIR / "overlay.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
+            (overlay_data_dir / "overlay.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
         except Exception:
             pass
         atexit.register(_stop_owned_overlay)
