@@ -1136,7 +1136,7 @@ def _pick_display_model(
         and sel.lower() not in {"none", "auto"}
         and selected_step > latest_planner_step >= -1
         and latest_planner_step >= 0
-        and hook_event == "Stop"
+        and hook_event in {"Stop", ""}
     ):
         return sel
     if _is_valid_concrete_model(hm):
@@ -1577,6 +1577,129 @@ def read_antigravity_theme() -> dict[str, Any]:
     }
 
 
+def _read_initial_context_head(tp: Path, cp_raw_step: int, limit: int) -> tuple[int, str]:
+    """Read the initial session PLANNER_RESPONSE input baseline from the start of transcript.jsonl."""
+    try:
+        with tp.open("rb") as f:
+            chunk = f.read(65536).decode("utf-8", errors="ignore")
+        cap = min(40000, int(limit * 0.15)) if limit > 0 else 40000
+        for line in chunk.splitlines():
+            if '"PLANNER_RESPONSE"' not in line or '"input_tokens"' not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(obj, dict) or str(obj.get("type") or "") != "PLANNER_RESPONSE":
+                continue
+            if "input_tokens" not in obj:
+                continue
+            first_model = str(obj.get("model") or "")
+            ostep = int(obj.get("step_index") or 0)
+            in_tok = int(obj.get("input_tokens") or 0) + int(obj.get("cache_read_tokens") or 0)
+            if not (cp_raw_step > 0 and ostep >= cp_raw_step) and ostep <= 5 and 0 < in_tok <= cap:
+                return in_tok, first_model
+            return 0, first_model
+    except Exception:
+        return 0, ""
+    return 0, ""
+
+
+_CONTEXT_METRICS_CACHE: dict[tuple[str, int, int, str, int], dict[str, Any]] = {}
+_CONTEXT_METRICS_CACHE_MAX = 64
+
+
+def _scan_transcript_tail(tp: Path, size: int, tail_bytes: int) -> dict[str, Any]:
+    with tp.open("rb") as f:
+        if size > tail_bytes:
+            f.seek(size - tail_bytes)
+        chunk = f.read().decode("utf-8", errors="ignore")
+    lines = chunk.splitlines()
+    if size > tail_bytes and lines:
+        lines = lines[1:]
+
+    latest_planner_usage: dict[str, Any] | None = None
+    latest_planner_step = 0
+    latest_planner_rev_idx = -1
+    latest_any_usage: dict[str, Any] | None = None
+    latest_any_step = 0
+    latest_any_rev_idx = -1
+    latest_non_cp_step = 0
+    latest_entry_type = ""
+    latest_entry_at = 0.0
+    latest_planner_has_tools: bool | None = None
+    latest_cp_obj: dict[str, Any] | None = None
+    latest_cp_raw_step = 0
+    latest_cp_step = 0
+    latest_cp_rev_idx = -1
+    latest_cp_status = ""
+    compacted_at = 0.0
+
+    for rev_idx, line in enumerate(reversed(lines)):
+        need_non_cp = latest_non_cp_step == 0
+        if '"input_tokens"' not in line and '"CHECKPOINT"' not in line:
+            if not need_non_cp or (
+                '"PLANNER_RESPONSE"' not in line
+                and '"GENERIC"' not in line
+                and '"USER_INPUT"' not in line
+            ):
+                continue
+        try:
+            obj = json.loads(line)
+            if not isinstance(obj, dict):
+                continue
+            otype = str(obj.get("type") or "")
+            ostep = int(obj.get("step_index") or 0)
+            if need_non_cp and otype in {"PLANNER_RESPONSE", "GENERIC", "USER_INPUT"} and ostep > 0:
+                latest_non_cp_step = ostep
+                latest_entry_type = otype
+                latest_entry_at = _parse_iso_timestamp(obj.get("created_at"))
+                if otype == "PLANNER_RESPONSE":
+                    tc = obj.get("tool_calls")
+                    latest_planner_has_tools = bool(isinstance(tc, list) and len(tc) > 0)
+            if latest_cp_obj is None and otype == "CHECKPOINT":
+                latest_cp_obj = obj
+                latest_cp_raw_step = ostep
+                latest_cp_step = ostep or 1
+                latest_cp_rev_idx = rev_idx
+                latest_cp_status = str(obj.get("status") or "").upper()
+                ts = _parse_iso_timestamp(obj.get("created_at"))
+                if ts > 0:
+                    compacted_at = ts
+            if "input_tokens" in obj and otype != "CHECKPOINT":
+                if latest_any_usage is None:
+                    latest_any_usage = obj
+                    latest_any_step = ostep
+                    latest_any_rev_idx = rev_idx
+                if latest_planner_usage is None and otype == "PLANNER_RESPONSE":
+                    latest_planner_usage = obj
+                    latest_planner_step = ostep
+                    latest_planner_rev_idx = rev_idx
+            if latest_planner_usage is not None and latest_cp_obj is not None and latest_non_cp_step > 0:
+                break
+        except Exception:
+            continue
+
+    return {
+        "latest_planner_usage": latest_planner_usage,
+        "latest_planner_step": latest_planner_step,
+        "latest_planner_rev_idx": latest_planner_rev_idx,
+        "latest_any_usage": latest_any_usage,
+        "latest_any_step": latest_any_step,
+        "latest_any_rev_idx": latest_any_rev_idx,
+        "latest_non_cp_step": latest_non_cp_step,
+        "latest_entry_type": latest_entry_type,
+        "latest_entry_at": latest_entry_at,
+        "latest_planner_has_tools": latest_planner_has_tools,
+        "latest_cp_obj": latest_cp_obj,
+        "latest_cp_raw_step": latest_cp_raw_step,
+        "latest_cp_step": latest_cp_step,
+        "latest_cp_rev_idx": latest_cp_rev_idx,
+        "latest_cp_status": latest_cp_status,
+        "compacted_at": compacted_at,
+    }
+
+
 def read_context_metrics(
     hook_state: dict[str, Any], config: dict[str, Any], brain_dir: Path | None = None
 ) -> dict[str, Any]:
@@ -1602,66 +1725,127 @@ def read_context_metrics(
         }
 
     try:
-        # Read tail (up to 128 KiB) to stay ultra-fast on long sessions
-        size = tp.stat().st_size
-        with tp.open("rb") as f:
-            if size > 131072:
-                f.seek(size - 131072)
-            chunk = f.read().decode("utf-8", errors="ignore")
-        lines = chunk.splitlines()
-        latest_planner_usage: dict[str, Any] | None = None
-        latest_any_usage: dict[str, Any] | None = None
-        latest_non_cp_step = 0
-        latest_entry_type = ""
-        latest_entry_at = 0.0
-        latest_planner_has_tools: bool | None = None
-        latest_cp_step = 0
-        latest_cp_status = ""
-        compacted_at = 0.0
+        st = tp.stat()
+        size = int(st.st_size)
+        mtime_ns = int(st.st_mtime_ns)
+        cache_key = (
+            str(tp),
+            size,
+            mtime_ns,
+            str(hook_state.get("modelName") or ""),
+            int(config.get("contextLimitTokens") or 0),
+        )
         now = time.time()
-        for line in reversed(lines):
-            need_non_cp = latest_non_cp_step == 0
-            if '"input_tokens"' not in line and '"CHECKPOINT"' not in line:
-                if not need_non_cp or (
-                    '"PLANNER_RESPONSE"' not in line
-                    and '"GENERIC"' not in line
-                    and '"USER_INPUT"' not in line
-                ):
-                    continue
-            try:
-                obj = json.loads(line)
-                if not isinstance(obj, dict):
-                    continue
-                otype = str(obj.get("type") or "")
-                ostep = int(obj.get("step_index") or 0)
-                if need_non_cp and otype in {"PLANNER_RESPONSE", "GENERIC", "USER_INPUT"} and ostep > 0:
-                    latest_non_cp_step = ostep
-                    latest_entry_type = otype
-                    latest_entry_at = _parse_iso_timestamp(obj.get("created_at"))
-                    if otype == "PLANNER_RESPONSE":
-                        tc = obj.get("tool_calls")
-                        latest_planner_has_tools = bool(isinstance(tc, list) and len(tc) > 0)
-                if latest_cp_step == 0 and otype == "CHECKPOINT":
-                    latest_cp_step = ostep or 1
-                    latest_cp_status = str(obj.get("status") or "").upper()
-                    ts = _parse_iso_timestamp(obj.get("created_at"))
-                    if ts > 0:
-                        compacted_at = ts
-                if "input_tokens" in obj:
-                    if latest_any_usage is None:
-                        latest_any_usage = obj
-                    if latest_planner_usage is None and otype == "PLANNER_RESPONSE":
-                        latest_planner_usage = obj
-                if latest_planner_usage is not None and latest_cp_step > 0 and latest_non_cp_step > 0:
-                    break
-            except Exception:
-                continue
+        cached = _CONTEXT_METRICS_CACHE.get(cache_key)
+        if cached is not None:
+            res = dict(cached)
+            c_at = float(res.get("compactedAt") or 0.0)
+            res["compactAgeSeconds"] = round(max(0.0, now - c_at), 1) if c_at > 0 else None
+            return res
+
+        # Read tail (up to 128 KiB), expanding to 1 MiB if a giant single tool output truncated all usage lines
+        scan = _scan_transcript_tail(tp, size, 131072)
+        cp_obj_probe = scan["latest_cp_obj"]
+        cp_out_probe = int(cp_obj_probe.get("output_tokens") or 0) if cp_obj_probe is not None else 0
+        cp_done_probe = bool(
+            cp_obj_probe is not None
+            and (scan["latest_cp_status"] == "DONE" or (scan["latest_cp_status"] == "" and cp_out_probe > 0))
+        )
+        if (
+            scan["latest_planner_usage"] is None
+            and scan["latest_any_usage"] is None
+            and not cp_done_probe
+            and size > 131072
+        ):
+            scan = _scan_transcript_tail(tp, size, 1048576)
+
+        latest_planner_usage = scan["latest_planner_usage"]
+        latest_planner_step = scan["latest_planner_step"]
+        latest_planner_rev_idx = scan["latest_planner_rev_idx"]
+        latest_any_usage = scan["latest_any_usage"]
+        latest_any_step = scan["latest_any_step"]
+        latest_any_rev_idx = scan["latest_any_rev_idx"]
+        latest_non_cp_step = scan["latest_non_cp_step"]
+        latest_entry_type = scan["latest_entry_type"]
+        latest_entry_at = scan["latest_entry_at"]
+        latest_planner_has_tools = scan["latest_planner_has_tools"]
+        latest_cp_obj = scan["latest_cp_obj"]
+        latest_cp_raw_step = scan["latest_cp_raw_step"]
+        latest_cp_step = scan["latest_cp_step"]
+        latest_cp_rev_idx = scan["latest_cp_rev_idx"]
+        latest_cp_status = scan["latest_cp_status"]
+        compacted_at = scan["compacted_at"]
 
         compact_age = round(max(0.0, now - compacted_at), 1) if compacted_at > 0 else None
         has_after_cp = bool(latest_cp_step > 0 and latest_non_cp_step > latest_cp_step)
-        latest_usage = latest_planner_usage or latest_any_usage
-        if not latest_usage:
-            return {
+        if latest_planner_usage is not None:
+            latest_usage = latest_planner_usage
+            latest_usage_step = latest_planner_step
+            latest_usage_rev_idx = latest_planner_rev_idx
+        else:
+            latest_usage = latest_any_usage
+            latest_usage_step = latest_any_step
+            latest_usage_rev_idx = latest_any_rev_idx
+
+        if latest_usage is None or latest_cp_obj is None:
+            usage_after_cp = False
+        elif latest_usage_step > 0 and latest_cp_raw_step > 0:
+            usage_after_cp = latest_usage_step > latest_cp_raw_step
+        else:
+            usage_after_cp = latest_usage_rev_idx < latest_cp_rev_idx
+
+        cp_out_raw = int(latest_cp_obj.get("output_tokens") or 0) if latest_cp_obj is not None else 0
+        cp_is_completed = bool(
+            latest_cp_obj is not None
+            and (latest_cp_status == "DONE" or (latest_cp_status == "" and cp_out_raw > 0))
+        )
+        if cp_is_completed and not usage_after_cp and latest_cp_obj is not None:
+            summary_tok = cp_out_raw if cp_out_raw > 0 else max(0, len(str(latest_cp_obj.get("content") or "")) // 4)
+            model = str(
+                latest_cp_obj.get("model")
+                or (latest_usage.get("model") if latest_usage else "")
+                or hook_state.get("modelName")
+                or ""
+            )
+            limit, is_ref = _infer_context_limit(model, config)
+            baseline_tok, head_model = _read_initial_context_head(tp, latest_cp_raw_step, limit)
+            if not model and head_model:
+                model = head_model
+                limit, is_ref = _infer_context_limit(model, config)
+                if limit > 0 and baseline_tok > min(40000, int(limit * 0.15)):
+                    baseline_tok = 0
+            input_tok = baseline_tok
+            cache_tok = 0
+            output_tok = summary_tok
+            used = input_tok + cache_tok + output_tok
+            ratio = round(min(1.0, used / limit), 4) if limit > 0 else 0.0
+            result = {
+                "available": True,
+                "usedTokens": used,
+                "inputTokens": input_tok,
+                "cacheReadTokens": cache_tok,
+                "outputTokens": output_tok,
+                "limitTokens": limit,
+                "usedRatio": ratio,
+                "model": model,
+                "updatedAt": str(latest_cp_obj.get("created_at") or ""),
+                "source": (
+                    "transcript.jsonl (post-compact, ref limit)"
+                    if is_ref
+                    else "transcript.jsonl (post-compact, custom limit)"
+                ),
+                "isReferenceLimit": is_ref,
+                "compactedAt": round(compacted_at, 3),
+                "compactAgeSeconds": compact_age,
+                "checkpointStep": latest_cp_step,
+                "checkpointStatus": latest_cp_status,
+                "hasStepAfterCheckpoint": has_after_cp,
+                "latestEntryType": latest_entry_type,
+                "latestEntryAt": round(latest_entry_at, 3),
+                "latestPlannerHasTools": latest_planner_has_tools,
+            }
+        elif not latest_usage:
+            result = {
                 "available": False,
                 "usedTokens": 0,
                 "limitTokens": 0,
@@ -1674,37 +1858,45 @@ def read_context_metrics(
                 "checkpointStep": latest_cp_step,
                 "checkpointStatus": latest_cp_status,
                 "hasStepAfterCheckpoint": has_after_cp,
+                "latestEntryType": latest_entry_type,
+                "latestEntryAt": round(latest_entry_at, 3),
+                "latestPlannerHasTools": latest_planner_has_tools,
+            }
+        else:
+            input_tok = int(latest_usage.get("input_tokens") or 0)
+            cache_tok = int(latest_usage.get("cache_read_tokens") or 0)
+            output_tok = int(latest_usage.get("output_tokens") or 0)
+            used = input_tok + cache_tok + output_tok
+            model = str(latest_usage.get("model") or hook_state.get("modelName") or "")
+            limit, is_ref = _infer_context_limit(model, config)
+            ratio = round(min(1.0, used / limit), 4) if limit > 0 else 0.0
+            result = {
+                "available": True,
+                "usedTokens": used,
+                "inputTokens": input_tok,
+                "cacheReadTokens": cache_tok,
+                "outputTokens": output_tok,
+                "limitTokens": limit,
+                "usedRatio": ratio,
+                "model": model,
+                "updatedAt": str(latest_usage.get("created_at") or ""),
+                "source": "transcript.jsonl (ref limit)" if is_ref else "transcript.jsonl (custom limit)",
+                "isReferenceLimit": is_ref,
+                "compactedAt": round(compacted_at, 3),
+                "compactAgeSeconds": compact_age,
+                "checkpointStep": latest_cp_step,
+                "checkpointStatus": latest_cp_status,
+                "hasStepAfterCheckpoint": has_after_cp,
+                "latestEntryType": latest_entry_type,
+                "latestEntryAt": round(latest_entry_at, 3),
+                "latestPlannerHasTools": latest_planner_has_tools,
             }
 
-        input_tok = int(latest_usage.get("input_tokens") or 0)
-        cache_tok = int(latest_usage.get("cache_read_tokens") or 0)
-        output_tok = int(latest_usage.get("output_tokens") or 0)
-        used = input_tok + cache_tok + output_tok
-        model = str(latest_usage.get("model") or hook_state.get("modelName") or "")
-        limit, is_ref = _infer_context_limit(model, config)
-        ratio = round(min(1.0, used / limit), 4) if limit > 0 else 0.0
-
-        return {
-            "available": True,
-            "usedTokens": used,
-            "inputTokens": input_tok,
-            "cacheReadTokens": cache_tok,
-            "outputTokens": output_tok,
-            "limitTokens": limit,
-            "usedRatio": ratio,
-            "model": model,
-            "updatedAt": str(latest_usage.get("created_at") or ""),
-            "source": "transcript.jsonl (ref limit)" if is_ref else "transcript.jsonl (custom limit)",
-            "isReferenceLimit": is_ref,
-            "compactedAt": round(compacted_at, 3),
-            "compactAgeSeconds": compact_age,
-            "checkpointStep": latest_cp_step,
-            "checkpointStatus": latest_cp_status,
-            "hasStepAfterCheckpoint": has_after_cp,
-            "latestEntryType": latest_entry_type,
-            "latestEntryAt": round(latest_entry_at, 3),
-            "latestPlannerHasTools": latest_planner_has_tools,
-        }
+        if len(_CONTEXT_METRICS_CACHE) >= _CONTEXT_METRICS_CACHE_MAX:
+            oldest_key = next(iter(_CONTEXT_METRICS_CACHE))
+            _CONTEXT_METRICS_CACHE.pop(oldest_key, None)
+        _CONTEXT_METRICS_CACHE[cache_key] = dict(result)
+        return result
     except Exception as exc:
         return {
             "available": False,
@@ -1951,17 +2143,34 @@ def _pick_viewed_conversation(
     """Pick the conversation the user most recently opened/viewed in Antigravity."""
     max_lv = max((ann_map.get(c, (None, "", 0.0, False))[2] for c in sessions_map), default=0.0)
 
-    # Brand-new session fast-path before Antigravity flushes its annotation pbtxt
-    if max_lv > 0.0:
-        fresh_unannotated = [
-            c
-            for c, ent in sessions_map.items()
-            if ann_map.get(c, (None, "", 0.0, False))[2] <= 0.0
-            and float(ent.get("updatedAt") or 0.0) > max_lv
-            and 0.0 <= (now - float(ent.get("updatedAt") or 0.0)) <= 15.0
-        ]
+    vf_path = ddir / VIEW_FOCUS_CACHE_NAME
+    vf = load_json(vf_path)
+    prev_cid = str(vf.get("cid") or "")
+    prev_lv = float(vf.get("lv") or 0.0)
+    prev_tied_list = vf.get("tied")
+    prev_tied = set(prev_tied_list) if isinstance(prev_tied_list, list) else set()
+    user_clicked_annotated = max_lv > 0.0 and prev_lv > 0.0 and (max_lv > prev_lv + 0.002)
+
+    # Brand-new session fast-path before Antigravity flushes its annotation pbtxt.
+    # Only SessionStart or a freshly created session (createdAt) qualifies; background
+    # PreToolUse/PostToolUse updatedAt ticks must never hijack user click focus.
+    if max_lv > 0.0 and not user_clicked_annotated:
+        fresh_unannotated = []
+        for c, ent in sessions_map.items():
+            if ann_map.get(c, (None, "", 0.0, False))[2] > 0.0:
+                continue
+            ev = str(ent.get("event") or "")
+            upd = float(ent.get("updatedAt") or 0.0)
+            cr = float(ent.get("createdAt") or 0.0)
+            is_fresh_start = ev == "SessionStart" and upd > max_lv and 0.0 <= (now - upd) <= 10.0
+            is_fresh_created = cr > max_lv and 0.0 <= (now - cr) <= 5.0
+            if is_fresh_start or is_fresh_created:
+                fresh_unannotated.append(c)
         if fresh_unannotated:
-            return max(fresh_unannotated, key=lambda c: float(sessions_map[c].get("updatedAt") or 0.0))
+            return max(
+                fresh_unannotated,
+                key=lambda c: float(sessions_map[c].get("createdAt") or sessions_map[c].get("updatedAt") or 0.0),
+            )
 
     if max_lv <= 0.0:
         return max(sessions_map.items(), key=lambda kv: float(kv[1].get("updatedAt") or 0.0))[0]
@@ -1972,13 +2181,6 @@ def _pick_viewed_conversation(
         if ann_map.get(c, (None, "", 0.0, False))[2] > 0.0
         and (max_lv - ann_map[c][2]) <= 0.002
     ]
-
-    vf_path = ddir / VIEW_FOCUS_CACHE_NAME
-    vf = load_json(vf_path)
-    prev_cid = str(vf.get("cid") or "")
-    prev_lv = float(vf.get("lv") or 0.0)
-    prev_tied_list = vf.get("tied")
-    prev_tied = set(prev_tied_list) if isinstance(prev_tied_list, list) else set()
 
     def _best_tie(cands: list[str]) -> str:
         return max(
@@ -2057,9 +2259,10 @@ def _collect_host_candidates(
 
     # Scan recent annotations so opening an older conversation outside state.json's window still auto-follows it.
     if scan_annotations:
+        known_subs_map = raw_state_file.get("subagents") if isinstance(raw_state_file.get("subagents"), dict) else {}
         max_sess_lv = max((v[2] for v in ann_map.values()), default=0.0)
         for ext_cid, ext_pe, ext_title, ext_lv, ext_arch, ext_mt in _scan_recent_annotations(
-            annotations_dir=ann_dir, limit=12
+            annotations_dir=ann_dir, limit=24
         ):
             if ext_arch or ext_cid in sessions_map or ext_lv <= 0.0:
                 continue
@@ -2076,9 +2279,21 @@ def _collect_host_candidates(
                 sessions_map[ext_cid] = {
                     "conversationId": ext_cid,
                     "state": "idle",
+                    "event": "",
                     "title": ext_title,
                     "transcriptPath": str(s_tp),
                     "updatedAt": tp_mtime,
+                }
+            elif s_tp is None and ext_cid not in known_subs_map and (max_sess_lv <= 0.0 or ext_lv >= max_sess_lv - 0.002):
+                ann_map[ext_cid] = (ext_pe, ext_title, ext_lv, ext_arch)
+                ann_mtime_map[ext_cid] = ext_mt
+                sessions_map[ext_cid] = {
+                    "conversationId": ext_cid,
+                    "state": "idle",
+                    "event": "",
+                    "title": ext_title,
+                    "transcriptPath": "",
+                    "updatedAt": ext_lv,
                 }
 
     live_locked_count = 0
@@ -2154,6 +2369,7 @@ def _choose_dual_host(
     app_info: dict[str, Any],
     cli_info: dict[str, Any],
     now: float,
+    preferred_host: str | None = None,
 ) -> dict[str, Any]:
     if focus == "cli":
         return cli_info if cli_info["hasSession"] else app_info
@@ -2161,6 +2377,25 @@ def _choose_dual_host(
         if app_info["hasSession"]:
             return app_info
         return cli_info if cli_info["liveLockedCount"] > 0 else app_info
+
+    # focus == "auto" with explicit last-focused host memory (e.g. alwaysOnTop user switched to a browser)
+    if preferred_host in {"app", "cli"}:
+        pref = app_info if preferred_host == "app" else cli_info
+        other = cli_info if preferred_host == "app" else app_info
+        if pref["hasSession"]:
+            pref_state = str((pref.get("activeRaw") or {}).get("state") or "idle")
+            other_state = str((other.get("activeRaw") or {}).get("state") or "idle")
+            pref_idle = (
+                pref_state not in IN_PROGRESS_WORK_STATES
+                or (now - float(pref.get("activeUpdatedAt") or 0.0)) > 15.0
+            )
+            other_fresh_active = (
+                bool(other["hasSession"])
+                and float(other.get("activeUpdatedAt") or 0.0) > 0.0
+                and 0.0 <= (now - float(other.get("activeUpdatedAt") or 0.0)) <= 3.0
+                and other_state in IN_PROGRESS_WORK_STATES
+            )
+            return other if (other_fresh_active and pref_idle) else pref
 
     # focus == "auto"
     if cli_info["liveLockedCount"] > 0 and not app_info["hasSession"]:
@@ -2190,6 +2425,7 @@ def build_snapshot(
     cli_presence_dir: Path | None = None,
     cli_brain_dir: Path | None = None,
     cli_pids: list[int] | None = None,
+    preferred_host: str | None = None,
 ) -> dict[str, Any]:
     now = time.time()
     ddir = data_dir or DEFAULT_DATA_DIR
@@ -2233,7 +2469,7 @@ def build_snapshot(
         else:
             app_info = _collect_host_candidates("app", app_ddir, app_ann, app_brain, None, now, scan_app)
             cli_info = _collect_host_candidates("cli", c_ddir, c_ann, c_brain, c_pres, now, scan_cli, cli_pids=cli_pids)
-            chosen = _choose_dual_host("auto", app_info, cli_info, now)
+            chosen = _choose_dual_host("auto", app_info, cli_info, now, preferred_host=preferred_host)
     else:
         single_kind = "cli" if is_cli_data_dir(ddir) else "app"
         single_home = derive_antigravity_home(ddir)
@@ -2283,6 +2519,29 @@ def build_snapshot(
             hook_state["bubble"] = bubbles_map["idle"]
             hook_state["settleState"] = "sleepy"
             hook_state["settleAfterSeconds"] = round(max(1.0, 120.0 - hook_state["ageSeconds"]), 2)
+
+    # Reverse reconciliation for hookless synthesized entries (e.g. 7th+ session outside state.json window):
+    # restore real thinking/working state from a recently updated transcript tail.
+    entry_type = str(context.get("latestEntryType") or "")
+    entry_ts = float(context.get("latestEntryAt") or 0.0) or float(hook_state.get("updatedAt") or 0.0)
+    if (
+        hook_state["event"] == ""
+        and hook_state["effectiveState"] in {"idle", "sleepy"}
+        and entry_ts > 0.0
+        and 0.0 <= (now - entry_ts) <= 180.0
+    ):
+        if entry_type == "USER_INPUT":
+            hook_state["effectiveState"] = "thinking"
+            hook_state["actionLabel"] = "思考中" if is_zh else "Thinking"
+            hook_state["bubble"] = bubbles_map["thinking"]
+            hook_state["settleState"] = ""
+            hook_state["settleAfterSeconds"] = 0.0
+        elif entry_type == "PLANNER_RESPONSE" and context.get("latestPlannerHasTools") is True:
+            hook_state["effectiveState"] = "working"
+            hook_state["actionLabel"] = "处理中" if is_zh else "Working"
+            hook_state["bubble"] = bubbles_map["working"]
+            hook_state["settleState"] = ""
+            hook_state["settleAfterSeconds"] = 0.0
 
     # Cached read-only lookup of user's explicit Model Selection & live Orchestrator phase from transcript.jsonl + annotations
     model_cache_path = cache_dir / MODEL_CACHE_NAME
@@ -2604,6 +2863,9 @@ def handle_serve_request(ddir: Path, req: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"unknown cmd: {cmd}")
     raw_host = req.get("host")
     host_focus = str(raw_host).strip().lower() if isinstance(raw_host, str) and raw_host.strip() else None
+    raw_last = req.get("lastHost")
+    last_host = str(raw_last).strip().lower() if isinstance(raw_last, str) and raw_last.strip() else None
+    preferred_host = last_host if last_host in {"app", "cli"} else None
     raw_pids = req.get("cliPids")
     cli_pids = (
         [int(p) for p in raw_pids if isinstance(p, (int, float)) and int(p) > 0]
@@ -2615,6 +2877,7 @@ def handle_serve_request(ddir: Path, req: dict[str, Any]) -> dict[str, Any]:
         force_refresh_quota=force_refresh,
         host_focus=host_focus,
         cli_pids=cli_pids,
+        preferred_host=preferred_host,
     )
 
 

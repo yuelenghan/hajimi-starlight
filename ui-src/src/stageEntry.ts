@@ -379,7 +379,7 @@ const pet = createPetWidget(document.getElementById('petMount')!, {
   },
   onToggleAlwaysOnTop: (alwaysOnTop) => syncAlwaysOnTopToServer(alwaysOnTop),
   onRefreshQuota: () => {
-    void refresh(true);
+    void triggerQuotaRefresh();
   },
   onInteract: (action) => {
     const curAff = Number(affEl.textContent);
@@ -445,6 +445,7 @@ const modelTag = document.getElementById('modelTag')!;
 const btnLangToggle = document.getElementById('btnLangToggle') as HTMLButtonElement;
 const btnAlwaysOnTop = document.getElementById('btnAlwaysOnTop') as HTMLButtonElement;
 const btnThemeToggle = document.getElementById('btnThemeToggle') as HTMLButtonElement;
+const patBtn = document.getElementById('btnPat') as HTMLButtonElement;
 const patBtnText = document.getElementById('patBtnText')!;
 const btnRefresh = document.getElementById('btnRefresh') as HTMLButtonElement;
 const hintLine = document.getElementById('hintLine')!;
@@ -1278,24 +1279,20 @@ function galleryTickStep(now: number): void {
       const tierScale = speedMap[item.persona] ?? (tCfg.tier === 'turbo' ? 0.70 : (tCfg.tier === 'titan' ? 1.30 : 1.12));
       const keys = crispStageKeyframes(strip.cols);
       if (keys.length >= 15) {
-        if (item.stripAction === 'sleepy' || item.stripAction === 'think') {
-          const basePp = item.stripAction === 'sleepy' ? 3600 : 3760;
-          const ppMs = Math.round(basePp * Math.min(1.25, Math.max(0.75, tierScale)));
-          const p = (elapsed % ppMs) / ppMs;
-          const tri = 1 - Math.abs(2 * p - 1);
-          drawGalleryStrip(item, strip, tri, false);
-        } else {
-          const baseMs = item.stripAction === 'idle' ? 2500
+        const effScale = (item.stripAction === 'idle' || item.stripAction === 'sleepy' || item.stripAction === 'think')
+          ? Math.min(1.25, Math.max(0.88, tierScale))
+          : tierScale;
+        const baseMs = item.stripAction === 'sleepy' ? 2800
+          : item.stripAction === 'idle' ? 2500
             : item.stripAction === 'think' ? 2350
               : item.stripAction === 'read' ? 2100
                 : item.stripAction === 'draw' ? 2100
                   : item.stripAction === 'compact' ? 1950
                     : item.stripAction === 'coding' ? 1650
                       : item.stripAction === 'sew' ? 1750 : 1950;
-          const cyclicMs = Math.round(baseMs * tierScale);
-          const phase = (elapsed % cyclicMs) / cyclicMs;
-          drawGalleryStrip(item, strip, phase, true);
-        }
+        const cyclicMs = Math.round(baseMs * effScale);
+        const phase = (elapsed % cyclicMs) / cyclicMs;
+        drawGalleryStrip(item, strip, phase, true);
       } else if (keys.length >= 12) {
         const baseMs = item.stripAction === 'sew' ? 880 : item.stripAction === 'coding' ? 920 : item.stripAction === 'bg' ? 1080 : 1020;
         const cyclicMs = Math.round(baseMs * tierScale);
@@ -1341,12 +1338,33 @@ function stopGalleryTicker(): void {
   }
 }
 
+let stagePollTimer: number | null = null;
+const STAGE_POLL_INTERVAL_MS = 1250;
+
+function startStagePoller(): void {
+  if (stagePollTimer !== null || document.hidden || !canCallTools) return;
+  stagePollTimer = window.setInterval(() => {
+    if (!document.hidden && canCallTools) void poll();
+  }, STAGE_POLL_INTERVAL_MS);
+}
+
+function stopStagePoller(): void {
+  if (stagePollTimer !== null) {
+    window.clearInterval(stagePollTimer);
+    stagePollTimer = null;
+  }
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopGalleryTicker();
+    stopStagePoller();
   } else {
     startGalleryTicker();
-    if (canCallTools) void poll();
+    if (canCallTools) {
+      void poll();
+      startStagePoller();
+    }
   }
 });
 
@@ -1415,6 +1433,7 @@ function renderKpisAndHistory(snap: TelemetrySnapshot): void {
   if (items.length === 0) {
     histList.innerHTML = `<li class="empty">${esc(st.historyEmpty)}</li>`;
   } else {
+    const isClaudeSession = snap.personaId === 'opus' || snap.personaId === 'sonnet';
     histList.innerHTML = items
       .map((it) => {
         const d = new Date(it.ts * 1000);
@@ -1422,7 +1441,8 @@ function renderKpisAndHistory(snap: TelemetrySnapshot): void {
         const m = (it.state in MOOD_LABELS ? it.state : 'idle') as PetMood;
         const c = MOOD_LABELS[m].color;
         const tool = it.toolName ? ` <span class="h-tool">${esc(it.toolName)}</span>` : '';
-        const text = (it.toolName && tLabels[it.toolName]) || mMap[m]?.bubble || mMap[m]?.label || it.bubble;
+        const rawText = (it.toolName && tLabels[it.toolName]) || mMap[m]?.bubble || mMap[m]?.label || it.bubble;
+        const text = isClaudeSession ? rawText.replace(/✦/g, '✳').replace(/🐾/g, '✳') : rawText;
         return `<li><i style="background:${c}"></i><span>${esc(text)}${tool}</span><time>${t}</time></li>`;
       })
       .join('');
@@ -1454,7 +1474,7 @@ function render(snap: TelemetrySnapshot): void {
   renderKpisAndHistory(snap);
 }
 
-document.getElementById('btnPat')!.addEventListener('click', () => {
+patBtn.addEventListener('click', () => {
   const isClaude = previewPersona === 'opus' || previewPersona === 'sonnet'
     || (!previewPersona && (latestSnap?.personaId === 'opus' || latestSnap?.personaId === 'sonnet'));
   const isZh = currentLang === 'zh';
@@ -1481,17 +1501,21 @@ document.getElementById('btnPat')!.addEventListener('click', () => {
     .catch(() => {});
 });
 
-btnRefresh.addEventListener('click', () => {
+async function triggerQuotaRefresh(): Promise<void> {
   if (!canCallTools) return;
   btnRefresh.textContent = currentLang === 'zh' ? '↻ 刷新中…' : '↻ Refreshing…';
-  void app
-    .callServerTool({ name: 'refresh_hajimi_quota', arguments: {} })
-    .then((res) => {
-      if (res?.structuredContent) render(res.structuredContent as unknown as TelemetrySnapshot);
-    })
-    .finally(() => {
-      btnRefresh.textContent = STAGE_I18N[currentLang].refreshBtn;
-    });
+  try {
+    const res = await app.callServerTool({ name: 'refresh_hajimi_quota', arguments: {} });
+    if (res?.structuredContent) render(res.structuredContent as unknown as TelemetrySnapshot);
+  } catch {
+    // ignore transient quota refresh failure
+  } finally {
+    btnRefresh.textContent = STAGE_I18N[currentLang].refreshBtn;
+  }
+}
+
+btnRefresh.addEventListener('click', () => {
+  void triggerQuotaRefresh();
 });
 
 applyStageLang();
@@ -1553,6 +1577,7 @@ async function poll(): Promise<void> {
       }
       startGalleryTicker();
       await poll();
+      startStagePoller();
       window.addEventListener('focus', () => void poll());
     }
   } catch {

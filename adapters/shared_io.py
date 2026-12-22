@@ -170,7 +170,7 @@ def read_annotation_full(
 
 
 def scan_recent_annotations(
-    annotations_dir: Path | None = None, limit: int = 12
+    annotations_dir: Path | None = None, limit: int = 24
 ) -> list[tuple[str, bool | None, str, float, bool, int]]:
     """Return up to `limit` most recently modified annotation pbtxt entries."""
     ann_root = annotations_dir if annotations_dir is not None else DEFAULT_ANNOTATIONS_DIR

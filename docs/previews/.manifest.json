@@ -1,61 +1,61 @@
 {
   "previews": {
     "action-bg.gif": {
-      "sha256": "bff27893b3f833b66c9e7fef732b6bbb8d7b1d1fa83078fd5e42a7426a87ef4a",
+      "sha256": "fc8c14e0ea9eaeba4679ce409036842026041a5b70bd8e342bb8601f19591991",
       "sources": [
         "assets/pet/strips/helium/bg.webp"
       ]
     },
     "action-celebrate.gif": {
-      "sha256": "40622617db5bfe9f27e3aeb59735de26113fd74e349268cd0254031351a80fc3",
+      "sha256": "ab346f584779e2516d962f03b48e68dd5cd57c96d8b0b4033e445dbf69a3528b",
       "sources": [
         "assets/pet/strips/helium/celebrate.webp"
       ]
     },
     "action-coding.gif": {
-      "sha256": "db5eb98325ae60e4e1b4b99e69ed9800e2f7a9a0d7ce36e2c9f7cb849d79d658",
+      "sha256": "de71dc1da3224b8fdf8bc23aa90740317a7d74d9bd0bd70388c65b83b0fbfe11",
       "sources": [
         "assets/pet/strips/helium/coding.webp"
       ]
     },
     "action-compact.gif": {
-      "sha256": "e03146b5c8c00652f0cbdf0389224b1d37bb2d90f9d7a34e14370e1edb501070",
+      "sha256": "c1b342d3f58cfdb7c403416ab255e7c61ad9356810e991c88a257b999ba6c691",
       "sources": [
         "assets/pet/strips/neon/compact.webp"
       ]
     },
     "action-draw.gif": {
-      "sha256": "5fd46416d5cb2c3ca67796a41ccdd7ca490fbc1f8f0444117b765d306e6ee7ca",
+      "sha256": "bb9141bb400add54da97d96796123b071fa4df86a7b51f41912df920734efe5a",
       "sources": [
         "assets/pet/strips/neon/draw.webp"
       ]
     },
     "action-goal.gif": {
-      "sha256": "4862b78db8c6d56b32711d2674dd731efb43d2b28ac59f4057c03ebe990f265e",
+      "sha256": "da744ab0d6e9d708bc408b7f09f6db3195ab9cd39abf34bbe7506b521a7f9325",
       "sources": [
         "assets/pet/strips/neon/goal.webp"
       ]
     },
     "action-read.gif": {
-      "sha256": "9346bdbd68a35f963b8dd26cb5da59b9f561afb3d39eb1bee5cd3ae2a6af30c1",
+      "sha256": "45c5bb3b708566eddedc7121be57194c242bac5d07a6d89365c069c95aaa0a3e",
       "sources": [
         "assets/pet/strips/neon/read.webp"
       ]
     },
     "action-sew.gif": {
-      "sha256": "ead4112cf4c17b3dde88a26f8e04c435393d4922fddc7f697dd4640b004888de",
+      "sha256": "1c17acf6162d9a5f27acd9ca796d5d8e894d1e062a07ea4570f2cbd7a712f557",
       "sources": [
         "assets/pet/strips/hydrogen/sew.webp"
       ]
     },
     "action-sonnet-coding.gif": {
-      "sha256": "bb75cfa391e31ff3008837d25a080934de3a55b167260ff0bee39458634e37fa",
+      "sha256": "3cc3adbd382e51f9aa401abdc8c6e0962f92e45a97bc95060d0b04c0363013b5",
       "sources": [
         "assets/pet/strips/sonnet/coding.webp"
       ]
     },
     "action-spin.gif": {
-      "sha256": "958db0504d3f3502ef9957ae73e4ce1652fdbc887d140b05745c8cc628854f90",
+      "sha256": "cd9761b17e9bb122ad6043231ba5ba2473c640537a944cb5b804e0c76c2456e3",
       "sources": [
         "ui-src/src/handoffFx.ts",
         "assets/pet/strips/neon/spin.webp",
@@ -64,83 +64,83 @@
       ]
     },
     "action-summon.gif": {
-      "sha256": "6ac7291460d462fa2632fad623186d77d29f4306ab4d3bc027c85c1fea4615f6",
+      "sha256": "056f283652db277ddf501bfa8d1277dcd0123bac0d4a081c537e4a38cf93e28c",
       "sources": [
         "assets/pet/strips/hydrogen/summon.webp"
       ]
     },
     "action-think.gif": {
-      "sha256": "ebcac397e4dfe19ec333100c85274ebe7aa596fdce2bcf07d2bc68c8a6fe7905",
+      "sha256": "6e65d849b8597981b5fc5029d8b85c9ec6735d6c997f657aaa486042ea51a08e",
       "sources": [
         "assets/pet/strips/carbon/think.webp"
       ]
     },
     "cast-carbon.gif": {
-      "sha256": "4f189a9a21ab9a5d87a34cb715fd4821fb97397b47ff7382818c208c14d47f64",
+      "sha256": "c632a42a880b5d2ae2779d3b5e0b30f4b1e0c82272f825674a7d2ca37c5ca066",
       "sources": [
         "assets/pet/strips/carbon/idle.webp"
       ]
     },
     "cast-helium.gif": {
-      "sha256": "c6bff7219dbca5524c429c8e61ab7ff8721fe7e6ac8a717e094338adf006d69c",
+      "sha256": "5981d592773d18e55adc639189a044db8467d66ac5fbbde28ba0452c67236bfc",
       "sources": [
         "assets/pet/strips/helium/idle.webp"
       ]
     },
     "cast-hydrogen.gif": {
-      "sha256": "97487406e09b11d0ff9697eee8981450a702d37e7f4cf56b65081ccedb105d37",
+      "sha256": "6fa26f0332df9ffd7bc2b8b32715db997e5b2be0a933746ea50cfc52f140ae9f",
       "sources": [
         "assets/pet/strips/hydrogen/idle.webp"
       ]
     },
     "cast-neon.gif": {
-      "sha256": "9f3c3ad75c84abaf048a6e6bb5b25539cf45224c92db608c411b384faf3f3990",
+      "sha256": "88702c75ed5c6dac96c17c4d1df54ab2071fc55baa3d43e130c3c19f2b1c93a9",
       "sources": [
         "assets/pet/strips/neon/idle.webp"
       ]
     },
     "cast-opus.gif": {
-      "sha256": "30985a61fe1cdf7ed59286f7ae114d89252399f8c0bb3117ac624a0656a35873",
+      "sha256": "5e631c98d0ac060a8204681a11efd4b8a32228e70a96603b995ee488c85989b1",
       "sources": [
         "assets/pet/strips/opus/idle.webp"
       ]
     },
     "cast-sonnet.gif": {
-      "sha256": "5b7905f5654f43f45b3004f709fbb89287e412358a64744c9767761a59b95a38",
+      "sha256": "b6f4096f0e4050ac0d04646d3e93cf1d109362db5e48a40d1090964d6cabb046",
       "sources": [
         "assets/pet/strips/sonnet/idle.webp"
       ]
     },
     "outfit-christmas.gif": {
-      "sha256": "ca828dd4c389ff562e69b69bba56b75d5825f037b7715a5bc0529777ce093613",
+      "sha256": "b9d213ac9df66ec074a2ed9975e27b9949eb08cfef5791641adf9722645360a0",
       "sources": [
         "assets/pet/strips/christmas/carbon/bg.webp"
       ]
     },
     "outfit-commander.gif": {
-      "sha256": "3cc8f923240ebe1cc836eb05025748e028699f01e522cab4c496ed0c80de421a",
+      "sha256": "ecf3f93d76b0403a2204030fb6e5a2fd96d89cca3f3e97dc9946eabeca548723",
       "sources": [
         "assets/pet/strips/commander/neon/sew.webp"
       ]
     },
     "outfit-halloween.gif": {
-      "sha256": "65abd1015475e30ffaad67f09cc8c6a02bdc9132d156c830e56a96abbf3bcc04",
+      "sha256": "887825445c2e8797934c4159a225793ae8809d12f18e1b17d726da65fd7ad573",
       "sources": [
         "assets/pet/strips/halloween/sonnet/draw.webp"
       ]
     },
     "outfit-midautumn.gif": {
-      "sha256": "cc82b288e51f5b936c57200c25c6122914bcb15a29637a5a1db870e11d751923",
+      "sha256": "b543b476fc400632b44f56f43fd9c968724a6c59ca5c0cf94587056a8794cd3c",
       "sources": [
         "assets/pet/strips/midautumn/opus/sew.webp"
       ]
     },
     "outfit-spring.gif": {
-      "sha256": "a917e3d3e141a5c39cbcb0d86e4bf444892534e3fe9afb5764bf7a143f87b06e",
+      "sha256": "321b3b1d5c0aeaabb72180e80648a87f8dc5258a3fe6f7b0d392fcd3206b30c9",
       "sources": [
         "assets/pet/strips/spring/helium/sew.webp"
       ]
     }
   },
-  "version": "2"
+  "version": "3"
 }

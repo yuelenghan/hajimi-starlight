@@ -2,16 +2,264 @@ import esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 
 // Load PET_SHARED_CSS directly from src/petView.ts
 const petCssMatch = fs.readFileSync('src/petView.ts', 'utf-8').match(/export const PET_SHARED_CSS = `([\s\S]*?)`;/);
-const sharedCss = petCssMatch ? petCssMatch[1] : '';
+if (!petCssMatch) {
+  throw new Error('Failed to extract PET_SHARED_CSS from src/petView.ts');
+}
+const sharedCss = petCssMatch[1];
+{
+  const opens = (sharedCss.match(/\{/g) || []).length;
+  const closes = (sharedCss.match(/\}/g) || []).length;
+  if (opens !== closes) {
+    throw new Error(`PET_SHARED_CSS brace mismatch: {=${opens}, }=${closes}`);
+  }
+}
+
+const KNOWN_GLOBALS = new Set([
+  // JS built-ins & keywords
+  'Infinity', 'NaN', 'undefined', 'globalThis',
+  'Object', 'Function', 'Boolean', 'Symbol', 'Error', 'AggregateError', 'EvalError',
+  'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError',
+  'Number', 'BigInt', 'Math', 'Date', 'String', 'RegExp', 'Array',
+  'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array',
+  'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView',
+  'JSON', 'Promise', 'Reflect', 'Proxy', 'Intl', 'FinalizationRegistry', 'WeakRef',
+  'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent',
+  'isFinite', 'isNaN', 'parseFloat', 'parseInt', 'eval', 'structuredClone', 'atob', 'btoa',
+  // Browser / DOM / WebGL globals
+  'window', 'document', 'self', 'top', 'parent', 'frames', 'navigator', 'location', 'history',
+  'screen', 'performance', 'console', 'crypto', 'localStorage', 'sessionStorage', 'indexedDB',
+  'fetch', 'Headers', 'Request', 'Response', 'URL', 'URLSearchParams', 'Blob', 'File', 'FileReader',
+  'FormData', 'AbortController', 'AbortSignal', 'Event', 'CustomEvent', 'MessageEvent', 'ErrorEvent',
+  'MouseEvent', 'PointerEvent', 'KeyboardEvent', 'TouchEvent', 'WheelEvent', 'MessageChannel', 'MessagePort',
+  'EventTarget', 'Node', 'Element', 'HTMLElement', 'SVGElement', 'Document', 'DocumentFragment',
+  'HTMLImageElement', 'HTMLCanvasElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLDivElement',
+  'HTMLSpanElement', 'SVGSVGElement', 'SVGGElement', 'SVGPathElement', 'Image', 'Audio',
+  'MutationObserver', 'ResizeObserver', 'IntersectionObserver', 'DOMParser', 'XMLSerializer',
+  'WebSocket', 'EventSource', 'TextEncoder', 'TextDecoder', 'ReadableStream', 'WritableStream',
+  'TransformStream', 'WebGLRenderingContext', 'WebGL2RenderingContext', 'CanvasRenderingContext2D',
+  'Path2D', 'CSS', 'DOMRect', 'DOMMatrix', 'AbortError',
+  'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'queueMicrotask',
+  'getComputedStyle', 'matchMedia', 'devicePixelRatio', 'innerWidth', 'innerHeight',
+  'alert', 'confirm', 'prompt', 'addEventListener', 'removeEventListener', 'dispatchEvent',
+  'webkit', 'chrome', 'module', 'exports', 'require', 'process', 'Buffer',
+  // Non-identifier JS keywords that may appear before `(`
+  'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'return', 'throw',
+  'typeof', 'void', 'delete', 'new', 'in', 'instanceof', 'of', 'await', 'yield', 'async',
+  'function', 'class', 'extends', 'super', 'this', 'true', 'false', 'null', 'try', 'catch',
+  'finally', 'break', 'continue', 'var', 'let', 'const', 'import', 'export', 'from', 'as',
+  'get', 'set', 'static', 'debugger', 'with',
+]);
+
+function stripCommentsAndStrings(src) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  const stack = []; // template literal brace depth stack
+  let prevNonWs = '';
+
+  const canStartRegex = () =>
+    !prevNonWs || '=([{,;:!&|?~+-*%^<>'.includes(prevNonWs) || /\b(return|throw|case|in|of|typeof|void|delete|new|else|do)$/.test(out.slice(-12));
+
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    // Line comment
+    if (ch === '/' && next === '/') {
+      while (i < n && src[i] !== '\n') i++;
+      continue;
+    }
+    // Block comment
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++;
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    // Single/double string
+    if (ch === "'" || ch === '"') {
+      const q = ch;
+      i++;
+      while (i < n) {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === q) { i++; break; }
+        i++;
+      }
+      out += ' "" ';
+      prevNonWs = '"';
+      continue;
+    }
+    // Template literal (preserve ${...} expressions)
+    if (ch === '`') {
+      i++;
+      out += ' "" ';
+      while (i < n) {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === '`') { i++; break; }
+        if (src[i] === '$' && src[i + 1] === '{') {
+          i += 2;
+          stack.push(0);
+          out += ' ( ';
+          prevNonWs = '(';
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    // Closing brace ending a template interpolation
+    if (ch === '}' && stack.length > 0 && stack[stack.length - 1] === 0) {
+      stack.pop();
+      i++;
+      out += ' ) ';
+      prevNonWs = ')';
+      while (i < n) {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === '`') { i++; break; }
+        if (src[i] === '$' && src[i + 1] === '{') {
+          i += 2;
+          stack.push(0);
+          out += ' ( ';
+          prevNonWs = '(';
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '{' && stack.length > 0) stack[stack.length - 1]++;
+    if (ch === '}' && stack.length > 0) stack[stack.length - 1]--;
+
+    // Regex literal
+    if (ch === '/' && next !== '/' && next !== '*' && canStartRegex()) {
+      let j = i + 1;
+      let inClass = false;
+      let valid = true;
+      while (j < n) {
+        const c = src[j];
+        if (c === '\\') { j += 2; continue; }
+        if (c === '\n' || c === '\r') { valid = false; break; }
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if (c === '/' && !inClass) { j++; break; }
+        j++;
+      }
+      if (valid && j > i + 1 && j <= n) {
+        while (j < n && /[a-z]/i.test(src[j])) j++;
+        out += ' /r/ ';
+        prevNonWs = '/';
+        i = j;
+        continue;
+      }
+    }
+
+    out += ch;
+    if (!/\s/.test(ch)) prevNonWs = ch;
+    i++;
+  }
+  return out;
+}
+
+function collectPatternBindings(pat, declared) {
+  const cleaned = pat.replace(/=[^,\[\]{}]*(?:(?:\([^)]*\)|\[[^\]]*\]|\{[^}]*\})[^,\[\]{}]*)*/g, ' ');
+  for (const m of cleaned.matchAll(/(?:^|[,{(\[\s])([A-Za-z_$][A-Za-z0-9_$]*)(?=\s*(?:[,}\])=]|$))/g)) {
+    const id = m[1];
+    if (!KNOWN_GLOBALS.has(id)) declared.add(id);
+  }
+}
+
+async function assertNoUndeclaredCalls(entryPoint, label) {
+  const unmin = (
+    await esbuild.build({
+      entryPoints: [entryPoint],
+      bundle: true,
+      format: 'iife',
+      target: ['es2020'],
+      minify: false,
+      write: false,
+    })
+  ).outputFiles[0].text;
+
+  // Validate syntax via vm.Script
+  new vm.Script(unmin, { filename: `${label}.bundle.js` });
+
+  const clean = stripCommentsAndStrings(unmin);
+  const declared = new Set();
+
+  // 1. var/let/const declarations
+  for (const m of clean.matchAll(/\b(?:var|let|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    declared.add(m[1]);
+  }
+  // 2. function/class declarations & named expressions
+  for (const m of clean.matchAll(/\b(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    declared.add(m[1]);
+  }
+  for (const m of clean.matchAll(/\bclass\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    declared.add(m[1]);
+  }
+  // 3. catch (err) bindings
+  for (const m of clean.matchAll(/\bcatch\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)/g)) {
+    declared.add(m[1]);
+  }
+  // 4. destructuring declarations: const/let/var { a, b: c } or [x, y]
+  for (const m of clean.matchAll(/\b(?:var|let|const)\s*(\{[^;{}]*\}|\[[^;\[\]]*\])/g)) {
+    collectPatternBindings(m[1], declared);
+  }
+  // 5. function / arrow / method parameter lists
+  for (const m of clean.matchAll(/\bfunction\s*\*?\s*[A-Za-z_$0-9]*\s*\(([^)]*)\)/g)) {
+    collectPatternBindings(m[1], declared);
+  }
+  for (const m of clean.matchAll(/\(([^()]*)\)\s*=>/g)) {
+    collectPatternBindings(m[1], declared);
+  }
+  for (const m of clean.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\s*=>/g)) {
+    declared.add(m[1]);
+  }
+  // 6. for (const/let/var x of/in ...)
+  for (const m of clean.matchAll(/\bfor\s*\(\s*(?:var|let|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    declared.add(m[1]);
+  }
+  // 7. class/object method names and their parameter lists (can appear followed by `(`)
+  for (const m of clean.matchAll(/(?:^|[,{};\s])(?:async\s+|get\s+|set\s+|static\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\(([^()]*)\)\s*\{/gm)) {
+    const name = m[1];
+    if (KNOWN_GLOBALS.has(name)) continue;
+    declared.add(name);
+    collectPatternBindings(m[2], declared);
+  }
+  // 8. multi-declarator var/let/const lists: `let a = 1, b = 2;`
+  for (const m of clean.matchAll(/\b(?:var|let|const)\s+([^;\n]+)/g)) {
+    for (const pm of m[1].matchAll(/(?:^|,)\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?==|,|$)/g)) {
+      declared.add(pm[1]);
+    }
+  }
+
+  // Scan bare function calls `ident(` not preceded by `.` or `?.`
+  const missing = new Set();
+  for (const m of clean.matchAll(/(?<![.\w$])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
+    const id = m[1];
+    if (KNOWN_GLOBALS.has(id) || declared.has(id)) continue;
+    const before = clean.slice(Math.max(0, m.index - 20), m.index);
+    if (/\?\.\s*$/.test(before) || /\.\s*$/.test(before)) continue;
+    missing.add(id);
+  }
+  if (missing.size > 0) {
+    throw new Error(`[build gate] Undeclared call(s) in ${label}: ${[...missing].sort().join(', ')}`);
+  }
+}
 
 const uiDir = process.env.HAJIMI_UI_OUT || path.resolve('..', 'ui');
 fs.mkdirSync(uiDir, { recursive: true });
 
 // 1. Bundle stage.html (Official MCP App aux_pane / global view)
+await assertNoUndeclaredCalls('src/stageEntry.ts', 'stageEntry');
 const stageJs = (
   await esbuild.build({
     entryPoints: ['src/stageEntry.ts'],
@@ -564,6 +812,7 @@ const stageHtml = `<!doctype html>
 fs.writeFileSync(path.join(uiDir, 'stage.html'), stageHtml, 'utf-8');
 
 // 2. Bundle overlay.html (Lightweight transparent macOS floating widget)
+await assertNoUndeclaredCalls('src/overlayEntry.ts', 'overlayEntry');
 const overlayJs = (
   await esbuild.build({
     entryPoints: ['src/overlayEntry.ts'],

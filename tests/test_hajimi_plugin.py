@@ -183,7 +183,7 @@ class TestThreeSecondAnimationFloorAndNoGhosting(unittest.TestCase):
             self.assertIn(tok, mesh_src)
         i18n_src = (REPO_ROOT / "ui-src/src/i18n.ts").read_text(encoding="utf-8")
         self.assertIn("export const PERSONA_MOOD_BUBBLES_I18N", i18n_src)
-        self.assertIn("localizedBubbleForMood(mood, snap.bubble || MOOD_LABELS[mood].bubble, snap.toolName || '', targetPersona)", pet_view)
+        self.assertIn("localizedBubbleForMood(mood, snap.bubble || MOOD_LABELS[mood].bubble, snap.toolName || '', targetPersona, false, nextConvId)", pet_view)
         stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
         self.assertIn("function crispStageKeyframes(cols: number): number[]", stage_entry)
         self.assertIn("const MAX_STAGE_STRIP_CACHE = 120;", stage_entry)
@@ -1631,6 +1631,652 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             self.assertIn('==="idle"?120:0', bundle, f"{bundle_name} missing settledSnap settleAfterSeconds")
             self.assertNotIn("12e4", bundle, f"{bundle_name} still contains nested 120s timer")
             self.assertNotIn("120_000", bundle, f"{bundle_name} still contains nested 120s timer")
+
+
+    def test_post_compact_context_metrics_completed_checkpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            ann_dir = root / "annotations"
+            data_dir.mkdir()
+            ann_dir.mkdir()
+            cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            tp_dir = root / "brain" / cid / ".system_generated/logs"
+            tp_dir.mkdir(parents=True)
+            tp = tp_dir / "transcript.jsonl"
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+            lines = [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-600),
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": 18603,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 120,
+                },
+                {
+                    "step_index": 602,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-10),
+                    "model": "gemini-helium-high",
+                    "input_tokens": 2388,
+                    "cache_read_tokens": 421402,
+                    "output_tokens": 420,
+                },
+                {
+                    "step_index": 603,
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "created_at": iso(-5),
+                    "content": "/compact",
+                },
+                {
+                    "step_index": 604,
+                    "type": "CHECKPOINT",
+                    "status": "DONE",
+                    "created_at": iso(-4),
+                    "input_tokens": 462727,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 4330,
+                    "content": "# Resuming from a compaction",
+                },
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+            ctx = telemetry.read_context_metrics(
+                {"transcriptPath": str(tp), "conversationId": cid, "modelName": "gemini-helium-high"},
+                {},
+            )
+            self.assertTrue(ctx["available"])
+            self.assertEqual(ctx["usedTokens"], 18603 + 4330)
+            self.assertEqual(ctx["inputTokens"], 18603)
+            self.assertEqual(ctx["cacheReadTokens"], 0)
+            self.assertEqual(ctx["outputTokens"], 4330)
+            self.assertLess(ctx["usedRatio"], 0.1)
+            self.assertIn("post-compact", ctx["source"])
+            self.assertEqual(ctx["checkpointStep"], 604)
+            self.assertEqual(ctx["checkpointStatus"], "DONE")
+            self.assertFalse(ctx["hasStepAfterCheckpoint"])
+
+            shared_io.atomic_write_json(
+                data_dir / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Gemini", "buckets": []}]},
+            )
+            shared_io.atomic_write_json(
+                data_dir / "state.json",
+                {
+                    "state": "idle",
+                    "event": "Stop",
+                    "conversationId": cid,
+                    "modelName": "gemini-helium-high",
+                    "transcriptPath": str(tp),
+                    "updatedAt": now - 10.0,
+                },
+            )
+            snap = telemetry.build_snapshot(data_dir=data_dir, annotations_dir=ann_dir)
+            self.assertFalse(snap["alerts"]["contextHigh"])
+            self.assertNotEqual(snap["mood"], "quota_warn")
+
+    def test_post_compact_context_metrics_user_input_waiting_for_planner(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            ann_dir = root / "annotations"
+            data_dir.mkdir()
+            ann_dir.mkdir()
+            cid = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+            tp_dir = root / "brain" / cid / ".system_generated/logs"
+            tp_dir.mkdir(parents=True)
+            tp = tp_dir / "transcript.jsonl"
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+            lines = [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-600),
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": 18603,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 100,
+                },
+                {
+                    "step_index": 602,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-15),
+                    "model": "gemini-helium-high",
+                    "input_tokens": 480000,
+                    "cache_read_tokens": 10000,
+                    "output_tokens": 500,
+                },
+                {
+                    "step_index": 604,
+                    "type": "CHECKPOINT",
+                    "status": "DONE",
+                    "created_at": iso(-8),
+                    "input_tokens": 490000,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 4330,
+                    "content": "# Summary",
+                },
+                {
+                    "step_index": 605,
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "created_at": iso(-2),
+                    "content": "continue",
+                },
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+            ctx = telemetry.read_context_metrics(
+                {"transcriptPath": str(tp), "conversationId": cid, "modelName": "gemini-helium-high"},
+                {},
+            )
+            self.assertTrue(ctx["available"])
+            self.assertEqual(ctx["usedTokens"], 22933)
+            self.assertTrue(ctx["hasStepAfterCheckpoint"])
+            self.assertIn("post-compact", ctx["source"])
+
+            shared_io.atomic_write_json(
+                data_dir / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Gemini", "buckets": []}]},
+            )
+            shared_io.atomic_write_json(
+                data_dir / "state.json",
+                {
+                    "state": "thinking",
+                    "event": "PreInvocation",
+                    "conversationId": cid,
+                    "modelName": "gemini-helium-high",
+                    "transcriptPath": str(tp),
+                    "updatedAt": now - 1.0,
+                },
+            )
+            snap = telemetry.build_snapshot(data_dir=data_dir, annotations_dir=ann_dir)
+            self.assertEqual(snap["context"]["usedTokens"], 22933)
+            self.assertNotEqual(snap["effectiveState"], "compacting")
+
+    def test_post_compact_context_metrics_followup_planner_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tp = Path(td) / "transcript.jsonl"
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+            lines = [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-600),
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": 18603,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 100,
+                },
+                {
+                    "step_index": 604,
+                    "type": "CHECKPOINT",
+                    "status": "DONE",
+                    "created_at": iso(-30),
+                    "input_tokens": 540547,
+                    "cache_read_tokens": 2156,
+                    "output_tokens": 6325,
+                    "content": "# Summary",
+                },
+                {
+                    "step_index": 606,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-5),
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": 12710,
+                    "cache_read_tokens": 16407,
+                    "output_tokens": 524,
+                },
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+            ctx = telemetry.read_context_metrics(
+                {"transcriptPath": str(tp), "conversationId": "c1", "modelName": "gemini-4-neon-high"},
+                {},
+            )
+            self.assertTrue(ctx["available"])
+            self.assertEqual(ctx["usedTokens"], 29641)
+            self.assertEqual(ctx["source"], "transcript.jsonl (ref limit)")
+
+    def test_post_compact_context_metrics_running_checkpoint_keeps_precompact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tp = Path(td) / "transcript.jsonl"
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+            lines = [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-600),
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": 18603,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 100,
+                },
+                {
+                    "step_index": 602,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-10),
+                    "model": "gemini-helium-high",
+                    "input_tokens": 2388,
+                    "cache_read_tokens": 421402,
+                    "output_tokens": 420,
+                },
+                {
+                    "step_index": 604,
+                    "type": "CHECKPOINT",
+                    "status": "RUNNING",
+                    "created_at": iso(-2),
+                    "input_tokens": 462727,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 0,
+                },
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+            ctx = telemetry.read_context_metrics(
+                {"transcriptPath": str(tp), "conversationId": "c2", "modelName": "gemini-helium-high"},
+                {},
+            )
+            self.assertTrue(ctx["available"])
+            self.assertEqual(ctx["usedTokens"], 424210)
+            self.assertEqual(ctx["checkpointStatus"], "RUNNING")
+
+    def test_post_compact_context_metrics_edge_cases_no_checkpoint_input_leak(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            # Case A: CHECKPOINT only in file (no PLANNER_RESPONSE at all)
+            tp_only_dir = Path(td) / "case_a"
+            tp_only_dir.mkdir()
+            tp_only = tp_only_dir / "transcript.jsonl"
+            tp_only.write_text(
+                json.dumps(
+                    {
+                        "step_index": 10,
+                        "type": "CHECKPOINT",
+                        "status": "DONE",
+                        "created_at": "2026-12-22T13:02:55Z",
+                        "input_tokens": 462727,
+                        "cache_read_tokens": 0,
+                        "output_tokens": 4330,
+                        "content": "# Summary",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ctx_a = telemetry.read_context_metrics(
+                {"transcriptPath": str(tp_only), "conversationId": "ca", "modelName": "gemini-4-neon-high"},
+                {},
+            )
+            self.assertTrue(ctx_a["available"])
+            self.assertEqual(ctx_a["usedTokens"], 4330)
+            self.assertEqual(ctx_a["inputTokens"], 0)
+
+            # Case B: High-token PLANNER_RESPONSE at step_index > 5 is not treated as baseline
+            tp_mid_dir = Path(td) / "case_b"
+            tp_mid_dir.mkdir()
+            tp_mid = tp_mid_dir / "transcript.jsonl"
+            tp_mid.write_text(
+                "\n".join(
+                    json.dumps(x)
+                    for x in [
+                        {
+                            "step_index": 40,
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "created_at": "2026-12-22T12:00:00Z",
+                            "model": "gemini-4-neon-high",
+                            "input_tokens": 12000,
+                            "cache_read_tokens": 0,
+                            "output_tokens": 100,
+                        },
+                        {
+                            "step_index": 50,
+                            "type": "CHECKPOINT",
+                            "status": "DONE",
+                            "created_at": "2026-12-22T13:00:00Z",
+                            "input_tokens": 400000,
+                            "cache_read_tokens": 0,
+                            "output_tokens": 3000,
+                        },
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ctx_b = telemetry.read_context_metrics(
+                {"transcriptPath": str(tp_mid), "conversationId": "cb", "modelName": "gemini-4-neon-high"},
+                {},
+            )
+            self.assertEqual(ctx_b["usedTokens"], 3000)
+            self.assertEqual(ctx_b["inputTokens"], 0)
+
+            # Case C: Missing output_tokens falls back to len(content) // 4, never input_tokens
+            tp_fb_dir = Path(td) / "case_c"
+            tp_fb_dir.mkdir()
+            tp_fb = tp_fb_dir / "transcript.jsonl"
+            content = "A" * 4000
+            tp_fb.write_text(
+                json.dumps(
+                    {
+                        "step_index": 12,
+                        "type": "CHECKPOINT",
+                        "status": "DONE",
+                        "created_at": "2026-12-22T13:02:55Z",
+                        "input_tokens": 462727,
+                        "content": content,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ctx_c = telemetry.read_context_metrics(
+                {"transcriptPath": str(tp_fb), "conversationId": "cc", "modelName": "gemini-4-neon-high"},
+                {},
+            )
+            self.assertEqual(ctx_c["usedTokens"], 1000)
+            self.assertEqual(ctx_c["outputTokens"], 1000)
+
+    def test_round2_animation_and_stage_runtime_fixes(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+        i18n_src = (REPO_ROOT / "ui-src/src/i18n.ts").read_text(encoding="utf-8")
+
+        # 1. Stage runtime ReferenceError fixes & scoped hcAffection binding
+        self.assertIn("const patBtn = document.getElementById('btnPat')", stage_entry)
+        self.assertNotIn("void refresh(true)", stage_entry)
+        self.assertIn("async function triggerQuotaRefresh()", stage_entry)
+        self.assertIn("const hcAffection = container.querySelector('#hcAffection')", pet_view)
+
+        # 2. Forward cyclic playback on closed 18f think/sleepy strips (zero reverse-time triangle ping-pong)
+        self.assertNotIn("const tri = 1 - Math.abs(2 * p - 1)", pet_view)
+        self.assertNotIn("const tri = 1 - Math.abs(2 * p - 1)", stage_entry)
+
+        # 3. Click/Bond interaction plays 18f greet/celebrate strips when available, and celebrate avoids double-jump stacking
+        flash_block = pet_view.split("function brieflyFlashHappyPose(", 1)[1].split("function triggerPetInteraction(", 1)[0]
+        self.assertIn("startSmoothClip(happyAction", flash_block)
+        cel_block = pet_view.split("function startCelebrateJump(", 1)[1].split("function startSummonPulse(", 1)[0]
+        self.assertIn("actor.style.transform = 'translate3d(0px, 0px, 0) scale(1, 1)'", cel_block)
+
+        # 4. Neutral global drawing fallback labels (no Nano Banana leak into Claude history/fallbacks)
+        mood_labels_block = pet_view.split("export const MOOD_LABELS", 1)[1].split("};", 1)[0]
+        self.assertNotIn("香蕉", mood_labels_block)
+        mood_i18n_block = i18n_src.split("export const MOOD_I18N", 1)[1].split("export const CLAUDE_BUBBLES_I18N", 1)[0]
+        self.assertNotIn("香蕉", mood_i18n_block)
+        self.assertNotIn("Banana", mood_i18n_block)
+
+    def test_session_switching_s1_to_s8_and_engine_e1_e2_e4(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        mesh_src = (REPO_ROOT / "ui-src/src/petMeshRenderer.ts").read_text(encoding="utf-8")
+        stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+        build_mjs = (REPO_ROOT / "ui-src/build.mjs").read_text(encoding="utf-8")
+        mcp_src = (REPO_ROOT / "server/hajimi_mcp.py").read_text(encoding="utf-8")
+        swift_src = (REPO_ROOT / "overlay/HajimiOverlay.swift").read_text(encoding="utf-8")
+        previews_src = (REPO_ROOT / "scripts/build_readme_previews.py").read_text(encoding="utf-8")
+
+        # S1: switchedConversation computed BEFORE autoRoleFlip & nextBubble, guards autoRoleFlip + pendingLiveHandoff + stopHandoffMorph
+        upd_block = pet_view.split("function update(snap: TelemetrySnapshot", 1)[1].split("function setEdgeLayout(", 1)[0]
+        idx_switch = upd_block.index("const switchedConversation =")
+        idx_next_bubble = upd_block.index("const nextBubble =")
+        idx_role_flip = upd_block.index("const autoRoleFlip =")
+        self.assertLess(idx_switch, idx_next_bubble)
+        self.assertLess(idx_switch, idx_role_flip)
+        self.assertIn("&& !switchedConversation", upd_block.split("const autoRoleFlip =", 1)[1].split(";", 1)[0])
+        self.assertIn("stopHandoffMorph();", upd_block.split("if (switchedConversation)", 1)[1].split("const nextBubble =", 1)[0])
+        self.assertIn("!nextPreviewMode && !switchedConversation && (mood === 'handoff_commander'", upd_block)
+
+        # S2: stageEntry visible-state polling timer; hajimi_mcp preserves DATA_DIR host derivation (no forced host_focus="auto")
+        self.assertIn("function startStagePoller()", stage_entry)
+        self.assertIn("stopStagePoller();", stage_entry)
+        self.assertIn("startStagePoller();", stage_entry)
+        self.assertNotIn('host_focus="auto"', mcp_src)
+
+        # S3: hook_state retains up to 24 sessions & records createdAt
+        hook_src = (REPO_ROOT / "scripts/hook_state.py").read_text(encoding="utf-8")
+        self.assertIn("if len(sessions) > 24:", hook_src)
+        self.assertIn('"createdAt": created_at', hook_src)
+
+        # S3: _pick_display_model honors selected_model when hook_event == ""
+        self.assertEqual(
+            telemetry._pick_display_model(
+                selected_model="Claude Opus 4",
+                hook_model="Gemini Neon",
+                ctx_model="Gemini Neon",
+                selected_step=10,
+                latest_planner_step=8,
+                hook_event="",
+            ),
+            "Claude Opus 4",
+        )
+
+        # S3 + S4 + S6 + S8 behavioral tests in temp dir
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "antigravity"
+            ddir = root / "plugin_data" / "hajimi-starlight"
+            ann_dir = root / "annotations"
+            brain_dir = root / "brain"
+            ddir.mkdir(parents=True)
+            ann_dir.mkdir()
+            brain_dir.mkdir()
+            now = time.time()
+            (ddir / "usage_cache.json").write_text(
+                json.dumps({"fetchedAt": now, "groups": []}), encoding="utf-8"
+            )
+
+            # S3a: blank newly viewed conversation without transcript.jsonl is still selected
+            cid_old = "a" * 36
+            cid_blank = "b" * 36
+            tp_old = brain_dir / cid_old / ".system_generated" / "logs" / "transcript.jsonl"
+            tp_old.parent.mkdir(parents=True)
+            tp_old.write_text(
+                json.dumps({"type": "PLANNER_RESPONSE", "step_index": 1, "input_tokens": 100, "output_tokens": 20, "model": "Gemini Neon"}) + "\n",
+                encoding="utf-8",
+            )
+            (ann_dir / f"{cid_old}.pbtxt").write_text(
+                f'title:"Old" last_user_view_time:{{seconds:{int(now - 20)} nanos:0}}\n', encoding="utf-8"
+            )
+            (ann_dir / f"{cid_blank}.pbtxt").write_text(
+                f'title:"Blank New" last_user_view_time:{{seconds:{int(now)} nanos:0}}\n', encoding="utf-8"
+            )
+            (ddir / "state.json").write_text(
+                json.dumps({
+                    "conversationId": cid_old,
+                    "state": "coding",
+                    "event": "PreToolUse",
+                    "updatedAt": now - 2,
+                    "transcriptPath": str(tp_old),
+                    "sessions": {
+                        cid_old: {
+                            "conversationId": cid_old,
+                            "state": "coding",
+                            "event": "PreToolUse",
+                            "updatedAt": now - 2,
+                            "createdAt": now - 300,
+                            "transcriptPath": str(tp_old),
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            cands = telemetry._collect_host_candidates("app", ddir, ann_dir, brain_dir, None, now, scan_annotations=True)
+            self.assertEqual(cands["activeConvId"], cid_blank)
+            self.assertEqual(cands["activeRaw"]["state"], "idle")
+
+            # S3b: hookless synthesized session recovers thinking from recent USER_INPUT (even with zero input_tokens yet)
+            cid_hookless = "c" * 36
+            tp_h = brain_dir / cid_hookless / ".system_generated" / "logs" / "transcript.jsonl"
+            tp_h.parent.mkdir(parents=True)
+            iso_now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 5))
+            tp_h.write_text(
+                json.dumps({"type": "USER_INPUT", "step_index": 1, "created_at": iso_now, "text": "hello"}) + "\n",
+                encoding="utf-8",
+            )
+            (ann_dir / f"{cid_hookless}.pbtxt").write_text(
+                f'title:"Hookless" last_user_view_time:{{seconds:{int(now + 2)} nanos:0}}\n', encoding="utf-8"
+            )
+            snap_h = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+            self.assertEqual(snap_h["activeConversationId"], cid_hookless)
+            self.assertEqual(snap_h["effectiveState"], "thinking")
+
+            # S3c: hookless synthesized session recovers working from recent PLANNER_RESPONSE with tool_calls
+            tp_h.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "step_index": 2,
+                    "created_at": iso_now,
+                    "input_tokens": 500,
+                    "output_tokens": 40,
+                    "model": "Gemini Carbon",
+                    "tool_calls": [{"name": "read_file"}],
+                }) + "\n",
+                encoding="utf-8",
+            )
+            snap_w = telemetry.build_snapshot(data_dir=ddir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+            self.assertEqual(snap_w["activeConversationId"], cid_hookless)
+            self.assertEqual(snap_w["effectiveState"], "working")
+
+            # S4: background unannotated session ticking PreToolUse updatedAt must NOT hijack user-clicked annotated session
+            cid_bg = "d" * 36
+            cid_clicked = "e" * 36
+            sessions_map = {
+                cid_clicked: {"conversationId": cid_clicked, "state": "idle", "event": "Stop", "updatedAt": now - 60, "createdAt": now - 600},
+                cid_bg: {"conversationId": cid_bg, "state": "running", "event": "PreToolUse", "updatedAt": now - 0.5, "createdAt": now - 120},
+            }
+            ann_map = {
+                cid_clicked: (False, "Clicked", now - 2.0, False),
+                cid_bg: (False, "", 0.0, False),
+            }
+            picked = telemetry._pick_viewed_conversation(sessions_map, ann_map, {cid_clicked: int(now * 1e9)}, ddir, now)
+            self.assertEqual(picked, cid_clicked)
+
+            # S4b: brand-new SessionStart with fresh createdAt IS allowed when no newer annotated click occurred
+            cid_start = "f" * 36
+            sessions_map[cid_start] = {
+                "conversationId": cid_start,
+                "state": "idle",
+                "event": "SessionStart",
+                "updatedAt": now - 1.0,
+                "createdAt": now - 1.0,
+            }
+            ann_map[cid_start] = (False, "", 0.0, False)
+            picked_start = telemetry._pick_viewed_conversation(sessions_map, ann_map, {cid_clicked: int(now * 1e9)}, ddir, now)
+            self.assertEqual(picked_start, cid_start)
+
+            # S6: _choose_dual_host with preferred_host="app" keeps app when switching to browser (idle CLI does not steal)
+            app_info = {"hostKind": "app", "hasSession": True, "activeUpdatedAt": now - 20, "activeRaw": {"state": "idle"}, "sortScore": now - 20, "liveLockedCount": 0}
+            cli_info = {"hostKind": "cli", "hasSession": True, "activeUpdatedAt": now - 5, "activeRaw": {"state": "coding"}, "sortScore": now - 5, "liveLockedCount": 1}
+            self.assertEqual(telemetry._choose_dual_host("auto", app_info, cli_info, now, preferred_host="app")["hostKind"], "app")
+            # ...unless other host is freshly active (<=3s) while preferred host is idle
+            cli_fresh = dict(cli_info, activeUpdatedAt=now - 1.0)
+            self.assertEqual(telemetry._choose_dual_host("auto", app_info, cli_fresh, now, preferred_host="app")["hostKind"], "cli")
+
+            # S8: read_context_metrics expands past 128 KiB to 1 MiB when last line is a 200 KiB tool result
+            tp_big = root / "big" / "transcript.jsonl"
+            tp_big.parent.mkdir(parents=True)
+            usage_line = json.dumps({
+                "type": "PLANNER_RESPONSE",
+                "step_index": 5,
+                "input_tokens": 12000,
+                "cache_read_tokens": 3000,
+                "output_tokens": 250,
+                "model": "Gemini Neon",
+                "created_at": iso_now,
+            })
+            giant_line = json.dumps({"type": "GENERIC", "step_index": 6, "content": "x" * 204800})
+            tp_big.write_text(usage_line + "\n" + giant_line + "\n", encoding="utf-8")
+            ctx_big = telemetry.read_context_metrics(
+                {"transcriptPath": str(tp_big), "conversationId": "g" * 36, "modelName": "Gemini Neon"},
+                {},
+                brain_dir=brain_dir,
+            )
+            self.assertTrue(ctx_big["available"])
+            self.assertEqual(ctx_big["usedTokens"], 15250)
+            self.assertEqual(ctx_big["model"], "Gemini Neon")
+
+        # S5, S6, S7 static checks on HajimiOverlay.swift
+        self.assertNotIn("bestArea", swift_src.split("private func findAntigravityWindowFrame()", 1)[1].split("private func allScreensUnion()", 1)[0])
+        self.assertIn("private var lastKnownHostSource: String", swift_src)
+        self.assertIn('out["lastHost"] = lastKnownHostSource', swift_src)
+        self.assertIn("cancelTranscriptWatchers()", swift_src.split("private func updateTranscriptWatcher(", 1)[1].split("private func fetchTelemetry(", 1)[0])
+        self.assertIn("ensureDirectoryWatchersAttached()", swift_src)
+
+        # S8 frontend checks: slotKey includes convId & toolName; renderClones takes silentImmediate on conversation switch
+        self.assertIn("${effConv}|${personaId}|${mood}|${festKey}|${toolName}", pet_view)
+        self.assertIn("renderClones(liveSubs, snap.subagentCount || liveSubs.length, switchedConversation)", pet_view)
+
+        # E1, E2, E4 checks
+        self.assertIn("run: {", mesh_src.split("export const MESH_PROFILES", 1)[1])
+        patrol_block = pet_view.split("function startPatrolGait(", 1)[1].split("function stopRunLoop(", 1)[0]
+        self.assertIn("drawMeshFrame(runStrip.img", patrol_block)
+        self.assertIn("frame_count = 17 if cols == 18 else cols", previews_src)
+        self.assertIn("assertNoUndeclaredCalls", build_mjs)
+
+    def test_bg_drone_slots_do_not_overlap_bubble_or_each_other(self) -> None:
+        import re
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        css_block = pet_view.split("export const PET_SHARED_CSS = `", 1)[1].split("`;", 1)[0]
+        self.assertIn("function syncBgBubbleClearance(", pet_view)
+        self.assertIn("--bg-bubble-bottom", pet_view)
+        self.assertIn("bottom: var(--bg-bubble-bottom, 175px);", css_block)
+        self.assertIn("bottom: var(--bg-bubble-bottom, 238px);", css_block)
+        self.assertIn("bottom: var(--bg-bubble-bottom, 276px);", css_block)
+
+        def _parse_slots(const_name: str) -> dict[int, list[tuple[int, int]]]:
+            block = pet_view.split(f"const {const_name}:", 1)[1].split("};", 1)[0]
+            out: dict[int, list[tuple[int, int]]] = {}
+            for line in block.splitlines():
+                m_row = re.match(r"\s*(\d+)\s*:\s*\[(.*)\]\s*,?\s*$", line)
+                if not m_row:
+                    continue
+                cnt = int(m_row.group(1))
+                pts = [(int(x), int(b)) for x, b in re.findall(r"\{\s*x:\s*(-?\d+),\s*b:\s*(-?\d+)\s*\}", m_row.group(2))]
+                self.assertEqual(len(pts), cnt, f"{const_name}[{cnt}] length mismatch")
+                out[cnt] = pts
+            self.assertEqual(sorted(out.keys()), [1, 2, 3, 4, 5, 6])
+            return out
+
+        solo = _parse_slots("BG_SLOTS_SOLO")
+        elev = _parse_slots("BG_SLOTS_ELEVATED")
+        drone_h = 42
+
+        # 1..3 solo background tasks must stay strictly below the default 175px bubble bottom
+        for cnt in (1, 2, 3):
+            for x, b in solo[cnt]:
+                self.assertLess(b + drone_h, 175, f"BG_SLOTS_SOLO[{cnt}] gear ({x},{b}) reaches bubble bottom")
+
+        # Pairwise non-overlap across all 1..6 counts in both solo and elevated modes
+        for name, table in (("BG_SLOTS_SOLO", solo), ("BG_SLOTS_ELEVATED", elev)):
+            for cnt, pts in table.items():
+                for i in range(len(pts)):
+                    for j in range(i + 1, len(pts)):
+                        dx = abs(pts[i][0] - pts[j][0])
+                        db = abs(pts[i][1] - pts[j][1])
+                        self.assertFalse(
+                            dx < 64 and db < drone_h,
+                            f"{name}[{cnt}] overlap between {pts[i]} and {pts[j]}",
+                        )
+
+        # In elevated mode, the fallback CSS defaults must clear all gears intersecting |x| < 130
+        for cnt in (1, 2, 3, 4):
+            max_top = max(b + drone_h for x, b in elev[cnt] if abs(x) < 130)
+            self.assertLessEqual(max_top + 10, 238, f"BG_SLOTS_ELEVATED[{cnt}] exceeds 238px default clearance")
+        for cnt in (5, 6):
+            max_top = max(b + drone_h for x, b in elev[cnt] if abs(x) < 130)
+            self.assertLessEqual(max_top + 10, 276, f"BG_SLOTS_ELEVATED[{cnt}] exceeds 276px default clearance")
 
 
 if __name__ == "__main__":

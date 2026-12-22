@@ -198,6 +198,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var cliDebounceWork: DispatchWorkItem?
     private var cliPidWatchers: [pid_t: DispatchSourceProcess] = [:]
     private var activeHostSource: String = "auto"
+    private var lastKnownHostSource: String = "app"
     private var activeHostOwnerPid: pid_t? = nil
     private var activeCliPids: [pid_t] = []
     private var lastCliStateSig: String = ""
@@ -206,6 +207,9 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var transcriptWatcher: DispatchSourceFileSystemObject?
     private var transcriptDirFD: CInt = -1
     private var transcriptDirWatcher: DispatchSourceFileSystemObject?
+    private var transcriptRetryWork: DispatchWorkItem?
+    private var transcriptRetryCount: Int = 0
+    private var mouseUpSyncWork: DispatchWorkItem?
     private var lastTranscriptSig: String = ""
     private var transcriptDebounceWork: DispatchWorkItem?
     private var debounceWork: DispatchWorkItem?
@@ -497,6 +501,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private func withHostContext(_ payload: [String: Any]) -> [String: Any] {
         var out = payload
         out["host"] = activeHostSource
+        out["lastHost"] = lastKnownHostSource
         out["cliPids"] = activeCliPids.map { Int($0) }
         return out
     }
@@ -533,6 +538,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             let src = (obj["activeSource"] as? String) ?? "app"
             self.updateTranscriptWatcher(convId: cid, source: src)
         }
+        self.ensureDirectoryWatchersAttached()
         if let fest = obj["festival"] as? [String: Any],
            let om = fest["outfitMode"] as? String,
            om != self.currentOutfitMode {
@@ -736,10 +742,9 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        var best: NSRect?
-        var bestArea: CGFloat = 0
         let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 900
 
+        // CGWindowListCopyWindowInfo returns windows in front-to-back Z-order; pick the frontmost main window.
         for w in list {
             let owner = w[kCGWindowOwnerName as String] as? String ?? ""
             let layer = w[kCGWindowLayer as String] as? Int ?? -1
@@ -751,14 +756,10 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                   let bw = b["Width"] as? Double,
                   let bh = b["Height"] as? Double,
                   bw > 320, bh > 220 else { continue }
-            let area = CGFloat(bw * bh)
-            if area > bestArea {
-                bestArea = area
-                let appKitY = primaryMaxY - CGFloat(y) - CGFloat(bh)
-                best = NSRect(x: CGFloat(x), y: appKitY, width: CGFloat(bw), height: CGFloat(bh))
-            }
+            let appKitY = primaryMaxY - CGFloat(y) - CGFloat(bh)
+            return NSRect(x: CGFloat(x), y: appKitY, width: CGFloat(bw), height: CGFloat(bh))
         }
-        return best
+        return nil
     }
 
     private func allScreensUnion() -> NSRect {
@@ -1073,8 +1074,17 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     return
                 }
                 self.updateMousePassthrough(at: loc)
-                if self.window.isVisible && !self.alwaysOnTop && !self.isDragging {
-                    self.syncWithAntigravityWindow(force: false)
+                if self.window.isVisible && !self.isDragging {
+                    if !self.alwaysOnTop {
+                        self.syncWithAntigravityWindow(force: false)
+                    }
+                    self.mouseUpSyncWork?.cancel()
+                    let syncWork = DispatchWorkItem { [weak self] in
+                        guard let self = self, self.window.isVisible, !self.isDragging else { return }
+                        self.syncWithAntigravityWindow(force: false)
+                    }
+                    self.mouseUpSyncWork = syncWork
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: syncWork)
                 }
             case .leftMouseDown:
                 if self.window.isVisible && !self.isPointInHitRects(loc) {
@@ -1527,7 +1537,11 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func syncWithAntigravityWindow(force: Bool) {
         if isDragging || mouseDownActive || userHidden { return }
+        ensureDirectoryWatchersAttached()
         let host = resolveFrontmostHost()
+        if let h = host {
+            lastKnownHostSource = h.source
+        }
         let nextSource = host?.source ?? (enableCliHost ? "auto" : "app")
         let nextOwner = host?.ownerPid
         let nextPids = host?.cliPids ?? []
@@ -1545,6 +1559,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         } else {
             target = findAntigravityWindowFrame()
         }
+        let targetChanged = rectsDiffer(target, lastAppliedTargetFrame)
         var becameVisible = false
 
         if alwaysOnTop {
@@ -1560,7 +1575,10 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     applyWindowOrigin(window.frame.origin)
                 }
             }
-            if (becameVisible || hostChanged) && !runDragTest && !runTopmostTest {
+            if target != nil && targetChanged {
+                lastAppliedTargetFrame = target
+            }
+            if (becameVisible || hostChanged || (target != nil && targetChanged)) && !runDragTest && !runTopmostTest {
                 fetchTelemetry(forceRefresh: false)
             }
             return
@@ -1584,7 +1602,6 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             becameVisible = true
         }
 
-        let targetChanged = rectsDiffer(target, lastAppliedTargetFrame)
         if force || hostChanged || (target != nil && targetChanged) {
             lastAppliedTargetFrame = target
             let nextOrigin = desiredOrigin(targetFrame: target, size: window.frame.size)
@@ -1594,7 +1611,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             syncEdgeLayoutWithWebView()
         }
 
-        if (becameVisible || hostChanged) && !runDragTest && !runTopmostTest {
+        if (becameVisible || hostChanged || (target != nil && targetChanged)) && !runDragTest && !runTopmostTest {
             fetchTelemetry(forceRefresh: false)
         }
     }
@@ -1827,6 +1844,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func startAnnotationsDirWatcher() {
+        guard annotationsDirWatcher == nil else { return }
         let annDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/annotations")
         guard FileManager.default.fileExists(atPath: annDir.path) else { return }
 
@@ -1912,9 +1930,18 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
     }
 
+    private func ensureDirectoryWatchersAttached() {
+        if annotationsDirWatcher == nil {
+            startAnnotationsDirWatcher()
+        }
+        if enableCliHost && (cliDirWatcher == nil || cliAnnotationsDirWatcher == nil || cliPresenceDirWatcher == nil) {
+            startCliWatchers()
+        }
+    }
+
     private func startCliWatchers() {
         let fm = FileManager.default
-        if fm.fileExists(atPath: cliDataDir.path) {
+        if cliDirWatcher == nil && fm.fileExists(atPath: cliDataDir.path) {
             let cliStateFile = cliDataDir.appendingPathComponent("state.json")
             lastCliStateSig = fileSig(cliStateFile)
             let fd = open(cliDataDir.path, O_EVTONLY)
@@ -1937,7 +1964,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 source.resume()
             }
         }
-        if fm.fileExists(atPath: cliAnnotationsDir.path) {
+        if cliAnnotationsDirWatcher == nil && fm.fileExists(atPath: cliAnnotationsDir.path) {
             let fd = open(cliAnnotationsDir.path, O_EVTONLY)
             if fd >= 0 {
                 cliAnnotationsDirFD = fd
@@ -1954,7 +1981,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 source.resume()
             }
         }
-        if fm.fileExists(atPath: cliPresenceDir.path) {
+        if cliPresenceDirWatcher == nil && fm.fileExists(atPath: cliPresenceDir.path) {
             let fd = open(cliPresenceDir.path, O_EVTONLY)
             if fd >= 0 {
                 cliPresenceDirFD = fd
@@ -1973,21 +2000,49 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         }
     }
 
-    private func updateTranscriptWatcher(convId: String, source: String = "app") {
-        guard !convId.isEmpty, convId.count >= 32 else { return }
-        let rootSub = (source == "cli") ? ".gemini/antigravity-cli" : ".gemini/antigravity"
-        let tp = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("\(rootSub)/brain/\(convId)/.system_generated/logs/transcript.jsonl")
-        guard tp.path != watchedTranscriptPath else { return }
-        let logsDir = tp.deletingLastPathComponent()
-        guard FileManager.default.fileExists(atPath: logsDir.path) else { return }
-
+    private func cancelTranscriptWatchers() {
+        transcriptRetryWork?.cancel()
+        transcriptRetryWork = nil
         transcriptWatcher?.cancel()
         transcriptWatcher = nil
         transcriptFD = -1
         transcriptDirWatcher?.cancel()
         transcriptDirWatcher = nil
         transcriptDirFD = -1
+        watchedTranscriptPath = ""
+    }
+
+    private func updateTranscriptWatcher(convId: String, source: String = "app") {
+        guard !convId.isEmpty, convId.count >= 32 else {
+            cancelTranscriptWatchers()
+            transcriptRetryCount = 0
+            return
+        }
+        let rootSub = (source == "cli") ? ".gemini/antigravity-cli" : ".gemini/antigravity"
+        let tp = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("\(rootSub)/brain/\(convId)/.system_generated/logs/transcript.jsonl")
+        if tp.path == watchedTranscriptPath && transcriptDirWatcher != nil {
+            return
+        }
+
+        // Always detach the previous conversation's watchers before checking the new logs dir
+        cancelTranscriptWatchers()
+        let logsDir = tp.deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: logsDir.path) else {
+            let delays: [Double] = [0.25, 0.8, 2.0]
+            if transcriptRetryCount < delays.count {
+                let delay = delays[transcriptRetryCount]
+                transcriptRetryCount += 1
+                let retry = DispatchWorkItem { [weak self] in
+                    self?.updateTranscriptWatcher(convId: convId, source: source)
+                }
+                transcriptRetryWork = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: retry)
+            }
+            return
+        }
+
+        transcriptRetryCount = 0
         watchedTranscriptPath = tp.path
         lastTranscriptSig = fileSig(tp)
 

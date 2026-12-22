@@ -614,6 +614,12 @@ def main() -> None:
                             except Exception:
                                 pass
 
+            prev_created_at = float(prev_sess.get("createdAt") or 0.0)
+            created_at = (
+                round(now, 3)
+                if (event_name == "SessionStart" or prev_created_at <= 0.0)
+                else round(prev_created_at, 3)
+            )
             session_entry = {
                 "state": state,
                 "bubble": bubble,
@@ -621,6 +627,7 @@ def main() -> None:
                 "event": event_name,
                 "toolName": tool_name,
                 "updatedAt": round(now, 3),
+                "createdAt": created_at,
                 "modelName": model_name,
                 "orchestratorEnabled": bool(orch_enabled),
                 "orchestratorPhase": orch_phase,
@@ -656,12 +663,12 @@ def main() -> None:
                     brain_dir=brain_dir,
                 )
             }
-            if len(sessions) > 6:
+            if len(sessions) > 24:
                 kept = sorted(
                     sessions.items(),
                     key=lambda kv: float((kv[1] or {}).get("updatedAt") or 0.0) if isinstance(kv[1], dict) else 0.0,
                     reverse=True,
-                )[:6]
+                )[:24]
                 sessions = dict(kept)
 
             record = dict(session_entry)

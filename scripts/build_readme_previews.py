@@ -24,7 +24,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREVIEWS_DIR = REPO_ROOT / "docs" / "previews"
 MANIFEST_PATH = PREVIEWS_DIR / ".manifest.json"
-GENERATOR_VERSION = "2"
+GENERATOR_VERSION = "3"
 README_FILES = ("README.md", "README.zh-CN.md")
 
 PREVIEW_SPECS: dict[str, dict[str, Any]] = {
@@ -228,7 +228,9 @@ def _render_strip_gif(spec: dict[str, Any], out_path: Path) -> None:
     fw = w // cols
     card = _make_card_bg(160)
     frames = []
-    for i in range(cols):
+    # Match runtime crispKeyframesForCols(18): 18-column strips loop frames 0..16 (17 frames)
+    frame_count = 17 if cols == 18 else cols
+    for i in range(frame_count):
         cell = strip.crop((i * fw, 0, (i + 1) * fw, h))
         if cell.size != (160, 160):
             cell = cell.resize((160, 160), Image.Resampling.LANCZOS)

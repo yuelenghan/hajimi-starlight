@@ -125,6 +125,10 @@ export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
     breathAmp: 0.008, swayAmp: 0.000, hairWaveAmp: 0.006, pinBottom: 0.06, pinTop: 0.46, speedRad: 1.8,
     earTwitchAmp: 0.012, earTwitchRate: 1.6, earFold: 0.78, tailAmp: 0.009, tailSpeed: 1.4, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.001,
   },
+  run: {
+    breathAmp: 0.006, swayAmp: 0.000, hairWaveAmp: 0.014, pinBottom: 0.04, pinTop: 0.42, speedRad: 4.4,
+    earTwitchAmp: 0.016, earTwitchRate: 3.4, earFold: -0.30, tailAmp: 0.020, tailSpeed: 5.2, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.002,
+  },
 };
 
 const VERT_SRC = `
