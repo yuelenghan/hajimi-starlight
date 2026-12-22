@@ -83,7 +83,7 @@ PALETTES: dict[str, tuple[str, str, str, str]] = {
     "carbon": ("#F6C177", "#FDE68A", "#F472B6", "#C4B5FD"),
 }
 
-NON_DAILY_SPIN_SCALE = 135.0 / 142.0
+NON_DAILY_SPIN_SCALE = 1.0
 
 
 def _sha256_file(path: Path) -> str:
@@ -541,7 +541,7 @@ def _draw_particles(layer_img, cx: float, foot_y: float, scale: float, p: float,
     # Crisp horizontal shimmer line & micro-stars tracking active weave scanline (exact match to split_y)
     if 0.0 <= weave_p <= 1.0:
         w_env = math.sin(weave_p * math.pi)
-        top_y = layer_img.height * (15.0 / 160.0)
+        top_y = layer_img.height * (17.0 / 160.0)
         weave_y = foot_y - weave_p * (foot_y - top_y)
         half_w = 42.0 * scale
         for step_i in range(24):
@@ -605,8 +605,8 @@ def _render_handoff_gif(spec: dict[str, Any], out_path: Path) -> None:
         if not match_non_daily:
             return cell.resize((S, S), Image.Resampling.LANCZOS)
         box = round(S * NON_DAILY_SPIN_SCALE)
-        foot_y = S * (150.0 / 160.0)
-        box_top = round(foot_y - box * (149.0 / 160.0))
+        foot_y = S * (147.0 / 160.0)
+        box_top = round(foot_y - box * (147.0 / 160.0))
         box_left = round((S - box) * 0.5)
         layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
         layer.alpha_composite(cell.resize((box, box), Image.Resampling.LANCZOS), (box_left, box_top))
@@ -616,7 +616,7 @@ def _render_handoff_gif(spec: dict[str, Any], out_path: Path) -> None:
     total_transform_frames = 48
     total_frames = 56  # 2.4s transform + 0.4s poised Commander Carbon rest
     cx = S * 0.5
-    foot_y = S * (150.0 / 160.0)
+    foot_y = S * (147.0 / 160.0)
     particle_scale = 0.78 * SS
 
     for idx in range(total_frames):
@@ -648,7 +648,7 @@ def _render_handoff_gif(spec: dict[str, Any], out_path: Path) -> None:
             else:
                 color_img = cmd_carbon_ss
             sil_img = _tint_starlight_silhouette(color_img, p, ang)
-            top_y = S * (15.0 / 160.0)
+            top_y = S * (17.0 / 160.0)
             split_y = round(foot_y - max(0.0, min(1.0, weave_p)) * (foot_y - top_y))
             char_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
             if split_y > 0:

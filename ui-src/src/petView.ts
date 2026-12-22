@@ -3318,6 +3318,7 @@ export function createPetWidget(
   let pendingTransition: { mood: PetMood; snap: TelemetrySnapshot; bubble: string; previewMode: boolean } | null = null;
   let pendingTimer: number | null = null;
   let settleTimer: number | null = null;
+  let settleSeq = 0;
   let countdownTimer: number | null = null;
   let layoutTimer: number | null = null;
 
@@ -3398,7 +3399,7 @@ export function createPetWidget(
       }
       const base = assetBase || '../assets/pet/';
       const el = document.createElement('script');
-      el.src = `${base}festivals/${fid}.js?v=842`;
+      el.src = `${base}festivals/${fid}.js?v=844`;
       el.async = true;
       el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
       el.onerror = () => resolve(null);
@@ -3903,14 +3904,14 @@ export function createPetWidget(
     stripCache.set(key, entry);
     if (assetBase && window.location.protocol === 'file:') {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=843`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=843`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=844`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=844`;
     } else if (opts?.loadStripUri) {
       loadViaMcp();
     } else if (assetBase) {
       im.src = useFest
-        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=843`
-        : `${assetBase}strips/${pid}/${actionKey}.webp?v=843`;
+        ? `${assetBase}strips/${festId}/${pid}/${actionKey}.webp?v=844`
+        : `${assetBase}strips/${pid}/${actionKey}.webp?v=844`;
     }
     return entry;
   }
@@ -4179,7 +4180,7 @@ export function createPetWidget(
 
     const fxScale = 2;
     const fxCx = fxHandoffFront.width * 0.5;
-    const fxFootY = (204 - 18 - 128 * (11 / 160)) * fxScale;
+    const fxFootY = (204 - 18 - 128 * (13 / 160)) * fxScale;
     const t0 = performance.now();
 
     const step = (now: number) => {
@@ -5952,6 +5953,7 @@ export function createPetWidget(
 
   function commitMood(mood: PetMood, snap: TelemetrySnapshot, bubble: string, previewMode: boolean): void {
     clearPendingTransition();
+    clearSettleTimer();
     lastMood = mood;
     lastCustomBaseBubble = bubble;
     lastPreviewMode = previewMode;
@@ -5962,6 +5964,7 @@ export function createPetWidget(
   }
 
   function clearSettleTimer(): void {
+    settleSeq += 1;
     if (settleTimer !== null) {
       window.clearTimeout(settleTimer);
       settleTimer = null;
@@ -5984,12 +5987,14 @@ export function createPetWidget(
         : 'idle';
       delayMs = MIN_ACTION_MS + 200;
     }
-    if (!targetSettle) return;
+    if (!targetSettle || targetSettle === committedMood) return;
     if (TRANSIENT_SETTLE_MOODS.has(committedMood)) {
       delayMs = Math.max(delayMs, MIN_ACTION_MS + 100);
     }
+    const mySeq = settleSeq;
     settleTimer = window.setTimeout(() => {
       settleTimer = null;
+      if (mySeq !== settleSeq || lastPreviewMode || pendingTransition || lastMood !== committedMood) return;
       let nextMood: PetMood = targetSettle!;
       let settleBubble = ACTIVE_BUBBLE_MOODS.has(nextMood)
         ? localizedBubbleForMood(nextMood, MOOD_LABELS[nextMood].bubble, '', currentPersona, true)
@@ -6000,13 +6005,13 @@ export function createPetWidget(
           ? UI_STRINGS[currentLang].quotaWarnFmt(snap.alerts.quotaMessage || '', isClaudePersona(currentPersona))
           : (snap.alerts.contextMessage || localizedBubbleForMood('quota_warn', MOOD_I18N[currentLang].quota_warn.bubble, '', currentPersona, true));
       }
-      applyMoodTransition(nextMood, snap, settleBubble, false);
-      if (nextMood === 'idle') {
-        settleTimer = window.setTimeout(() => {
-          settleTimer = null;
-          applyMoodTransition('sleepy', snap, MOOD_LABELS.sleepy.bubble, false);
-        }, 120_000);
-      }
+      const settledSnap: TelemetrySnapshot = {
+        ...snap,
+        mood: nextMood,
+        settleState: nextMood === 'idle' ? 'sleepy' : '',
+        settleAfterSeconds: nextMood === 'idle' ? 120 : 0,
+      };
+      applyMoodTransition(nextMood, settledSnap, settleBubble, false);
     }, Math.max(200, delayMs));
   }
 
@@ -6028,6 +6033,7 @@ export function createPetWidget(
     }
     // Enforce >= 3s minimum display per animation within the same session so rapid tool switches never flash!
     // Coalesce pendingTransition to Antigravity's latest real state so we always catch up accurately after 3s.
+    clearSettleTimer();
     pendingTransition = { mood, snap, bubble, previewMode };
     if (pendingTimer === null) {
       const waitMs = Math.max(50, holdMs - elapsed);
@@ -6310,6 +6316,7 @@ export function createPetWidget(
           ? localizedBubbleForMood(rMood, lastSnap.bubble || '', lastSnap.toolName || '', currentPersona)
           : '';
         commitMood(rMood, lastSnap, rBubble, false);
+        scheduleSettleAfter(lastSnap, rMood);
       }
     }
   }
@@ -6799,6 +6806,7 @@ export function createPetWidget(
           if (lastMood === 'summoning') {
             if (lastSnap) {
               commitMood(restoreMood, lastSnap, restoreBubble, false);
+              scheduleSettleAfter(lastSnap, restoreMood);
             } else {
               lastMood = restoreMood;
               lastCustomBaseBubble = restoreBubble;

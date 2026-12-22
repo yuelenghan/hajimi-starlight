@@ -15,8 +15,8 @@ export const HANDOFF_DURATION_MS = 2200;
 export const HANDOFF_PREVIEW_CYCLE_MS = 2950;
 export const HANDOFF_OUTFIT_DURATION_MS = 2400;
 export const HANDOFF_OUTFIT_PREVIEW_CYCLE_MS = 3150;
-/** Exact height match: daily spin.webp (h=142, y=7..149) -> non-daily idle_open (h=135, y=15..150). */
-export const NON_DAILY_SPIN_SCALE = 135 / 142;
+/** Exact 1:1 height match: normalized spin.webp (h=131, y=17..147) <-> daily & non-daily idle_open (h=131, y=17..147). */
+export const NON_DAILY_SPIN_SCALE = 1.0;
 
 export interface CuratedSpinSpec {
   readonly midIdx: number;
@@ -439,8 +439,8 @@ export function drawHandoffCharacter(
     if (!spinImg || !spinImg.naturalWidth || !spinImg.naturalHeight) return false;
     const { frameIdx, flip, sub } = sampleCuratedSpin(activePid, plan.angleNorm, plan.swapped);
     const boxSize = matchedToNonDaily ? cw * NON_DAILY_SPIN_SCALE : cw;
-    const footY = matchedToNonDaily ? ch * (150 / 160) : ch * (149 / 160);
-    const boxTop = matchedToNonDaily ? (footY - boxSize * (149 / 160)) : 0;
+    const footY = ch * (147 / 160);
+    const boxTop = matchedToNonDaily ? (footY - boxSize * (147 / 160)) : 0;
     drawSilkyTurnaroundFrame(targetCtx, spinImg, spinCols, frameIdx, flip, sub, plan.vel, cw * 0.5, footY, boxTop, boxSize);
     return true;
   };
@@ -515,8 +515,8 @@ export function drawHandoffCharacter(
   }
   tintScratchToStarlight(sCtx, cw, ch, p, plan.angleNorm, fromPid, toPid, isLight);
 
-  const topY = ch * (15 / 160);
-  const footY = ch * (150 / 160);
+  const topY = ch * (17 / 160);
+  const footY = ch * (147 / 160);
   const wp = Math.max(0, Math.min(1, plan.weaveProgress));
   const splitY = Math.round(footY - wp * (footY - topY));
 

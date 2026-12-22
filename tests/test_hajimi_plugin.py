@@ -1039,6 +1039,20 @@ class TestAnimationAuditRegressions(unittest.TestCase):
                     with Image.open(sp) as im:
                         self.assertEqual(im.size[0] // im.size[1], 18, f"{fid}/{pid}/{act}.webp expected 18 frames")
 
+    def test_pet_size_and_baseline_uniformity_across_all_animations(self) -> None:
+        try:
+            import numpy  # noqa: F401
+            from PIL import Image  # noqa: F401
+        except ImportError:
+            self.skipTest("Pillow/NumPy not installed in this Python interpreter")
+
+        res = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts/normalize_pet_sizes.py"), "--check"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Pet size check failed:\n{res.stdout}\n{res.stderr}")
+
     def test_no_f17_glitch_or_helium_idle_jitter(self) -> None:
         pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
         stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
@@ -1470,6 +1484,153 @@ class TestDualHostAppAndCli(unittest.TestCase):
             text=True,
         )
         self.assertEqual(res.returncode, 0, f"README previews out of sync:\n{res.stdout}\n{res.stderr}")
+
+
+class TestWorkingDoesNotShowSleepy(unittest.TestCase):
+    def test_active_work_stays_awake_past_90s_and_120s_until_600s(self) -> None:
+        now = 1_700_000_000.0
+        for state, event in (
+            ("working", "PreToolUse"),
+            ("running", "PreToolUse"),
+            ("coding", "PreToolUse"),
+            ("drawing", "PreToolUse"),
+            ("thinking", "PreInvocation"),
+        ):
+            for age in (95.0, 150.0):
+                st = telemetry._compute_hook_state_from_record(
+                    {"state": state, "event": event, "updatedAt": now - age},
+                    now,
+                    lang="en",
+                )
+                self.assertEqual(st["effectiveState"], state, f"{state}/{event} at {age}s should remain active")
+                self.assertEqual(st["settleState"], "", f"{state}/{event} at {age}s must not schedule settle")
+
+            st_abandoned = telemetry._compute_hook_state_from_record(
+                {"state": state, "event": event, "updatedAt": now - 650.0},
+                now,
+                lang="en",
+            )
+            self.assertEqual(st_abandoned["effectiveState"], "sleepy", f"{state}/{event} past 600s should settle to sleepy")
+
+    def test_idle_and_completed_states_still_settle_to_sleepy_after_120s(self) -> None:
+        now = 1_700_000_000.0
+        st_idle_fresh = telemetry._compute_hook_state_from_record(
+            {"state": "idle", "event": "PreToolUse", "updatedAt": now - 30.0},
+            now,
+            lang="en",
+        )
+        self.assertEqual(st_idle_fresh["effectiveState"], "idle")
+        self.assertEqual(st_idle_fresh["settleState"], "sleepy")
+
+        for rec in (
+            {"state": "idle", "event": "PreToolUse", "updatedAt": now - 150.0},
+            {"state": "celebrate", "event": "Stop", "updatedAt": now - 150.0},
+            {"state": "running", "event": "PostToolUse", "updatedAt": now - 150.0},
+        ):
+            st = telemetry._compute_hook_state_from_record(rec, now, lang="en")
+            self.assertEqual(st["effectiveState"], "sleepy", f"{rec} should settle to sleepy after 120s")
+
+    def test_build_snapshot_reconciles_missed_stop_to_idle_then_sleepy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            ann_dir = root / "annotations"
+            data_dir.mkdir()
+            ann_dir.mkdir()
+            cid = "11111111-2222-3333-4444-555555555555"
+            tp_dir = root / "brain" / cid / ".system_generated/logs"
+            tp_dir.mkdir(parents=True)
+            tp = tp_dir / "transcript.jsonl"
+            now = time.time()
+            entry_iso = telemetry.datetime.fromtimestamp(now - 5.0, tz=telemetry.timezone.utc).isoformat()
+            tp.write_text(
+                json.dumps(
+                    {
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": entry_iso,
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 100,
+                        "tool_calls": [],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            shared_io.atomic_write_json(
+                data_dir / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Gemini", "buckets": []}]},
+            )
+
+            # 10s since last PreInvocation -> missed Stop reconciles to idle
+            shared_io.atomic_write_json(
+                data_dir / "state.json",
+                {
+                    "state": "thinking",
+                    "event": "PreInvocation",
+                    "conversationId": cid,
+                    "transcriptPath": str(tp),
+                    "updatedAt": now - 10.0,
+                },
+            )
+            snap_10s = telemetry.build_snapshot(data_dir=data_dir, annotations_dir=ann_dir)
+            self.assertEqual(snap_10s["effectiveState"], "idle")
+            self.assertEqual(snap_10s["settleState"], "sleepy")
+
+            # 150s since last PreInvocation with final PLANNER_RESPONSE written after hook -> sleepy
+            entry_iso_old = telemetry.datetime.fromtimestamp(now - 149.0, tz=telemetry.timezone.utc).isoformat()
+            tp.write_text(
+                json.dumps(
+                    {
+                        "step_index": 3,
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": entry_iso_old,
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 100,
+                        "tool_calls": [],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            shared_io.atomic_write_json(
+                data_dir / "state.json",
+                {
+                    "state": "thinking",
+                    "event": "PreInvocation",
+                    "conversationId": cid,
+                    "transcriptPath": str(tp),
+                    "updatedAt": now - 150.0,
+                },
+            )
+            snap_150s = telemetry.build_snapshot(data_dir=data_dir, annotations_dir=ann_dir)
+            self.assertEqual(snap_150s["effectiveState"], "sleepy")
+            self.assertEqual(snap_150s["settleState"], "")
+
+    def test_frontend_settle_timer_has_no_orphan_sleepy_overwrite(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        self.assertIn("let settleSeq = 0;", pet_view)
+        self.assertIn("if (!targetSettle || targetSettle === committedMood) return;", pet_view)
+        self.assertIn("if (mySeq !== settleSeq || lastPreviewMode || pendingTransition || lastMood !== committedMood) return;", pet_view)
+        self.assertIn("const settledSnap: TelemetrySnapshot = {", pet_view)
+        self.assertNotIn("applyMoodTransition('sleepy', snap, MOOD_LABELS.sleepy.bubble, false);", pet_view)
+
+        commit_block = pet_view.split("function commitMood(", 1)[1].split("function clearSettleTimer(", 1)[0]
+        self.assertIn("clearSettleTimer();", commit_block)
+
+        apply_block = pet_view.split("function applyMoodTransition(", 1)[1].split("function setCollapsed(", 1)[0]
+        self.assertIn("clearSettleTimer();\n    pendingTransition =", apply_block)
+
+        settle_block = pet_view.split("function scheduleSettleAfter(", 1)[1].split("function applyMoodTransition(", 1)[0]
+        self.assertEqual(settle_block.count("settleTimer = window.setTimeout("), 1)
+        self.assertNotIn("120_000", settle_block)
+
+        for bundle_name in ("ui/overlay.html", "ui/stage.html"):
+            bundle = (REPO_ROOT / bundle_name).read_text(encoding="utf-8")
+            self.assertIn('==="idle"?"sleepy":""', bundle, f"{bundle_name} missing settledSnap settleState")
+            self.assertIn('==="idle"?120:0', bundle, f"{bundle_name} missing settledSnap settleAfterSeconds")
+            self.assertNotIn("12e4", bundle, f"{bundle_name} still contains nested 120s timer")
+            self.assertNotIn("120_000", bundle, f"{bundle_name} still contains nested 120s timer")
 
 
 if __name__ == "__main__":

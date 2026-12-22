@@ -57,6 +57,8 @@ DEFAULT_AGY_BIN = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
 USAGE_CACHE_TTL_SEC = 45.0
 TRANSIENT_STATES = {"celebrate", "happy", "greet", "surprised", "handoff_commander", "handoff_executor"}
 ACTIVE_STATES = {"coding", "reading", "running", "exploring", "drawing", "working", "thinking", "compacting", "summoning", "bg_tasks", "error", "surprised", "handoff_commander", "handoff_executor"}
+IN_PROGRESS_WORK_STATES = ACTIVE_STATES - {"error", "surprised"}
+STALE_ACTIVE_WORK_SECONDS = 600.0
 
 WORK_LATCH_SECONDS = 0.6
 SUBAGENTS_CACHE_NAME = "subagents_cache.json"
@@ -1317,10 +1319,13 @@ def _compute_hook_state_from_record(state_data: dict[str, Any], now: float, lang
         else:
             settle_state = "idle"
             settle_after = round(max(0.5, 12.0 - age_seconds), 2)
-    elif raw_state == "thinking" and age_seconds > 90.0:
-        effective_state = "idle"
-        bubble = bubbles["idle"]
-    if updated_at > 0 and age_seconds > 120.0:
+    if effective_state in IN_PROGRESS_WORK_STATES:
+        if updated_at > 0 and age_seconds > STALE_ACTIVE_WORK_SECONDS:
+            effective_state = "sleepy"
+            bubble = bubbles["sleepy"]
+            settle_state = ""
+            settle_after = 0.0
+    elif updated_at > 0 and age_seconds > 120.0:
         effective_state = "sleepy"
         bubble = bubbles["sleepy"]
         settle_state = ""
@@ -2268,10 +2273,16 @@ def build_snapshot(
         and float(context.get("latestEntryAt") or 0.0) >= (hook_state["updatedAt"] - 1.5)
         and hook_state["ageSeconds"] > 4.0
     ):
-        hook_state["effectiveState"] = "idle"
-        hook_state["bubble"] = bubbles_map["idle"]
-        hook_state["settleState"] = "sleepy"
-        hook_state["settleAfterSeconds"] = round(max(1.0, 120.0 - hook_state["ageSeconds"]), 2)
+        if hook_state["ageSeconds"] > 120.0:
+            hook_state["effectiveState"] = "sleepy"
+            hook_state["bubble"] = bubbles_map["sleepy"]
+            hook_state["settleState"] = ""
+            hook_state["settleAfterSeconds"] = 0.0
+        else:
+            hook_state["effectiveState"] = "idle"
+            hook_state["bubble"] = bubbles_map["idle"]
+            hook_state["settleState"] = "sleepy"
+            hook_state["settleAfterSeconds"] = round(max(1.0, 120.0 - hook_state["ageSeconds"]), 2)
 
     # Cached read-only lookup of user's explicit Model Selection & live Orchestrator phase from transcript.jsonl + annotations
     model_cache_path = cache_dir / MODEL_CACHE_NAME
