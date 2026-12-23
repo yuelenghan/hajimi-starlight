@@ -2012,6 +2012,132 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             self.assertEqual(ctx_c["usedTokens"], 1000)
             self.assertEqual(ctx_c["outputTokens"], 1000)
 
+    def test_high_context_usage_without_compaction_does_not_show_compacting(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            ann_dir = root / "annotations"
+            data_dir.mkdir()
+            ann_dir.mkdir()
+            cid = "cccccccc-dddd-eeee-ffff-111111111111"
+            tp_dir = root / "brain" / cid / ".system_generated/logs"
+            tp_dir.mkdir(parents=True)
+            tp = tp_dir / "transcript.jsonl"
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+            lines = [
+                {
+                    "step_index": 500,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-5),
+                    "model": "gemini-helium-high",
+                    "input_tokens": 500000,
+                    "cache_read_tokens": 20000,
+                    "output_tokens": 600,
+                },
+                {
+                    "step_index": 501,
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "created_at": iso(-2),
+                    "content": "please continue checking the logs",
+                },
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+            shared_io.atomic_write_json(
+                data_dir / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Gemini", "buckets": []}]},
+            )
+            shared_io.atomic_write_json(
+                data_dir / "state.json",
+                {
+                    "state": "thinking",
+                    "event": "PreInvocation",
+                    "conversationId": cid,
+                    "modelName": "gemini-helium-high",
+                    "transcriptPath": str(tp),
+                    "updatedAt": now - 1.0,
+                },
+            )
+            snap = telemetry.build_snapshot(data_dir=data_dir, annotations_dir=ann_dir)
+            self.assertTrue(snap["context"]["available"])
+            self.assertGreaterEqual(snap["context"]["usedRatio"], 0.94)
+            self.assertTrue(snap["alerts"]["contextHigh"])
+            self.assertEqual(snap["effectiveState"], "thinking")
+            self.assertEqual(snap["mood"], "thinking")
+
+    def test_live_and_stale_running_checkpoint_compacting_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            ann_dir = root / "annotations"
+            data_dir.mkdir()
+            ann_dir.mkdir()
+            cid = "dddddddd-eeee-ffff-1111-222222222222"
+            tp_dir = root / "brain" / cid / ".system_generated/logs"
+            tp_dir.mkdir(parents=True)
+            tp = tp_dir / "transcript.jsonl"
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+            base_lines = [
+                {
+                    "step_index": 602,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-10),
+                    "model": "gemini-helium-high",
+                    "input_tokens": 490000,
+                    "cache_read_tokens": 10000,
+                    "output_tokens": 400,
+                },
+                {
+                    "step_index": 604,
+                    "type": "CHECKPOINT",
+                    "status": "RUNNING",
+                    "created_at": iso(-2),
+                    "input_tokens": 500000,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 0,
+                },
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in base_lines) + "\n", encoding="utf-8")
+
+            shared_io.atomic_write_json(
+                data_dir / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Gemini", "buckets": []}]},
+            )
+            shared_io.atomic_write_json(
+                data_dir / "state.json",
+                {
+                    "state": "thinking",
+                    "event": "PreInvocation",
+                    "conversationId": cid,
+                    "modelName": "gemini-helium-high",
+                    "transcriptPath": str(tp),
+                    "updatedAt": now - 1.0,
+                },
+            )
+            snap_live = telemetry.build_snapshot(data_dir=data_dir, annotations_dir=ann_dir)
+            self.assertEqual(snap_live["effectiveState"], "compacting")
+            self.assertEqual(snap_live["mood"], "compacting")
+
+            # Once a newer step exists after a stale RUNNING checkpoint, do not stay stuck in compacting
+            stale_lines = base_lines + [
+                {
+                    "step_index": 605,
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "created_at": iso(-1),
+                    "content": "next turn",
+                }
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in stale_lines) + "\n", encoding="utf-8")
+            snap_stale = telemetry.build_snapshot(data_dir=data_dir, annotations_dir=ann_dir)
+            self.assertEqual(snap_stale["effectiveState"], "thinking")
+            self.assertEqual(snap_stale["mood"], "thinking")
+
     def test_round2_animation_and_stage_runtime_fixes(self) -> None:
         pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
         stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")

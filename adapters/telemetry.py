@@ -2589,14 +2589,14 @@ def build_snapshot(
         prev_cp = compact_cache.get(active_conv_id) if isinstance(compact_cache.get(active_conv_id), dict) else None
         prev_step = int(prev_cp.get("step") or 0) if prev_cp else 0
         if prev_cp is None:
-            if cp_status == "RUNNING" or (not has_after and isinstance(compact_age, (int, float)) and 0.0 <= compact_age <= 30.0):
+            if (cp_status == "RUNNING" and not has_after) or (not has_after and isinstance(compact_age, (int, float)) and 0.0 <= compact_age <= 30.0):
                 compact_seen_at = now
             else:
                 compact_seen_at = compacted_at or 0.0
             compact_cache[active_conv_id] = {"step": cp_step, "seenAt": round(compact_seen_at, 3)}
             compact_cache_dirty = True
         elif cp_step > prev_step:
-            compact_seen_at = now if (cp_status == "RUNNING" or not has_after) else 0.0
+            compact_seen_at = now if not has_after else 0.0
             compact_cache[active_conv_id] = {"step": cp_step, "seenAt": round(compact_seen_at, 3)}
             compact_cache_dirty = True
         else:
@@ -2605,22 +2605,15 @@ def build_snapshot(
         compact_seen_at = compacted_at or now
 
     seen_age = (now - compact_seen_at) if compact_seen_at > 0 else None
-    is_live_cp = cp_status == "RUNNING"
-    # Pre-emptively show compacting DURING automatic context compaction (when pre-invocation hits >=94% context cap)
-    ctx_ratio_live = float(context.get("usedRatio") or 0.0) if context.get("available") else 0.0
-    is_auto_compacting_now = (
-        hook_state["effectiveState"] == "thinking"
-        and ctx_ratio_live >= 0.94
-        and hook_state["ageSeconds"] <= 90.0
-    )
+    is_live_cp = cp_status == "RUNNING" and not has_after
     # Only show brief post-checkpoint beat (<= 3.2s) if NO next step has started yet
     is_just_landed_cp = (not has_after) and isinstance(seen_age, (int, float)) and 0.0 <= seen_age <= 3.2
-    if (is_live_cp or is_auto_compacting_now or is_just_landed_cp) and hook_state["effectiveState"] != "error":
+    if (is_live_cp or is_just_landed_cp) and hook_state["effectiveState"] != "error":
         prev_eff = hook_state["effectiveState"]
         hook_state["effectiveState"] = "compacting"
         hook_state["actionLabel"] = "压缩上下文" if is_zh else "Compacting"
         hook_state["bubble"] = bubbles_map["compacting"]
-        if is_live_cp or is_auto_compacting_now:
+        if is_live_cp:
             hook_state["settleState"] = ""
             hook_state["settleAfterSeconds"] = 0.0
         else:
