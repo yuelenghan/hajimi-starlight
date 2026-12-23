@@ -21,16 +21,8 @@
       <stop offset="100%" stop-color="#4A43C6" stop-opacity="0.03"/>
     </linearGradient>
     <style>
-      .cm-drift { animation: cmDrift 19s ease-in-out infinite; }
-      .cm-pulse { animation: cmPulse 11s ease-in-out infinite; }
-      @keyframes cmDrift {
-        0%, 100% { opacity: 0.78; }
-        50%      { opacity: 1; }
-      }
-      @keyframes cmPulse {
-        0%, 100% { opacity: 0.56; }
-        50%      { opacity: 0.94; }
-      }
+      .cm-drift { opacity: 0.90; }
+      .cm-pulse { opacity: 0.78; }
       @media (prefers-reduced-motion: reduce) {
         .cm-drift, .cm-pulse { animation: none !important; }
       }

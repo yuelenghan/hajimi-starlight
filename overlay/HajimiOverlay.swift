@@ -174,6 +174,10 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private let panelSize = NSSize(width: 364, height: 980)
     private let petBottomPadDelta: CGFloat = 380
     private var hitRects: [HitRect] = []
+    private var cachedWindowFrame: NSRect = .zero
+    private var cachedHitBoundsInScreen: NSRect = .zero
+    private var lastGlobalMoveCheckAt: CFAbsoluteTime = 0
+    private var lastGlobalMovePt: NSPoint = .zero
     private var localMouseMonitor: Any?
     private var globalMouseMonitor: Any?
     private var dirFD: CInt = -1
@@ -864,6 +868,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         if abs(clamped.x - window.frame.origin.x) > 0.5 || abs(clamped.y - window.frame.origin.y) > 0.5 {
             window.setFrameOrigin(clamped)
         }
+        recomputeCachedHitGeometry()
         syncEdgeLayoutWithWebView()
     }
 
@@ -913,12 +918,52 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         window.contentView = webView
         webView.loadFileURL(overlayHtml, allowingReadAccessTo: pluginRoot)
         window.orderFrontRegardless()
+        recomputeCachedHitGeometry()
         syncEdgeLayoutWithWebView(force: true)
+    }
+
+    private func recomputeCachedHitGeometry() {
+        guard let w = window else {
+            cachedWindowFrame = .zero
+            cachedHitBoundsInScreen = .zero
+            return
+        }
+        let wf = w.frame
+        cachedWindowFrame = wf
+        guard !hitRects.isEmpty else {
+            cachedHitBoundsInScreen = .zero
+            return
+        }
+        var minX = CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+        for r in hitRects {
+            let sx0 = wf.origin.x + r.x
+            let sx1 = sx0 + r.w
+            let sy1 = wf.origin.y + (wf.height - r.y)
+            let sy0 = sy1 - r.h
+            if sx0 < minX { minX = sx0 }
+            if sx1 > maxX { maxX = sx1 }
+            if sy0 < minY { minY = sy0 }
+            if sy1 > maxY { maxY = sy1 }
+        }
+        if minX <= maxX && minY <= maxY {
+            let pad: CGFloat = 18
+            cachedHitBoundsInScreen = NSRect(
+                x: minX - pad,
+                y: minY - pad,
+                width: (maxX - minX) + pad * 2,
+                height: (maxY - minY) + pad * 2
+            )
+        } else {
+            cachedHitBoundsInScreen = .zero
+        }
     }
 
     // Native reliable drag state machine (mouse drag + macOS three-finger drag directly on pet)
     private func hitRectKind(_ mouseScreen: NSPoint) -> String? {
-        let wf = window.frame
+        let wf = cachedWindowFrame.width > 0 ? cachedWindowFrame : window.frame
         guard wf.contains(mouseScreen) else { return nil }
         let localX = mouseScreen.x - wf.origin.x
         let localY = wf.height - (mouseScreen.y - wf.origin.y)
@@ -981,13 +1026,16 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func updateMousePassthrough(at mouseScreen: NSPoint) {
         guard window.isVisible, !isDragging, !mouseDownActive else { return }
-        if !window.frame.contains(mouseScreen) {
+        let wf = cachedWindowFrame.width > 0 ? cachedWindowFrame : window.frame
+        if !wf.contains(mouseScreen) {
             if !window.ignoresMouseEvents {
                 window.ignoresMouseEvents = true
             }
             return
         }
-        let shouldIgnore = !isPointInHitRects(mouseScreen)
+        let shouldIgnore = (cachedHitBoundsInScreen.width > 0 && !cachedHitBoundsInScreen.contains(mouseScreen))
+            ? true
+            : !isPointInHitRects(mouseScreen)
         if window.ignoresMouseEvents != shouldIgnore {
             window.ignoresMouseEvents = shouldIgnore
         }
@@ -1101,8 +1149,24 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 }
                 self.updateMousePassthrough(at: loc)
             case .mouseMoved:
-                if self.mouseDownActive && (NSEvent.pressedMouseButtons & 1) == 0 {
-                    _ = self.endDrag()
+                if self.mouseDownActive {
+                    if (NSEvent.pressedMouseButtons & 1) == 0 {
+                        _ = self.endDrag()
+                    }
+                    return
+                }
+                guard !self.userHidden, self.window.isVisible else { return }
+                if self.window.ignoresMouseEvents && !self.cachedHitBoundsInScreen.contains(loc) {
+                    return
+                }
+                if self.window.ignoresMouseEvents {
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if (now - self.lastGlobalMoveCheckAt) < 0.020 &&
+                       hypot(loc.x - self.lastGlobalMovePt.x, loc.y - self.lastGlobalMovePt.y) < 3.0 {
+                        return
+                    }
+                    self.lastGlobalMoveCheckAt = now
+                    self.lastGlobalMovePt = loc
                 }
                 self.updateMousePassthrough(at: loc)
             default:
@@ -1608,6 +1672,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             if abs(nextOrigin.x - window.frame.origin.x) > 1.0 || abs(nextOrigin.y - window.frame.origin.y) > 1.0 {
                 window.setFrameOrigin(nextOrigin)
             }
+            recomputeCachedHitGeometry()
             syncEdgeLayoutWithWebView()
         }
 
@@ -1652,6 +1717,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 }
             }
             self.hitRects = next
+            self.recomputeCachedHitGeometry()
             self.isCardOpen = next.contains { $0.kind == "card" }
             self.updateMousePassthrough(at: NSEvent.mouseLocation)
         } else if type == "setShowBubble", let val = body["showBubble"] as? Bool {
@@ -2193,6 +2259,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     HitRect(x: 86, y: 520, w: 192, h: 32, kind: "perch"),
                     HitRect(x: 160, y: 410, w: 80, h: 60, kind: "card"),
                 ]
+                self.recomputeCachedHitGeometry()
                 let actorOnlyPt = NSPoint(x: wf.origin.x + 124, y: wf.origin.y + (wf.height - 460))
                 let overlapCardPt = NSPoint(x: wf.origin.x + 180, y: wf.origin.y + (wf.height - 440))
                 let kActor = self.hitRectKind(actorOnlyPt)

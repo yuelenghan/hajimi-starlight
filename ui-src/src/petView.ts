@@ -439,7 +439,7 @@ export const PET_SHARED_CSS = `
     box-sizing: border-box;
     padding: 4px 10px;
     border-radius: 12px;
-    background: rgba(20, 22, 44, 0.86);
+    background: linear-gradient(180deg, rgba(26, 29, 56, 0.95), rgba(18, 20, 40, 0.96));
     border: 1px solid var(--p-border);
     color: #E8EAF6;
     font-size: 10.5px;
@@ -450,9 +450,7 @@ export const PET_SHARED_CSS = `
     overflow-wrap: anywhere;
     word-break: break-word;
     overflow: visible;
-    box-shadow: 0 6px 16px rgba(6, 7, 18, 0.42);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 6px 16px rgba(6, 7, 18, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.08);
     opacity: 0;
     transition: opacity 0.24s ease, transform 0.30s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.22s ease, bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1);
     z-index: 30;
@@ -489,10 +487,10 @@ export const PET_SHARED_CSS = `
     color: #FEF3C7;
   }
   .pet-stage[data-theme="light"] .pet-bubble {
-    background: rgba(255, 255, 255, 0.9);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.97), rgba(245, 246, 255, 0.96));
     border-color: rgba(109, 92, 231, 0.28);
     color: #1E2242;
-    box-shadow: 0 6px 16px rgba(60, 65, 110, 0.14);
+    box-shadow: 0 6px 16px rgba(60, 65, 110, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
   }
   .pet-bubble.bubble-swap {
     animation: hjBubbleSwap 0.24s cubic-bezier(0.22, 1, 0.36, 1) 1;
@@ -643,17 +641,17 @@ export const PET_SHARED_CSS = `
     position: absolute;
     left: 50%;
     bottom: 6px;
-    width: 58px;
-    height: 11px;
-    margin-left: -29px;
+    width: 62px;
+    height: 12px;
+    margin-left: -31px;
     border-radius: 50%;
-    background: radial-gradient(ellipse at center, rgba(10, 12, 28, 0.50) 0%, rgba(10, 12, 28, 0.16) 60%, transparent 100%);
+    background: radial-gradient(ellipse at center, rgba(10, 12, 28, 0.58) 0%, rgba(10, 12, 28, 0.20) 62%, transparent 100%);
     pointer-events: none;
     z-index: 2;
     will-change: transform, opacity;
   }
   .pet-stage[data-theme="light"] .pet-shadow {
-    background: radial-gradient(ellipse at center, rgba(70, 76, 128, 0.28) 0%, rgba(70, 76, 128, 0.08) 60%, transparent 100%);
+    background: radial-gradient(ellipse at center, rgba(70, 76, 128, 0.34) 0%, rgba(70, 76, 128, 0.10) 62%, transparent 100%);
   }
   .pet-anchor::before {
     content: "";
@@ -698,7 +696,7 @@ export const PET_SHARED_CSS = `
   .pet-img-prev.fading {
     opacity: 0;
   }
-  /* Crisp 60fps Retina 2x canvas & WebGL 2D mesh renderers */
+  /* Crisp Retina 2x canvas & WebGL 2D mesh renderers (zero per-frame CSS drop-shadow blur) */
   .pet-canvas,
   .pet-gl-canvas {
     width: 128px;
@@ -709,12 +707,6 @@ export const PET_SHARED_CSS = `
     pointer-events: none;
     transform-origin: 50% 92%;
     backface-visibility: hidden;
-    filter: drop-shadow(0 6px 10px rgba(8, 10, 26, 0.46));
-    transition: filter 0.32s ease;
-  }
-  .pet-stage[data-theme="light"] .pet-canvas,
-  .pet-stage[data-theme="light"] .pet-gl-canvas {
-    filter: drop-shadow(0 5px 9px rgba(86, 92, 148, 0.22));
   }
   .pet-flip.use-canvas .pet-canvas {
     display: block;
@@ -744,9 +736,7 @@ export const PET_SHARED_CSS = `
     transform-style: preserve-3d;
   }
   .pet-stage[data-handoff-dir="to-commander"] .pet-flip.spin-glow .pet-img,
-  .pet-stage[data-handoff-dir="to-commander"] .pet-flip.spin-glow .pet-canvas,
-  .pet-stage[data-handoff-dir="to-executor"] .pet-flip.spin-glow .pet-img,
-  .pet-stage[data-handoff-dir="to-executor"] .pet-flip.spin-glow .pet-canvas {
+  .pet-stage[data-handoff-dir="to-executor"] .pet-flip.spin-glow .pet-img {
     filter: drop-shadow(0 6px 10px rgba(8, 10, 26, 0.46));
   }
   .fx-handoff-flash {
@@ -860,12 +850,10 @@ export const PET_SHARED_CSS = `
     height: 54px;
     display: none;
     opacity: 0.94;
-    filter: drop-shadow(0 4px 6px rgba(8, 10, 26, 0.42));
     pointer-events: none;
   }
   .pet-clone .c-cv.active { display: block; }
-  .pet-stage[data-theme="light"] .pet-clone img,
-  .pet-stage[data-theme="light"] .pet-clone .c-cv {
+  .pet-stage[data-theme="light"] .pet-clone img {
     filter: drop-shadow(0 3px 6px rgba(86, 92, 148, 0.20));
   }
   .pet-clone .c-spark {
@@ -1313,8 +1301,7 @@ export const PET_SHARED_CSS = `
     pointer-events: none;
     transform-origin: 24px 24px;
     animation: hjStarBreathe 3.6s ease-in-out infinite;
-    filter: drop-shadow(0 2px 4px rgba(8, 10, 26, 0.35));
-    transition: filter 0.3s ease, transform 0.36s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.3s ease;
+    transition: transform 0.36s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.3s ease;
   }
   .bf-body {
     stroke: rgba(255, 255, 255, 0.42);
@@ -1498,6 +1485,14 @@ export const PET_SHARED_CSS = `
     animation: hjWarnPulse 1.6s ease-in-out infinite;
   }
   .pet-stage[data-mood="sleepy"] .pet-buddy-btn { opacity: 0.78; }
+  .pet-stage[data-mood="sleepy"]:not(:hover) .bf-wrap,
+  .pet-stage[data-mood="sleepy"]:not(:hover) .pet-buddy-svg,
+  .pet-stage[data-mood="sleepy"]:not(:hover) .bf-inner-facet,
+  .pet-stage[data-mood="sleepy"]:not(:hover) .bf-claude-spokes,
+  .pet-stage[data-mood="sleepy"]:not(:hover) .bf-eyes-normal,
+  .pet-stage[data-mood="sleepy"]:not(:hover) .bf-twinkles i {
+    animation-play-state: paused;
+  }
 
   /* Starlight burst sparks & shy Easter-egg heart */
   .buddy-sparks { position: absolute; inset: 0; pointer-events: none; }
@@ -1896,11 +1891,9 @@ export const PET_SHARED_CSS = `
     height: 32px;
     margin-top: -10px;
     border-radius: 12px;
-    background: rgba(20, 22, 44, 0.82);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: linear-gradient(180deg, rgba(26, 29, 56, 0.94), rgba(18, 20, 40, 0.96));
     border: 1px solid var(--p-border);
-    box-shadow: 0 8px 20px rgba(6, 7, 18, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    box-shadow: 0 8px 20px rgba(6, 7, 18, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.10);
     display: grid;
     grid-template-columns: 1fr 1px 1fr;
     align-items: center;
@@ -1921,16 +1914,16 @@ export const PET_SHARED_CSS = `
     box-shadow: 0 12px 26px rgba(6, 7, 18, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.18);
   }
   .pet-stage[data-theme="light"] .perch {
-    background: color-mix(in srgb, var(--t-bg) 92%, rgba(255, 255, 255, 0.96));
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.97), color-mix(in srgb, var(--t-bg) 95%, #FFFFFF));
     border-color: color-mix(in srgb, var(--t-primary) 34%, transparent);
-    box-shadow: 0 8px 20px rgba(60, 65, 110, 0.15);
+    box-shadow: 0 8px 20px rgba(60, 65, 110, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   }
   .pet-stage[data-theme="light"] .perch:hover {
     border-color: color-mix(in srgb, var(--t-primary) 72%, transparent);
-    box-shadow: 0 10px 22px rgba(60, 65, 110, 0.20);
+    box-shadow: 0 10px 22px rgba(60, 65, 110, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.96);
   }
   .pet-stage[data-theme="dark"] .perch {
-    background: color-mix(in srgb, var(--t-bg) 82%, rgba(20, 22, 44, 0.88));
+    background: linear-gradient(180deg, color-mix(in srgb, var(--t-bg) 88%, rgba(28, 31, 60, 0.95)), color-mix(in srgb, var(--t-bg) 92%, rgba(16, 18, 38, 0.96)));
     border-color: color-mix(in srgb, var(--p-accent) 42%, transparent);
   }
   /* Hair-thin top Context Aura strip clipped neatly inside rounded top edge */
@@ -2017,7 +2010,6 @@ export const PET_SHARED_CSS = `
     font-size: 20px;
     cursor: grab;
     pointer-events: auto;
-    animation: hjOrbPulse 2.8s ease-in-out infinite;
   }
   .pet-orb:active { cursor: grabbing; }
   .orb-emblem {
@@ -2051,7 +2043,10 @@ export const PET_SHARED_CSS = `
   .pet-stage.collapsed .pet-bubble { display: none; }
   .pet-stage.collapsed .pet-orb {
     display: flex;
-    animation: hjOrbPopIn 0.36s cubic-bezier(0.34, 1.56, 0.64, 1) 1, hjOrbPulse 2.8s ease-in-out 0.36s infinite;
+    animation: hjOrbPopIn 0.36s cubic-bezier(0.34, 1.56, 0.64, 1) 1;
+  }
+  .pet-stage.collapsed .pet-orb:hover {
+    animation: hjOrbPulse 2.8s ease-in-out infinite;
   }
   .pet-stage.expanding .pet-anchor,
   .pet-stage.expanding .perch {
@@ -2068,7 +2063,7 @@ export const PET_SHARED_CSS = `
     100% { opacity: 1; transform: scale(1) translateY(0); }
   }
 
-  /* Frosted hover detail card (compact pet-matched width, zero-scroll) */
+  /* Layered starlight hover detail card (compact pet-matched width, zero cross-window blur) */
   .hover-card {
     position: absolute;
     bottom: 164px;
@@ -2080,11 +2075,9 @@ export const PET_SHARED_CSS = `
     overflow-x: hidden;
     padding: 8px 9px;
     border-radius: 13px;
-    background: rgba(20, 22, 44, 0.94);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: linear-gradient(180deg, rgba(24, 27, 52, 0.97), rgba(17, 19, 38, 0.98));
     border: 1px solid rgba(184, 174, 255, 0.36);
-    box-shadow: 0 16px 36px rgba(6, 7, 18, 0.62);
+    box-shadow: 0 16px 36px rgba(6, 7, 18, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
     color: #E8EAF6;
     font-size: 11px;
     line-height: 1.32;
@@ -2349,9 +2342,7 @@ export const PET_SHARED_CSS = `
     height: 28px;
     border-radius: 50%;
     border: 1px solid rgba(196, 181, 253, 0.42);
-    background: rgba(20, 22, 46, 0.90);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    background: linear-gradient(180deg, rgba(26, 29, 58, 0.96), rgba(18, 20, 42, 0.97));
     color: #E8EAF6;
     font-size: 12px;
     line-height: 1;
@@ -2578,8 +2569,8 @@ export const PET_SHARED_CSS = `
     62%, 72% { transform: translate(1.0px, -0.2px); }
   }
   @keyframes hjStarBreathe {
-    0%, 100% { transform: scale(1) rotate(0deg); filter: drop-shadow(0 2px 4px rgba(8, 10, 26, 0.35)); }
-    50%      { transform: scale(1.045) rotate(1.5deg); filter: drop-shadow(0 3px 6px rgba(8, 10, 26, 0.44)); }
+    0%, 100% { transform: scale(1) rotate(0deg); }
+    50%      { transform: scale(1.045) rotate(1.5deg); }
   }
   @keyframes hjStarFacet {
     0%, 100% { opacity: 0.14; transform: scale(0.92) rotate(0deg); }
@@ -4335,6 +4326,25 @@ export function createPetWidget(
     resetActorAndBuddyTransforms();
   }
 
+  function getAdaptiveFrameIntervalMs(profileOrAction: string | null, now: number): number {
+    if (meshTouchMode > 0 && meshTouchStartAt > 0 && (now - meshTouchStartAt) < Math.max(1500, meshTouchDurMs)) {
+      return 0;
+    }
+    const effMood = lastMood || profileOrAction || 'idle';
+    if (effMood === 'sleepy' || profileOrAction === 'sleepy') {
+      return 125; // ~8 FPS peaceful rest
+    }
+    if (
+      effMood === 'idle' ||
+      effMood === 'quota_warn' ||
+      profileOrAction === 'idle' ||
+      profileOrAction === 'quota_warn'
+    ) {
+      return 55; // ~18 FPS smooth anime idle breathing + ear/tail sway
+    }
+    return 16; // ~60 FPS cap for active work states
+  }
+
   function startMeshPoseLoop(src: string, profileKey: string, blinkSrc?: string): void {
     if (runTimer !== null) { window.clearInterval(runTimer); runTimer = null; }
     if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
@@ -4350,12 +4360,19 @@ export function createPetWidget(
     const startTs = performance.now();
     let nextBlinkAt = blinkSrc && blinkSrc !== src ? startTs + 3200 + Math.random() * 1800 : Infinity;
     let blinkEndAt = 0;
+    let lastDrawTs = 0;
 
     const step = (now: number) => {
       if (paused || collapsed || document.hidden) {
         clipRaf = null;
         return;
       }
+      const minInterval = getAdaptiveFrameIntervalMs(profileKey, now);
+      if (lastDrawTs > 0 && minInterval > 0 && (now - lastDrawTs) < minInterval) {
+        clipRaf = requestAnimationFrame(step);
+        return;
+      }
+      lastDrawTs = now;
       let activeSrc = src;
       if (blinkSrc && blinkSrc !== src) {
         if (now >= nextBlinkAt && blinkEndAt === 0) {
@@ -4413,13 +4430,14 @@ export function createPetWidget(
     }
 
     const startTs = performance.now();
+    let lastDrawTs = 0;
     const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
     const tierScale = PERSONA_SPEED_SCALE[currentPersona] ?? (tCfg.tier === 'turbo' ? 0.70 : (tCfg.tier === 'titan' ? 1.30 : 1.12));
     // Steady, silky GPU-accelerated anime cel cadence:
     // - 18-frame Veo 3.1 true anime strips: ALL 18 crisp hand-drawn frames (~12-15 FPS broadcast anime!)
     // - 12-frame Live2D strips (commander/*): all 12 crisp frames in ~960–1150ms
     // - 6-keyframe hand-drawn strips (legacy 24f): crisp 6 cels in ~760–1080ms
-    // + simultaneous 60 FPS GPU WebGL feline ear/tail/hair/purr mesh deformation (feet & desks 100% ground-pinned!)
+    // + state-adaptive WebGL feline ear/tail/hair/purr mesh deformation (60 FPS active/touch, 18 FPS idle, 8 FPS sleepy)
     const effScale = (actionKey === 'idle' || actionKey === 'sleepy' || actionKey === 'think')
       ? Math.min(1.25, Math.max(0.88, tierScale))
       : tierScale;
@@ -4454,6 +4472,12 @@ export function createPetWidget(
         clipRaf = null;
         return;
       }
+      const minInterval = getAdaptiveFrameIntervalMs(actionKey || profileKey, now);
+      if (lastDrawTs > 0 && minInterval > 0 && (now - lastDrawTs) < minInterval) {
+        clipRaf = requestAnimationFrame(step);
+        return;
+      }
+      lastDrawTs = now;
       const elapsed = now - startTs;
       const timeSec = elapsed / 1000;
       if (strip && strip.ready && !strip.failed) {

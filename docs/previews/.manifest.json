@@ -43,7 +43,7 @@
       ]
     },
     "action-sew.gif": {
-      "sha256": "1c17acf6162d9a5f27acd9ca796d5d8e894d1e062a07ea4570f2cbd7a712f557",
+      "sha256": "b3f7d8e2234024cf82ab1980cd94211abde7a29890ff5b86ab483f8bb00e28a0",
       "sources": [
         "assets/pet/strips/hydrogen/sew.webp"
       ]
@@ -55,7 +55,7 @@
       ]
     },
     "action-spin.gif": {
-      "sha256": "cd9761b17e9bb122ad6043231ba5ba2473c640537a944cb5b804e0c76c2456e3",
+      "sha256": "0ef8467e191d7e817e7111b6ede7f123fc7dd1327a4542596b60decffe68f908",
       "sources": [
         "ui-src/src/handoffFx.ts",
         "assets/pet/strips/neon/spin.webp",
@@ -136,7 +136,7 @@
       ]
     },
     "outfit-spring.gif": {
-      "sha256": "321b3b1d5c0aeaabb72180e80648a87f8dc5258a3fe6f7b0d392fcd3206b30c9",
+      "sha256": "af0ca34c23bce47e791cb5ae04bc52bd7f7a195592d6623a194c250da17b3347",
       "sources": [
         "assets/pet/strips/spring/helium/sew.webp"
       ]

@@ -1253,9 +1253,15 @@ function drawGalleryStrip(
   ctx.drawImage(entry.img, idx * sw, 0, sw, sh, 0, 0, cw, ch);
 }
 
+const GALLERY_FRAME_INTERVAL_MS = 50;
+
 function galleryTickStep(now: number): void {
   if (document.hidden || prefersReduced) {
     galleryRaf = null;
+    return;
+  }
+  if (galleryLastStepAt > 0 && (now - galleryLastStepAt) < GALLERY_FRAME_INTERVAL_MS) {
+    galleryRaf = requestAnimationFrame(galleryTickStep);
     return;
   }
   galleryLastStepAt = now;
@@ -1326,8 +1332,8 @@ function galleryTickStep(now: number): void {
 
 function startGalleryTicker(): void {
   if (prefersReduced || document.hidden || galleryRaf !== null || runTileImgs.length === 0) return;
-  galleryLastStepAt = performance.now();
-  galleryStartAt = galleryLastStepAt;
+  galleryStartAt = performance.now();
+  galleryLastStepAt = 0;
   galleryRaf = requestAnimationFrame(galleryTickStep);
 }
 

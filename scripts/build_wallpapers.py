@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Build responsive living SVG wallpapers for Hajimi Starlight (Dark, Light & Mist).
+"""Build responsive SVG wallpapers for Hajimi Starlight (Dark, Light & Mist).
 
 Generates:
   - assets/chat-dark.svg   (responsive feathered watercolor borders + firefly halos + stars + narrow mask + ultrawide pinning)
   - assets/chat-light.svg  (light watercolor borders + honey halos + pastel stars + narrow mask + ultrawide pinning)
-  - assets/home-dark.svg   (starry midnight sky + comet starlight arc + twinkling 4-point Gemini stars + right-anchored catgirl portrait with narrow-screen fade mask)
-  - assets/home-light.svg  (luminous pastel sky + responsive botanical borders + twinkling stars + reduced-motion support)
-  - assets/home-mist.svg   (low-glare morning-mist pure-vector sky + sweeping starlight comet arcs + twinkling 4-point stars)
+  - assets/home-dark.svg   (starry midnight sky + comet starlight arc + 4-point Gemini stars + right-anchored catgirl portrait with narrow-screen fade mask)
+  - assets/home-light.svg  (luminous pastel sky + responsive botanical borders + stars + reduced-motion support)
+  - assets/home-mist.svg   (low-glare morning-mist pure-vector sky + sweeping starlight comet arcs + 4-point stars)
   - assets/chat-mist.svg   (ultra-light pure-vector reading canvas with subtle orbital arcs & corner constellation marks)
 
-All animations use pure CSS with `@media (prefers-reduced-motion: reduce)` fallbacks.
+Defaults to zero-idle-repaint static vector/watercolor rendering so Chromium/Antigravity consumes 0% idle GPU.
+Pass `--living` to opt in to continuous infinite CSS keyframe animations.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import io
 import math
@@ -67,20 +69,16 @@ def _detect_warm_lights(strip_rgb: Image.Image, mode: str, max_lights: int = 10)
     arr = np.array(strip_rgb.convert("RGB"), dtype=np.float32)
     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
     if mode == "dark":
-        # Warm glowing dots against dark midnight watercolor
         score = np.maximum(0.0, (r * 0.55 + g * 0.45) - 145.0) * np.maximum(0.0, (r - b) / 60.0)
         thresh = 28.0
     else:
-        # Warm glowing honey orbs against light pastel watercolor
-        warm = (r - b)
+        warm = r - b
         bright = (r + g) * 0.5
         score = np.where((bright > 225.0) & (warm > 14.0), (bright - 210.0) * (warm / 25.0), 0.0)
         thresh = 18.0
 
-    # Non-maximum suppression via greedy peak extraction
     h, w = score.shape
     work = score.copy()
-    # Keep halos clear of extreme inner feather zone
     lights: list[tuple[float, float, float]] = []
     min_dist = 46
     for _ in range(max_lights):
@@ -100,7 +98,6 @@ def _detect_warm_lights(strip_rgb: Image.Image, mode: str, max_lights: int = 10)
 def _detect_hairpin_star(home_rgb: Image.Image) -> tuple[float, float]:
     """Locate the warm golden 4-point star hairpin on the catgirl in home-wallpaper.webp."""
     arr = np.array(home_rgb.convert("RGB"), dtype=np.float32)
-    # Search region around upper-right character head (x: 740..960, y: 150..320)
     sub = arr[150:320, 740:960]
     r, g, b = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
     gold = np.maximum(0.0, r - 180.0) * np.maximum(0.0, g - 135.0) * np.maximum(0.0, (r - b) - 55.0)
@@ -111,7 +108,44 @@ def _detect_hairpin_star(home_rgb: Image.Image) -> tuple[float, float]:
     return 858.0, 232.0
 
 
-COMMON_ANIM_CSS = """
+STATIC_COMMON_CSS = """
+    .tw1 { opacity: 0.78; }
+    .tw2 { opacity: 0.52; }
+    .tw3 { opacity: 0.90; }
+    .tw4 { opacity: 0.42; }
+    .tw5 { opacity: 0.64; }
+
+    .dr1 { opacity: 0.68; }
+    .dr2 { opacity: 0.56; }
+    .dr3 { opacity: 0.64; }
+    .dr4 { opacity: 0.52; }
+
+    .fl1 { opacity: 0.62; }
+    .fl2 { opacity: 0.46; }
+    .fl3 { opacity: 0.58; }
+    .fl4 { opacity: 0.50; }
+
+    .wideEdges { display: none; }
+    @media (min-aspect-ratio: 14/9) {
+      .sideStrip { display: none; }
+      .wideEdges { display: inline; }
+    }
+
+    .border-left  { transform-origin: 0px 378px; transform: scale(1.028); }
+    .border-right { transform-origin: 1344px 378px; transform: scale(1.028); }
+
+    @media (prefers-reduced-motion: reduce) {
+      .tw1, .tw2, .tw3, .tw4, .tw5,
+      .dr1, .dr2, .dr3, .dr4,
+      .fl1, .fl2, .fl3, .fl4,
+      .border-left, .border-right,
+      .portraitFloat {
+        animation: none !important;
+      }
+    }
+"""
+
+LIVING_COMMON_ANIM_CSS = """
     @keyframes tw1 { 0%, 100% { opacity: 0.24; } 50% { opacity: 0.92; } }
     @keyframes tw2 { 0%, 100% { opacity: 0.84; } 45% { opacity: 0.18; } }
     @keyframes tw3 { 0%, 100% { opacity: 0.36; } 35% { opacity: 0.96; } 72% { opacity: 0.20; } }
@@ -197,7 +231,7 @@ COMMON_ANIM_CSS = """
 """
 
 
-def _make_stars_svg(mode: str, seed: int, count: int = 56, max_y: int = 740) -> str:
+def _make_stars_svg(mode: str, seed: int, count: int = 56, max_y: int = 740, living: bool = False) -> str:
     rng = random.Random(seed)
     if mode == "dark":
         palette = ["#E8EAF6", "#C4B5FD", "#93C5FD", "#F6C177", "#A5B4FC"]
@@ -211,27 +245,27 @@ def _make_stars_svg(mode: str, seed: int, count: int = 56, max_y: int = 740) -> 
         y = round(rng.uniform(18, max_y), 1)
         cls = f"tw{(i % 5) + 1}"
         delay = round(rng.uniform(-6.0, 0.0), 2)
+        style_attr = f' style="animation-delay:{delay}s"' if living else ""
         color = rng.choice(palette)
         if i % 6 == 0:
-            # 4-point Gemini star sparkle
             s = round(rng.uniform(3.2, 5.8), 1)
             k = round(s * 0.27, 2)
             lines.append(
                 f'      <g transform="translate({x} {y})" opacity="{base_op}">'
-                f'<path class="{cls}" style="animation-delay:{delay}s" fill="{color}" '
+                f'<path class="{cls}"{style_attr} fill="{color}" '
                 f'd="M0 {-s} L{k} {-k} L{s} 0 L{k} {k} L0 {s} L{-k} {k} L{-s} 0 L{-k} {-k} Z"/>'
                 f"</g>"
             )
         else:
             r = round(rng.uniform(0.9, 2.0), 2)
             lines.append(
-                f'      <circle class="{cls}" style="animation-delay:{delay}s" '
+                f'      <circle class="{cls}"{style_attr} '
                 f'cx="{x}" cy="{y}" r="{r}" fill="{color}" opacity="{base_op}"/>'
             )
     return "\n".join(lines)
 
 
-def _make_stardust_svg(mode: str, seed: int, count: int = 24, max_y: int = 660) -> str:
+def _make_stardust_svg(mode: str, seed: int, count: int = 24, max_y: int = 660, living: bool = False) -> str:
     rng = random.Random(seed)
     if mode == "dark":
         palette = ["#C4B5FD", "#93C5FD", "#F6C177", "#E8EAF6"]
@@ -246,22 +280,24 @@ def _make_stardust_svg(mode: str, seed: int, count: int = 24, max_y: int = 660) 
         r = round(rng.uniform(1.1, 2.4), 2)
         cls = f"dr{(i % 4) + 1}"
         delay = round(rng.uniform(-18.0, 0.0), 2)
+        style_attr = f' style="animation-delay:{delay}s"' if living else ""
         color = rng.choice(palette)
         lines.append(
             f'      <g transform="translate({x} {y})" opacity="{op}">'
-            f'<circle class="{cls}" style="animation-delay:{delay}s" cx="0" cy="0" r="{r}" fill="{color}"/>'
+            f'<circle class="{cls}"{style_attr} cx="0" cy="0" r="{r}" fill="{color}"/>'
             f"</g>"
         )
     return "\n".join(lines)
 
 
-def _make_firefly_halos_svg(lights: list[tuple[float, float, float]], x_offset: float) -> str:
+def _make_firefly_halos_svg(lights: list[tuple[float, float, float]], x_offset: float, living: bool = False) -> str:
     lines: list[str] = []
     for i, (cx, cy, rad) in enumerate(lights):
         cls = f"fl{(i % 4) + 1}"
         delay = round(-1.35 * (i % 5), 2)
+        style_attr = f' style="animation-delay:{delay}s"' if living else ""
         lines.append(
-            f'        <circle class="{cls}" style="animation-delay:{delay}s" '
+            f'        <circle class="{cls}"{style_attr} '
             f'cx="{cx + x_offset:.1f}" cy="{cy:.1f}" r="{rad:.1f}" fill="url(#fireflyGlow)"/>'
         )
     return "\n".join(lines)
@@ -296,6 +332,7 @@ def build_framed_wallpaper_svg(
     is_home: bool,
     strip_w: int,
     seed_offset: int,
+    living: bool = False,
 ) -> str:
     im = Image.open(src_webp).convert("RGB")
     w, h = im.size  # 1344 x 756
@@ -305,7 +342,6 @@ def build_framed_wallpaper_svg(
     right_crop = im.crop((w - strip_w, 0, w, h))
 
     if is_home and mode == "light":
-        # Gentle pigment boost on Home Light so botanical borders remain clear under Antigravity's native Home fade
         left_crop = ImageEnhance.Color(left_crop).enhance(1.18)
         left_crop = ImageEnhance.Contrast(left_crop).enhance(1.06)
         right_crop = ImageEnhance.Color(right_crop).enhance(1.18)
@@ -327,10 +363,11 @@ def build_framed_wallpaper_svg(
     halo_o1 = "0.26" if mode == "dark" else "0.18"
     shade_op = ".88" if not is_home else ".45"
 
-    stars_svg = _make_stars_svg(mode, seed=101 + seed_offset, count=60 if mode == "dark" else 44)
-    dust_svg = _make_stardust_svg(mode, seed=303 + seed_offset, count=24 if mode == "dark" else 18)
-    left_halos = _make_firefly_halos_svg(left_lights, 0.0)
-    right_halos = _make_firefly_halos_svg(right_lights, float(w - strip_w))
+    common_css = LIVING_COMMON_ANIM_CSS if living else STATIC_COMMON_CSS
+    stars_svg = _make_stars_svg(mode, seed=101 + seed_offset, count=60 if mode == "dark" else 44, living=living)
+    dust_svg = _make_stardust_svg(mode, seed=303 + seed_offset, count=24 if mode == "dark" else 18, living=living)
+    left_halos = _make_firefly_halos_svg(left_lights, 0.0, living=living)
+    right_halos = _make_firefly_halos_svg(right_lights, float(w - strip_w), living=living)
     strip_pct = round((strip_w / w) * 100.0, 2)
     right_x_pct = round(100.0 - strip_pct, 2)
 
@@ -352,13 +389,13 @@ def build_framed_wallpaper_svg(
       <stop offset="100%" stop-color="{halo_c1}" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <style>{COMMON_ANIM_CSS}</style>
+  <style>{common_css}</style>
 
   <!-- Base Starlight Sky -->
   <rect width="100%" height="100%" fill="{bg}"/>
   <rect width="100%" height="100%" fill="url(#nebulaAura)"/>
 
-  <!-- Ambient twinkling 4-point Gemini stars & gentle stardust -->
+  <!-- Ambient 4-point Gemini stars & gentle stardust -->
   <svg x="0" y="0" width="100%" height="100%" viewBox="0 0 {w} {h}" preserveAspectRatio="xMidYMid slice">
     <g class="stars">
 {stars_svg}
@@ -409,25 +446,24 @@ def build_framed_wallpaper_svg(
 """
 
 
-def build_home_dark_svg(src_webp: Path) -> str:
-    """Build living dark home wallpaper with starry midnight sky + right-anchored catgirl portrait."""
+def build_home_dark_svg(src_webp: Path, living: bool = False) -> str:
+    """Build dark home wallpaper with starry midnight sky + right-anchored catgirl portrait."""
     im = Image.open(src_webp).convert("RGB")
     w, h = im.size  # 1344 x 756
     assert (w, h) == (1344, 756), f"Unexpected home wallpaper size {im.size}"
 
-    # Detect golden 4-point star hairpin coordinate before cropping
     pin_x, pin_y = _detect_hairpin_star(im)
 
-    # Sample exact vertical background ramp from the calm left sky of home-wallpaper.webp for seamless blending
     arr_home = np.array(im, dtype=np.float32)
+
     def _sample_hex(y0: int, y1: int) -> str:
         avg = arr_home[y0:y1, 80:360, :].mean(axis=(0, 1))
         return f"#{int(round(avg[0])):02X}{int(round(avg[1])):02X}{int(round(avg[2])):02X}"
+
     sky_top = _sample_hex(0, 120)
     sky_mid = _sample_hex(300, 440)
     sky_bot = _sample_hex(620, 756)
 
-    # Crop wider right-side portrait slice (420..1344 -> 924 x 756) with ultra-wide soft feather
     crop_x0 = 420
     portrait = im.crop((crop_x0, 0, w, h))
     portrait_feathered = _feather_portrait_left_bottom(portrait, left_px=280, bottom_px=110)
@@ -437,10 +473,12 @@ def build_home_dark_svg(src_webp: Path) -> str:
     rel_pin_x = round(pin_x - crop_x0, 1)
     rel_pin_y = round(pin_y, 1)
 
-    stars_svg = _make_stars_svg("dark", seed=505, count=72, max_y=700)
-    dust_svg = _make_stardust_svg("dark", seed=707, count=26, max_y=640)
+    common_css = LIVING_COMMON_ANIM_CSS if living else STATIC_COMMON_CSS
+    stars_svg = _make_stars_svg("dark", seed=505, count=72, max_y=700, living=living)
+    dust_svg = _make_stardust_svg("dark", seed=707, count=26, max_y=640, living=living)
 
-    home_extra_css = """
+    if living:
+        home_extra_css = """
     @keyframes portraitBreathe {
       0%, 100% { transform: translateY(0px) scale(1); }
       50%      { transform: translateY(-3px) scale(1.006); }
@@ -463,6 +501,22 @@ def build_home_dark_svg(src_webp: Path) -> str:
     .arcDash {
       animation: dashDrift 22s linear infinite;
     }
+    .vp-narrow { display: none; }
+    @media (max-aspect-ratio: 4/3), (max-width: 960px) {
+      .vp-wide { display: none; }
+      .vp-narrow { display: inline; opacity: 0.86; }
+    }
+    @media (max-width: 680px) {
+      .vp-narrow { opacity: 0.62; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .arcComet, .arcDash {
+        animation: none !important;
+      }
+    }
+"""
+    else:
+        home_extra_css = """
     .vp-narrow { display: none; }
     @media (max-aspect-ratio: 4/3), (max-width: 960px) {
       .vp-wide { display: none; }
@@ -511,20 +565,20 @@ def build_home_dark_svg(src_webp: Path) -> str:
     </mask>
     <g id="portraitScene" class="portraitFloat">
       <image x="0" y="0" width="{pw}" height="{h}" href="{portrait_b64}"/>
-      <!-- Breathing starlight gleam over the 4-point Gemini hairpin -->
+      <!-- Starlight gleam over the 4-point Gemini hairpin -->
       <circle class="fl1" cx="{rel_pin_x}" cy="{rel_pin_y}" r="24" fill="url(#pinGlow)"/>
       <g transform="translate({rel_pin_x} {rel_pin_y})">
         <path class="tw3" fill="#FFF7DE" d="M0 -9 L2.2 -2.2 L9 0 L2.2 2.2 L0 9 L-2.2 2.2 L-9 0 L-2.2 -2.2 Z"/>
       </g>
     </g>
   </defs>
-  <style>{COMMON_ANIM_CSS}{home_extra_css}</style>
+  <style>{common_css}{home_extra_css}</style>
 
   <!-- Deep starlight sky & subtle nebula wash -->
   <rect width="100%" height="100%" fill="url(#midnightSky)"/>
   <rect width="100%" height="100%" fill="url(#nebulaGlow)"/>
 
-  <!-- Living twinkling stars, gentle sweeping starlight comet arc & drifting stardust -->
+  <!-- Twinkling stars, sweeping starlight comet arc & stardust -->
   <svg x="0" y="0" width="100%" height="100%" viewBox="0 0 {w} {h}" preserveAspectRatio="xMidYMid slice">
     <g fill="none" stroke-linecap="round">
       <g transform="translate(360 285) rotate(-14) scale(1 0.38)">
@@ -554,11 +608,13 @@ def build_home_dark_svg(src_webp: Path) -> str:
 """
 
 
-def build_home_mist_svg() -> str:
+def build_home_mist_svg(living: bool = False) -> str:
     """Build low-glare morning-mist pure-vector Home wallpaper with sweeping starlight arcs."""
-    stars_svg = _make_stars_svg("light", seed=808, count=38, max_y=700)
-    dust_svg = _make_stardust_svg("light", seed=909, count=14, max_y=640)
-    mist_css = """
+    common_css = LIVING_COMMON_ANIM_CSS if living else STATIC_COMMON_CSS
+    stars_svg = _make_stars_svg("light", seed=808, count=38, max_y=700, living=living)
+    dust_svg = _make_stardust_svg("light", seed=909, count=14, max_y=640, living=living)
+    if living:
+        mist_css = """
     @keyframes arcFlow {
       from { stroke-dashoffset: 0; }
       to   { stroke-dashoffset: -1000; }
@@ -574,6 +630,15 @@ def build_home_mist_svg() -> str:
     .arcCometA { animation: arcFlow 24s linear infinite; }
     .arcCometB { animation: arcFlowRev 30s linear infinite; }
     .mistDrift { animation: mistDrift 16s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .arcCometA, .arcCometB, .mistDrift {
+        animation: none !important;
+      }
+    }
+"""
+    else:
+        mist_css = """
+    .mistDrift { opacity: 0.90; }
     @media (prefers-reduced-motion: reduce) {
       .arcCometA, .arcCometB, .mistDrift {
         animation: none !important;
@@ -613,7 +678,7 @@ def build_home_mist_svg() -> str:
       <stop offset="100%" stop-color="#B45309" stop-opacity="0.08"/>
     </linearGradient>
   </defs>
-  <style>{COMMON_ANIM_CSS}{mist_css}</style>
+  <style>{common_css}{mist_css}</style>
 
   <!-- Calm low-glare morning-mist canvas -->
   <rect width="100%" height="100%" fill="url(#mistSky)"/>
@@ -661,9 +726,33 @@ def build_home_mist_svg() -> str:
 """
 
 
-def build_chat_mist_svg() -> str:
+def build_chat_mist_svg(living: bool = False) -> str:
     """Build ultra-lightweight (~4 KB) pure-vector Chat wallpaper for Hajimi Mist."""
-    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+    if living:
+        style_block = """    <style>
+      .cm-drift { animation: cmDrift 19s ease-in-out infinite; }
+      .cm-pulse { animation: cmPulse 11s ease-in-out infinite; }
+      @keyframes cmDrift {
+        0%, 100% { opacity: 0.78; }
+        50%      { opacity: 1; }
+      }
+      @keyframes cmPulse {
+        0%, 100% { opacity: 0.56; }
+        50%      { opacity: 0.94; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cm-drift, .cm-pulse { animation: none !important; }
+      }
+    </style>"""
+    else:
+        style_block = """    <style>
+      .cm-drift { opacity: 0.90; }
+      .cm-pulse { opacity: 0.78; }
+      @media (prefers-reduced-motion: reduce) {
+        .cm-drift, .cm-pulse { animation: none !important; }
+      }
+    </style>"""
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
   <defs>
     <radialGradient id="cm-bg1" cx="82%" cy="20%" r="52%">
       <stop offset="0%" stop-color="#4A43C6" stop-opacity="0.10"/>
@@ -685,21 +774,7 @@ def build_chat_mist_svg() -> str:
       <stop offset="50%" stop-color="#2563EB" stop-opacity="0.22"/>
       <stop offset="100%" stop-color="#4A43C6" stop-opacity="0.03"/>
     </linearGradient>
-    <style>
-      .cm-drift { animation: cmDrift 19s ease-in-out infinite; }
-      .cm-pulse { animation: cmPulse 11s ease-in-out infinite; }
-      @keyframes cmDrift {
-        0%, 100% { opacity: 0.78; }
-        50%      { opacity: 1; }
-      }
-      @keyframes cmPulse {
-        0%, 100% { opacity: 0.56; }
-        50%      { opacity: 0.94; }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .cm-drift, .cm-pulse { animation: none !important; }
-      }
-    </style>
+{style_block}
   </defs>
 
   <rect width="1600" height="1000" fill="#D2DBE8" fill-opacity="0.80"/>
@@ -731,27 +806,36 @@ def build_chat_mist_svg() -> str:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate Hajimi Starlight SVG wallpapers.")
+    parser.add_argument(
+        "--living",
+        action="store_true",
+        help="Include continuous infinite CSS keyframe animations (default: static zero-idle-repaint mode).",
+    )
+    args = parser.parse_args()
+    living = bool(args.living)
+
     outputs: dict[str, str] = {
         "chat-dark.svg": build_framed_wallpaper_svg(
-            ASSETS_DIR / "chat-dark.webp", mode="dark", is_home=False, strip_w=420, seed_offset=0
+            ASSETS_DIR / "chat-dark.webp", mode="dark", is_home=False, strip_w=420, seed_offset=0, living=living
         ),
         "chat-light.svg": build_framed_wallpaper_svg(
-            ASSETS_DIR / "chat-light.webp", mode="light", is_home=False, strip_w=368, seed_offset=100
+            ASSETS_DIR / "chat-light.webp", mode="light", is_home=False, strip_w=368, seed_offset=100, living=living
         ),
-        "home-dark.svg": build_home_dark_svg(ASSETS_DIR / "home-wallpaper.webp"),
+        "home-dark.svg": build_home_dark_svg(ASSETS_DIR / "home-wallpaper.webp", living=living),
         "home-light.svg": build_framed_wallpaper_svg(
-            ASSETS_DIR / "chat-light.webp", mode="light", is_home=True, strip_w=368, seed_offset=200
+            ASSETS_DIR / "chat-light.webp", mode="light", is_home=True, strip_w=368, seed_offset=200, living=living
         ),
-        "home-mist.svg": build_home_mist_svg(),
-        "chat-mist.svg": build_chat_mist_svg(),
+        "home-mist.svg": build_home_mist_svg(living=living),
+        "chat-mist.svg": build_chat_mist_svg(living=living),
     }
 
+    mode_str = "living" if living else "static zero-repaint"
     for fname, svg_text in outputs.items():
-        # Validate XML well-formedness strictly before writing
         ET.fromstring(svg_text)
         out_path = ASSETS_DIR / fname
         out_path.write_text(svg_text, encoding="utf-8")
-        print(f"Wrote {out_path.name:16s} ({out_path.stat().st_size / 1024:6.1f} KB) [XML OK]")
+        print(f"Wrote {out_path.name:16s} ({out_path.stat().st_size / 1024:6.1f} KB) [XML OK, {mode_str}]")
 
 
 if __name__ == "__main__":

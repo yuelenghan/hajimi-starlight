@@ -20,116 +20,72 @@
       @media (max-width: 520px) {
         .emblem-wrap { opacity: 0.54; }
       }
-      .star-breathe {
-        transform-box: fill-box;
-        transform-origin: center;
-        animation: starBreathe 5.2s ease-in-out infinite;
-      }
-      .dot-twinkle {
-        transform-box: fill-box;
-        transform-origin: center;
-        animation: dotTwinkle 4.4s ease-in-out infinite;
-      }
-      .mist-breathe {
-        animation: mistBreathe 8.4s ease-in-out infinite;
-      }
-      .r-tall { will-change: transform, opacity; animation: riseTall var(--d, 13.5s) linear var(--b, 0s) infinite; }
-      .r-mid  { will-change: transform, opacity; animation: riseMid  var(--d, 10.8s) linear var(--b, 0s) infinite; }
-      .r-low  { will-change: transform, opacity; animation: riseLow  var(--d, 8.2s)  ease-in-out var(--b, 0s) infinite; }
+      .star-breathe { opacity: 0.78; }
+      .dot-twinkle  { opacity: 0.54; }
+      .mist-breathe { opacity: 0.88; }
+      .r-tall { opacity: 0.32; transform: translate(0px, -68px); }
+      .r-mid  { opacity: 0.28; transform: translate(0px, -46px); }
+      .r-low  { opacity: 0.24; transform: translate(0px, -28px); }
 
-      @keyframes starBreathe {
-        0%, 16%, 84%, 100% { opacity: 0.36; transform: scale(0.86); }
-        50%                { opacity: 0.90; transform: scale(1.06); }
-      }
-      @keyframes dotTwinkle {
-        0%, 100% { opacity: 0.20; transform: scale(0.82); }
-        50%      { opacity: 0.78; transform: scale(1.1); }
-      }
-      @keyframes mistBreathe {
-        0%, 100% { opacity: 0.72; }
-        50%      { opacity: 1; }
-      }
-      @keyframes riseTall {
-        0%   { transform: translate3d(0, 26px, 0); opacity: 0; }
-        16%  { opacity: 0.64; }
-        78%  { opacity: 0.32; }
-        100% { transform: translate3d(0, -196px, 0); opacity: 0; }
-      }
-      @keyframes riseMid {
-        0%   { transform: translate3d(0, 22px, 0); opacity: 0; }
-        18%  { opacity: 0.58; }
-        76%  { opacity: 0.28; }
-        100% { transform: translate3d(0, -138px, 0); opacity: 0; }
-      }
-      @keyframes riseLow {
-        0%   { transform: translate3d(0, 18px, 0); opacity: 0; }
-        24%  { opacity: 0.52; }
-        74%  { opacity: 0.24; }
-        100% { transform: translate3d(0, -82px, 0); opacity: 0; }
-      }
       @media (prefers-reduced-motion: reduce) {
         .star-breathe, .dot-twinkle, .mist-breathe,
         .r-tall, .r-mid, .r-low {
           animation: none !important;
         }
-        .star-breathe { opacity: 0.72; }
-        .dot-twinkle  { opacity: 0.48; }
-        .r-tall, .r-mid, .r-low { opacity: 0.28; transform: translate3d(0, -48px, 0); }
       }
     </style>
   </defs>
 
-  <!-- Top-left pinned Starlight emblem (Light & Mist modes; stays clear of right-aligned user bubbles; no ring around 4-point star) -->
+  <!-- Top-left pinned Starlight emblem (Light & Mist modes; zero continuous GPU repaint) -->
   <svg class="emblem-wrap" width="100%" height="100%" viewBox="0 0 900 180" preserveAspectRatio="xMinYMin meet" pointer-events="none">
     <g>
-      <!-- Clean breathing 4-point Gemini star (no outer circle/ring) -->
       <g class="star-breathe">
         <path d="M40,26 Q40,37 51,37 Q40,37 40,48 Q40,37 29,37 Q40,37 40,26 Z" fill="url(#sl-star-light)"/>
       </g>
-      <circle class="dot-twinkle" style="animation-delay:-1.7s" cx="53" cy="28" r="1.4" fill="#B45309"/>
+      <circle class="dot-twinkle" cx="53" cy="28" r="1.4" fill="#B45309"/>
 
       <text x="64" y="35" fill="#4A43C6" fill-opacity="0.74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" letter-spacing="1.8">HAJIMI</text>
       <text x="64" y="46" fill="#1E2242" fill-opacity="0.46" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="7.6" letter-spacing="1.4">STARLIGHT</text>
 
       <path d="M136,38 L162,30 L188,38" fill="none" stroke="url(#sl-line-light)" stroke-width="0.95" stroke-linecap="round"/>
-      <circle class="dot-twinkle" style="animation-delay:-0.8s" cx="136" cy="38" r="1.5" fill="#B45309"/>
-      <circle class="dot-twinkle" style="animation-delay:-2.1s" cx="162" cy="30" r="1.8" fill="#5B4BD6"/>
-      <circle class="dot-twinkle" style="animation-delay:-3.4s" cx="188" cy="38" r="1.5" fill="#2563EB"/>
+      <circle class="dot-twinkle" cx="136" cy="38" r="1.5" fill="#B45309"/>
+      <circle class="dot-twinkle" cx="162" cy="30" r="1.8" fill="#5B4BD6"/>
+      <circle class="dot-twinkle" cx="188" cy="38" r="1.5" fill="#2563EB"/>
     </g>
   </svg>
 
-  <!-- Bottom composer-adjacent subtle stardust (fades well below reading zone) -->
+  <!-- Bottom composer-adjacent subtle static stardust (fades well below reading zone; zero idle GPU cost) -->
   <svg width="100%" height="100%" viewBox="0 0 900 320" preserveAspectRatio="xMidYMax meet" pointer-events="none">
     <ellipse class="mist-breathe" cx="450" cy="316" rx="410" ry="96" fill="url(#sl-mist-light)"/>
 
-    <g class="r-tall" style="--d:14.8s;--b:-2.2s">
+    <g class="r-tall">
       <circle cx="118" cy="284" r="2.0" fill="#B45309"/>
     </g>
-    <g class="r-mid" style="--d:10.6s;--b:-6.4s">
+    <g class="r-mid">
       <path d="M196,276 Q196,282 202,282 Q196,282 196,288 Q196,282 190,282 Q196,282 196,276 Z" fill="#5B4BD6"/>
     </g>
-    <g class="r-low" style="--d:8.4s;--b:-1.3s">
+    <g class="r-low">
       <circle cx="274" cy="292" r="1.7" fill="#2563EB"/>
     </g>
-    <g class="r-tall" style="--d:13.2s;--b:-9.1s">
+    <g class="r-tall">
       <circle cx="352" cy="282" r="2.1" fill="#5B4BD6"/>
     </g>
-    <g class="r-mid" style="--d:11.4s;--b:-4.8s">
+    <g class="r-mid">
       <path d="M432,276.5 Q432,282 437.5,282 Q432,282 432,287.5 Q432,282 426.5,282 Q432,282 432,276.5 Z" fill="#B45309"/>
     </g>
-    <g class="r-low" style="--d:7.8s;--b:-5.2s">
+    <g class="r-low">
       <circle cx="516" cy="290" r="1.8" fill="#4338CA"/>
     </g>
-    <g class="r-tall" style="--d:14.2s;--b:-0.9s">
+    <g class="r-tall">
       <circle cx="596" cy="284" r="2.0" fill="#2563EB"/>
     </g>
-    <g class="r-mid" style="--d:10.1s;--b:-7.6s">
+    <g class="r-mid">
       <path d="M684,276.5 Q684,282 689.5,282 Q684,282 684,287.5 Q684,282 678.5,282 Q684,282 684,276.5 Z" fill="#5B4BD6"/>
     </g>
-    <g class="r-low" style="--d:8.8s;--b:-3.5s">
+    <g class="r-low">
       <circle cx="754" cy="291" r="1.8" fill="#B45309"/>
     </g>
-    <g class="r-tall" style="--d:15.4s;--b:-11.4s">
+    <g class="r-tall">
       <circle cx="816" cy="285" r="1.9" fill="#2563EB"/>
     </g>
   </svg>

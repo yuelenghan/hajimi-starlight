@@ -2425,6 +2425,191 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             max_top = max(b + drone_h for x, b in elev[cnt] if abs(x) < 130)
             self.assertLessEqual(max_top + 10, 276, f"BG_SLOTS_ELEVATED[{cnt}] exceeds 276px default clearance")
 
+    def test_thermal_and_gpu_power_optimizations(self) -> None:
+        # 1. Theme SVG wallpapers default to static zero-repaint (no infinite CSS animations) while keeping --living option
+        wp_builder = (REPO_ROOT / "scripts/build_wallpapers.py").read_text(encoding="utf-8")
+        self.assertIn('"--living"', wp_builder)
+        for svg_name in (
+            "chat-dark.svg",
+            "chat-light.svg",
+            "home-dark.svg",
+            "home-light.svg",
+            "home-mist.svg",
+            "chat-mist.svg",
+            "starlight-snow.svg",
+            "starlight-snow-light.svg",
+        ):
+            svg_txt = (REPO_ROOT / "assets" / svg_name).read_text(encoding="utf-8")
+            self.assertNotIn("@keyframes", svg_txt, f"{svg_name} should have zero infinite @keyframes by default")
+            self.assertNotIn("infinite", svg_txt, f"{svg_name} should have zero infinite animations by default")
+
+        # 2. State-adaptive FPS throttling + sleepy companion pause + hover-only collapsed orb pulse + 20fps gallery
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+        self.assertIn("function getAdaptiveFrameIntervalMs(", pet_view)
+        self.assertIn("return 125;", pet_view)
+        self.assertIn("return 55;", pet_view)
+        self.assertIn("return 16;", pet_view)
+        self.assertIn("GALLERY_FRAME_INTERVAL_MS = 50", stage_entry)
+        css_block = pet_view.split("export const PET_SHARED_CSS = `", 1)[1].split("`;", 1)[0]
+        self.assertIn('.pet-stage[data-mood="sleepy"]:not(:hover) .bf-wrap', css_block)
+        self.assertIn(".pet-stage.collapsed .pet-orb:hover", css_block)
+        orb_css = css_block.split(".pet-orb {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("hjOrbPulse", orb_css)
+
+        # 3 & 4. Zero cross-window backdrop-filter and zero per-frame canvas/star drop-shadow
+        self.assertNotIn("backdrop-filter", css_block)
+        canvas_css = css_block.split(".pet-canvas,\n  .pet-gl-canvas {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("drop-shadow", canvas_css)
+        clone_cv_css = css_block.split(".pet-clone .c-cv {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("drop-shadow", clone_cv_css)
+        buddy_svg_css = css_block.split(".pet-buddy-svg {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("drop-shadow", buddy_svg_css)
+        star_breathe_kf = css_block.split("@keyframes hjStarBreathe {", 1)[1].split("}\n", 1)[0]
+        self.assertNotIn("drop-shadow", star_breathe_kf)
+
+        # 5. Native macOS global mouseMoved bounding-box short-circuit & throttling
+        swift_src = (REPO_ROOT / "overlay/HajimiOverlay.swift").read_text(encoding="utf-8")
+        for tok in (
+            "cachedWindowFrame",
+            "cachedHitBoundsInScreen",
+            "recomputeCachedHitGeometry()",
+            "lastGlobalMoveCheckAt",
+            "!self.cachedHitBoundsInScreen.contains(loc)",
+        ):
+            self.assertIn(tok, swift_src)
+
+    def test_right_prop_sew_animations_face_operated_prop(self) -> None:
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow/NumPy not installed in this Python interpreter")
+
+        # 1. Commander Sonnet sew: astrolabe is on viewer-right; side ribbon bow must sit on viewer-left (x < 56)
+        cmd_sonnet = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/commander/sonnet/sew.webp").convert("RGBA"))
+        f0_s = cmd_sonnet[:, :160, :]
+        # Cream side-ribbon bow region (y=46..68): opaque cream pixels on viewer-left (x=38..54), none on old right (x=103..112)
+        left_bow = (f0_s[46:68, 38:54, 3] > 120) & (f0_s[46:68, 38:54, 1] > 205) & (f0_s[46:68, 38:54, 2] > 185)
+        old_right_bow = (f0_s[46:66, 103:112, 3] > 120) & (f0_s[46:66, 103:112, 1] > 205) & (f0_s[46:66, 103:112, 2] > 185)
+        self.assertGreater(int(left_bow.sum()), 20, "commander/sonnet/sew side bow should be on viewer-left when facing right astrolabe")
+        self.assertEqual(int(old_right_bow.sum()), 0, "commander/sonnet/sew old right-side bow remnant found")
+
+        # 2. Carbon right-wheel sew strips: gold visor sits on viewer-left eye (x < neck_x) while facing right star-wheel
+        carbon_cases = [
+            ("assets/pet/strips/carbon/sew.webp", 76),
+            ("assets/pet/strips/christmas/carbon/sew.webp", 67),
+            ("assets/pet/strips/spring/carbon/sew.webp", 66),
+            ("assets/pet/strips/halloween/carbon/sew.webp", 65),
+        ]
+        for rel_path, neck_x in carbon_cases:
+            arr = np.asarray(Image.open(REPO_ROOT / rel_path).convert("RGBA"))
+            f0 = arr[:, :160, :].astype(np.float32)
+            eye_band = f0[50:69, :, :]
+            gold_visor = (eye_band[:, :, 3] > 150) & (eye_band[:, :, 0] > 190) & (eye_band[:, :, 1] > 155) & ((eye_band[:, :, 1] - eye_band[:, :, 2]) > 45)
+            xs = np.where(gold_visor)[1]
+            self.assertGreater(len(xs), 15, f"{rel_path} missing gold visor pixels")
+            self.assertLess(float(np.median(xs)), float(neck_x), f"{rel_path} visor should be on viewer-left when facing right wheel")
+
+
+    def test_goal_and_sew_animations_have_no_truncated_border_walls(self) -> None:
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow/NumPy not installed in this Python interpreter")
+
+        # 1. Right-beam and star-emblem goal strips must have zero vertical cut walls at x=4 / x=155
+        de_truncated_goals = (
+            "commander/hydrogen/goal",
+            "christmas/hydrogen/goal",
+            "halloween/hydrogen/goal",
+            "christmas/helium/goal",
+            "midautumn/helium/goal",
+            "spring/helium/goal",
+            "halloween/helium/goal",
+            "commander/sonnet/goal",
+            "sonnet/goal",
+            "spring/carbon/goal",
+            "midautumn/carbon/goal",
+            "halloween/carbon/goal",
+            "carbon/goal",
+            "spring/neon/goal",
+            "christmas/neon/goal",
+            "halloween/neon/goal",
+        )
+        for key in de_truncated_goals:
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
+            self.assertEqual(arr.shape, (160, 18 * 160, 4), key)
+            max_l4 = max(int((arr[:, i * 160 + 4, 3] > 40).sum()) for i in range(18))
+            max_r4 = max(int((arr[:, i * 160 + 155, 3] > 40).sum()) for i in range(18))
+            self.assertLessEqual(max_l4, 10, f"{key} still has left vertical cut wall (L4={max_l4})")
+            self.assertLessEqual(max_r4, 10, f"{key} still has right vertical cut wall (R4={max_r4})")
+
+        # 2. commander/sonnet/goal f05 has a complete symmetric left starburst around cx~27 (both left and right halves populated)
+        cs = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/commander/sonnet/goal.webp").convert("RGBA"))
+        f05 = cs[:, 5 * 160 : 6 * 160, :]
+        warm_star = (f05[:, :52, 3] > 80) & (f05[:, :52, 0] > 210) & (f05[:, :52, 1] > 120)
+        _, sxs = np.where(warm_star)
+        self.assertGreaterEqual(int(sxs.min()), 4, "commander/sonnet/goal starburst touches left border")
+        self.assertGreater(int((sxs < 24).sum()), 120, "commander/sonnet/goal missing reconstructed left half of starburst")
+        self.assertGreater(int((sxs > 29).sum()), 120, "commander/sonnet/goal missing right half of starburst")
+
+        # 3. Wheel/aura sew & read strips no longer have 40..99px straight border walls
+        for key in (
+            "halloween/helium/sew",
+            "christmas/helium/sew",
+            "spring/helium/sew",
+            "midautumn/helium/sew",
+            "hydrogen/sew",
+            "helium/sew",
+            "spring/helium/read",
+        ):
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
+            max_l4 = max(int((arr[:, i * 160 + 4, 3] > 40).sum()) for i in range(18))
+            max_r4 = max(int((arr[:, i * 160 + 155, 3] > 40).sum()) for i in range(18))
+            self.assertLessEqual(max_l4, 12, f"{key} left aura wall too hard (L4={max_l4})")
+            self.assertLessEqual(max_r4, 12, f"{key} right aura wall too hard (R4={max_r4})")
+
+    def test_opus_head_and_body_size_consistency_across_all_outfits(self) -> None:
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow/NumPy not installed in this Python interpreter")
+
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import normalize_pet_sizes as nps
+
+        # 1. All 5 non-daily opus/think strips must keep overhead halo separated so body CC top sits at y in [15, 19] (h in [129, 133])
+        for fid in ("commander", "christmas", "spring", "midautumn", "halloween"):
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{fid}/opus/think.webp").convert("RGBA"))
+            f0 = arr[:, :160, :]
+            bb = nps.largest_cc_bbox(f0[:, :, 3] > 25)
+            self.assertIsNotNone(bb, f"{fid}/opus/think empty")
+            y0, y1, _, _, _ = bb
+            self.assertGreaterEqual(y0, 15, f"{fid}/opus/think halo merged into body CC (y0={y0})")
+            self.assertLessEqual(y0, 19, f"{fid}/opus/think body crown too low / shrunken (y0={y0})")
+            self.assertIn(y1 - y0 + 1, range(128, 134), f"{fid}/opus/think unexpected body height {y1 - y0 + 1}")
+            # Overhead halo remains visible above y=15
+            self.assertGreater(int((f0[:15, :, 3] > 35).sum()), 20, f"{fid}/opus/think lost overhead starlight halo")
+
+        # 2. Daily opus head width across summon/coding/think/compact/spin matches idle within natural hair/pose spread (>= 52px)
+        for act in ("idle", "think", "coding", "compact", "summon", "spin"):
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/opus/{act}.webp").convert("RGBA"))
+            f0 = arr[:, :160, :]
+            head_band = f0[22:66, 38:122, 3] > 40
+            hw = max((int(np.where(head_band[r])[0].max() - np.where(head_band[r])[0].min() + 1) if np.any(head_band[r]) else 0) for r in range(head_band.shape[0]))
+            self.assertGreaterEqual(hw, 52, f"opus/{act}.webp head still shrunken (head_w={hw})")
+
+        # 3. halloween/opus/celebrate standing start/end frames are grounded and full height (not floating at y_bot=131 / h=119)
+        cel = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/halloween/opus/celebrate.webp").convert("RGBA"))
+        for fi in (0, 1, 16, 17):
+            ys = np.where(cel[:, fi * 160 : (fi + 1) * 160, 3] > 25)[0]
+            self.assertGreaterEqual(int(ys.max()), 145, f"halloween/opus/celebrate f{fi:02d} floating (y_bot={ys.max()})")
+            self.assertGreaterEqual(int(ys.max() - ys.min() + 1), 129, f"halloween/opus/celebrate f{fi:02d} shrunken")
 
 if __name__ == "__main__":
     unittest.main()
+
+
