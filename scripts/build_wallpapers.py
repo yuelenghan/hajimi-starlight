@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Build responsive living SVG wallpapers for Hajimi Starlight (Dark & Light).
+"""Build responsive living SVG wallpapers for Hajimi Starlight (Dark, Light & Mist).
 
 Generates:
   - assets/chat-dark.svg   (responsive feathered watercolor borders + firefly halos + stars + narrow mask + ultrawide pinning)
   - assets/chat-light.svg  (light watercolor borders + honey halos + pastel stars + narrow mask + ultrawide pinning)
-  - assets/home-dark.svg   (starry midnight sky + twinkling 4-point Gemini stars + right-anchored catgirl portrait + hairpin gleam)
+  - assets/home-dark.svg   (starry midnight sky + comet starlight arc + twinkling 4-point Gemini stars + right-anchored catgirl portrait with narrow-screen fade mask)
   - assets/home-light.svg  (luminous pastel sky + responsive botanical borders + twinkling stars + reduced-motion support)
+  - assets/home-mist.svg   (low-glare morning-mist pure-vector sky + sweeping starlight comet arcs + twinkling 4-point stars)
+  - assets/chat-mist.svg   (ultra-light pure-vector reading canvas with subtle orbital arcs & corner constellation marks)
 
 All animations use pure CSS with `@media (prefers-reduced-motion: reduce)` fallbacks.
 """
@@ -443,15 +445,36 @@ def build_home_dark_svg(src_webp: Path) -> str:
       0%, 100% { transform: translateY(0px) scale(1); }
       50%      { transform: translateY(-3px) scale(1.006); }
     }
+    @keyframes arcFlow {
+      from { stroke-dashoffset: 0; }
+      to   { stroke-dashoffset: -1000; }
+    }
+    @keyframes dashDrift {
+      from { stroke-dashoffset: 0; }
+      to   { stroke-dashoffset: -120; }
+    }
     .portraitFloat {
       transform-origin: 55% 45%;
       animation: portraitBreathe 8.5s ease-in-out infinite;
     }
-    @media (max-width: 960px) {
-      .portraitLayer { opacity: 0.72; }
+    .arcComet {
+      animation: arcFlow 24s linear infinite;
     }
-    @media (max-width: 700px) {
-      .portraitLayer { opacity: 0.45; }
+    .arcDash {
+      animation: dashDrift 22s linear infinite;
+    }
+    .vp-narrow { display: none; }
+    @media (max-aspect-ratio: 4/3), (max-width: 960px) {
+      .vp-wide { display: none; }
+      .vp-narrow { display: inline; opacity: 0.86; }
+    }
+    @media (max-width: 680px) {
+      .vp-narrow { opacity: 0.62; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .arcComet, .arcDash {
+        animation: none !important;
+      }
     }
 """
 
@@ -472,6 +495,28 @@ def build_home_dark_svg(src_webp: Path) -> str:
       <stop offset="45%" stop-color="#F6C177" stop-opacity="0.34"/>
       <stop offset="100%" stop-color="#F6C177" stop-opacity="0"/>
     </radialGradient>
+    <linearGradient id="cometArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.04"/>
+      <stop offset="50%" stop-color="#E8EAF6" stop-opacity="0.54"/>
+      <stop offset="100%" stop-color="#F6C177" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="portraitFadeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="58%" stop-color="#FFFFFF" stop-opacity="1"/>
+      <stop offset="92%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="portraitNarrowFade" maskUnits="userSpaceOnUse" x="0" y="0" width="{pw}" height="{h}">
+      <rect width="{pw}" height="{h}" fill="url(#portraitFadeGrad)"/>
+    </mask>
+    <g id="portraitScene" class="portraitFloat">
+      <image x="0" y="0" width="{pw}" height="{h}" href="{portrait_b64}"/>
+      <!-- Breathing starlight gleam over the 4-point Gemini hairpin -->
+      <circle class="fl1" cx="{rel_pin_x}" cy="{rel_pin_y}" r="24" fill="url(#pinGlow)"/>
+      <g transform="translate({rel_pin_x} {rel_pin_y})">
+        <path class="tw3" fill="#FFF7DE" d="M0 -9 L2.2 -2.2 L9 0 L2.2 2.2 L0 9 L-2.2 2.2 L-9 0 L-2.2 -2.2 Z"/>
+      </g>
+    </g>
   </defs>
   <style>{COMMON_ANIM_CSS}{home_extra_css}</style>
 
@@ -479,8 +524,17 @@ def build_home_dark_svg(src_webp: Path) -> str:
   <rect width="100%" height="100%" fill="url(#midnightSky)"/>
   <rect width="100%" height="100%" fill="url(#nebulaGlow)"/>
 
-  <!-- Living twinkling stars & drifting stardust -->
+  <!-- Living twinkling stars, gentle sweeping starlight comet arc & drifting stardust -->
   <svg x="0" y="0" width="100%" height="100%" viewBox="0 0 {w} {h}" preserveAspectRatio="xMidYMid slice">
+    <g fill="none" stroke-linecap="round">
+      <g transform="translate(360 285) rotate(-14) scale(1 0.38)">
+        <circle cx="0" cy="0" r="520" stroke="#C4B5FD" stroke-opacity="0.11" stroke-width="1.2" stroke-dasharray="6 14" class="arcDash"/>
+        <circle cx="0" cy="0" r="520" pathLength="1000" stroke="url(#cometArc)" stroke-width="2.4" stroke-dasharray="95 905" class="arcComet"/>
+      </g>
+      <g transform="translate(390 315) rotate(-11) scale(1 0.36)">
+        <circle cx="0" cy="0" r="360" stroke="#93C5FD" stroke-opacity="0.08" stroke-width="1.0"/>
+      </g>
+    </g>
     <g class="stars">
 {stars_svg}
     </g>
@@ -489,17 +543,189 @@ def build_home_dark_svg(src_webp: Path) -> str:
     </g>
   </svg>
 
-  <!-- Right-anchored Hajimi Starlight portrait (scales cleanly on narrow and ultrawide screens) -->
-  <svg class="portraitLayer" x="0" y="0" width="100%" height="100%" viewBox="0 0 {pw} {h}" preserveAspectRatio="xMaxYMid meet">
-    <g class="portraitFloat">
-      <image x="0" y="0" width="{pw}" height="{h}" href="{portrait_b64}"/>
-      <!-- Breathing starlight gleam over the 4-point Gemini hairpin -->
-      <circle class="fl1" cx="{rel_pin_x}" cy="{rel_pin_y}" r="24" fill="url(#pinGlow)"/>
-      <g transform="translate({rel_pin_x} {rel_pin_y})">
-        <path class="tw3" fill="#FFF7DE" d="M0 -9 L2.2 -2.2 L9 0 L2.2 2.2 L0 9 L-2.2 2.2 L-9 0 L-2.2 -2.2 Z"/>
+  <!-- Right-anchored Hajimi Starlight portrait (full height on wide screens; top-anchored with bottom fade on narrow/split panes) -->
+  <svg class="portraitLayer vp-wide" x="0" y="0" width="100%" height="100%" viewBox="0 0 {pw} {h}" preserveAspectRatio="xMaxYMid meet">
+    <use href="#portraitScene"/>
+  </svg>
+  <svg class="portraitLayer vp-narrow" x="0" y="0" width="100%" height="100%" viewBox="0 0 {pw} {h}" preserveAspectRatio="xMaxYMin meet">
+    <use href="#portraitScene" mask="url(#portraitNarrowFade)"/>
+  </svg>
+</svg>
+"""
+
+
+def build_home_mist_svg() -> str:
+    """Build low-glare morning-mist pure-vector Home wallpaper with sweeping starlight arcs."""
+    stars_svg = _make_stars_svg("light", seed=808, count=38, max_y=700)
+    dust_svg = _make_stardust_svg("light", seed=909, count=14, max_y=640)
+    mist_css = """
+    @keyframes arcFlow {
+      from { stroke-dashoffset: 0; }
+      to   { stroke-dashoffset: -1000; }
+    }
+    @keyframes arcFlowRev {
+      from { stroke-dashoffset: 0; }
+      to   { stroke-dashoffset: 1000; }
+    }
+    @keyframes mistDrift {
+      0%, 100% { opacity: 0.78; }
+      50%      { opacity: 1; }
+    }
+    .arcCometA { animation: arcFlow 24s linear infinite; }
+    .arcCometB { animation: arcFlowRev 30s linear infinite; }
+    .mistDrift { animation: mistDrift 16s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .arcCometA, .arcCometB, .mistDrift {
+        animation: none !important;
+      }
+    }
+"""
+    return f"""<svg xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="mistSky" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#CCD6E6"/>
+      <stop offset="52%" stop-color="#D7E0EC"/>
+      <stop offset="100%" stop-color="#C8D3E3"/>
+    </linearGradient>
+    <radialGradient id="mistBloomA" cx="78%" cy="24%" r="54%">
+      <stop offset="0%" stop-color="#6D5CE7" stop-opacity="0.11"/>
+      <stop offset="52%" stop-color="#3B82F6" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#D2DBE8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mistBloomB" cx="18%" cy="80%" r="48%">
+      <stop offset="0%" stop-color="#B45309" stop-opacity="0.075"/>
+      <stop offset="54%" stop-color="#6D5CE7" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#D2DBE8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mistRingA" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4A43C6" stop-opacity="0.05"/>
+      <stop offset="48%" stop-color="#4A43C6" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#B45309" stop-opacity="0.07"/>
+    </linearGradient>
+    <linearGradient id="mistRingB" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B45309" stop-opacity="0.28"/>
+      <stop offset="52%" stop-color="#2563EB" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#4A43C6" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="mistComet" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4A43C6" stop-opacity="0.04"/>
+      <stop offset="50%" stop-color="#3B49C6" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#B45309" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+  <style>{COMMON_ANIM_CSS}{mist_css}</style>
+
+  <!-- Calm low-glare morning-mist canvas -->
+  <rect width="100%" height="100%" fill="url(#mistSky)"/>
+  <rect width="100%" height="100%" fill="url(#mistBloomA)"/>
+  <rect width="100%" height="100%" fill="url(#mistBloomB)"/>
+
+  <svg x="0" y="0" width="100%" height="100%" viewBox="0 0 1344 756" preserveAspectRatio="xMidYMid slice">
+    <!-- Sweeping celestial starlight arcs -->
+    <g class="mistDrift" fill="none" stroke-linecap="round">
+      <g transform="translate(990 250) rotate(-18) scale(1 0.36)">
+        <circle cx="0" cy="0" r="560" stroke="url(#mistRingA)" stroke-width="1.5"/>
+        <circle cx="0" cy="0" r="560" pathLength="1000" stroke="url(#mistComet)" stroke-width="2.6" stroke-dasharray="95 905" class="arcCometA"/>
       </g>
+      <g transform="translate(990 250) rotate(-18) scale(1 0.36)">
+        <circle cx="0" cy="0" r="410" stroke="url(#mistRingB)" stroke-width="1.15" stroke-dasharray="7 12"/>
+        <circle cx="0" cy="0" r="410" pathLength="1000" stroke="url(#mistComet)" stroke-width="2.0" stroke-dasharray="70 930" class="arcCometB"/>
+      </g>
+      <ellipse cx="290" cy="590" rx="440" ry="135" transform="rotate(-14 290 590)" stroke="#4A43C6" stroke-opacity="0.16" stroke-width="1.15"/>
+    </g>
+
+    <!-- Corner constellation hairlines (clean geometric accent) -->
+    <g fill="none" stroke="#4A43C6" stroke-opacity="0.16" stroke-width="1" stroke-linecap="round">
+      <path d="M74,114 L126,90 L182,118 L228,96"/>
+      <path d="M1116,646 L1168,618 L1224,640 L1270,612"/>
+    </g>
+    <g fill="#4A43C6" fill-opacity="0.34">
+      <circle cx="74" cy="114" r="2.2"/>
+      <circle cx="126" cy="90" r="2.6"/>
+      <circle cx="182" cy="118" r="2.0"/>
+      <circle cx="228" cy="96" r="2.4"/>
+      <circle cx="1116" cy="646" r="2.2"/>
+      <circle cx="1168" cy="618" r="2.5"/>
+      <circle cx="1224" cy="640" r="2.0"/>
+      <circle cx="1270" cy="612" r="2.3"/>
+    </g>
+
+    <g class="stars">
+{stars_svg}
+    </g>
+    <g class="stardust">
+{dust_svg}
     </g>
   </svg>
+</svg>
+"""
+
+
+def build_chat_mist_svg() -> str:
+    """Build ultra-lightweight (~4 KB) pure-vector Chat wallpaper for Hajimi Mist."""
+    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="cm-bg1" cx="82%" cy="20%" r="52%">
+      <stop offset="0%" stop-color="#4A43C6" stop-opacity="0.10"/>
+      <stop offset="52%" stop-color="#2563EB" stop-opacity="0.045"/>
+      <stop offset="100%" stop-color="#D2DBE8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cm-bg2" cx="16%" cy="84%" r="48%">
+      <stop offset="0%" stop-color="#B45309" stop-opacity="0.065"/>
+      <stop offset="54%" stop-color="#4A43C6" stop-opacity="0.025"/>
+      <stop offset="100%" stop-color="#D2DBE8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cm-ring-a" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.05"/>
+      <stop offset="48%" stop-color="#4A43C6" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#B45309" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="cm-ring-b" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B45309" stop-opacity="0.24"/>
+      <stop offset="50%" stop-color="#2563EB" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#4A43C6" stop-opacity="0.03"/>
+    </linearGradient>
+    <style>
+      .cm-drift { animation: cmDrift 19s ease-in-out infinite; }
+      .cm-pulse { animation: cmPulse 11s ease-in-out infinite; }
+      @keyframes cmDrift {
+        0%, 100% { opacity: 0.78; }
+        50%      { opacity: 1; }
+      }
+      @keyframes cmPulse {
+        0%, 100% { opacity: 0.56; }
+        50%      { opacity: 0.94; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cm-drift, .cm-pulse { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#D2DBE8" fill-opacity="0.80"/>
+  <rect width="1600" height="1000" fill="url(#cm-bg1)"/>
+  <rect width="1600" height="1000" fill="url(#cm-bg2)"/>
+
+  <!-- Sweeping pure-vector starlight arcs (reading area stays completely clean) -->
+  <g class="cm-drift" fill="none" stroke-linecap="round">
+    <ellipse cx="1230" cy="335" rx="680" ry="228" transform="rotate(-21 1230 335)" stroke="url(#cm-ring-a)" stroke-width="1.5"/>
+    <ellipse cx="1230" cy="335" rx="510" ry="168" transform="rotate(-21 1230 335)" stroke="url(#cm-ring-b)" stroke-width="1.2" stroke-dasharray="7 12"/>
+    <ellipse cx="330" cy="765" rx="520" ry="162" transform="rotate(-17 330 765)" stroke="#4A43C6" stroke-opacity="0.20" stroke-width="1.2"/>
+  </g>
+
+  <!-- Subtle corner constellation lines & 4-point star glints (strictly clear of center text) -->
+  <g fill="none" stroke="#4A43C6" stroke-opacity="0.16" stroke-width="1" stroke-linecap="round">
+    <path d="M92,144 L148,118 L206,150"/>
+    <path d="M1394,812 L1452,782 L1504,808"/>
+  </g>
+  <g class="cm-pulse">
+    <path d="M148,110 Q148,118 156,118 Q148,118 148,126 Q148,118 140,118 Q148,118 148,110 Z" fill="#4A43C6" fill-opacity="0.46"/>
+    <path d="M1452,774 Q1452,782 1460,782 Q1452,782 1452,790 Q1452,782 1444,782 Q1452,782 1452,774 Z" fill="#B45309" fill-opacity="0.46"/>
+    <circle cx="92" cy="144" r="2.2" fill="#2563EB" fill-opacity="0.44"/>
+    <circle cx="206" cy="150" r="2.0" fill="#B45309" fill-opacity="0.42"/>
+    <circle cx="1394" cy="812" r="2.0" fill="#2563EB" fill-opacity="0.42"/>
+    <circle cx="1504" cy="808" r="2.2" fill="#4A43C6" fill-opacity="0.44"/>
+  </g>
 </svg>
 """
 
@@ -516,6 +742,8 @@ def main() -> None:
         "home-light.svg": build_framed_wallpaper_svg(
             ASSETS_DIR / "chat-light.webp", mode="light", is_home=True, strip_w=368, seed_offset=200
         ),
+        "home-mist.svg": build_home_mist_svg(),
+        "chat-mist.svg": build_chat_mist_svg(),
     }
 
     for fname, svg_text in outputs.items():

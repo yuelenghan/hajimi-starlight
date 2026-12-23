@@ -631,8 +631,24 @@ class TestThemeContrastAndLivingWallpapers(unittest.TestCase):
     def test_wcag_aa_contrast_and_living_svg_wallpapers(self) -> None:
         import xml.etree.ElementTree as ET
 
-        for fname in ("hajimi-starlight-dark.json", "hajimi-starlight-light.json"):
-            theme = json.loads((REPO_ROOT / "themes" / fname).read_text(encoding="utf-8"))
+        theme_files = sorted((REPO_ROOT / "themes").glob("*.json"))
+        theme_names = {p.name for p in theme_files}
+        for required in ("hajimi-starlight-dark.json", "hajimi-starlight-light.json", "hajimi-starlight-mist.json"):
+            self.assertIn(required, theme_names, f"missing expected theme preset {required}")
+
+        seen_ids: set[str] = set()
+        for theme_path in theme_files:
+            fname = theme_path.name
+            theme = json.loads(theme_path.read_text(encoding="utf-8"))
+            self.assertNotIn(theme["id"], seen_ids, f"duplicate theme id {theme['id']}")
+            seen_ids.add(theme["id"])
+            self.assertIn(theme["mode"], ("dark", "light"), f"{fname} invalid mode")
+            self.assertEqual(
+                telemetry._detect_mode_from_app_storage({"hubSurfaceBackgroundColor": theme["seeds"]["background"]}),
+                theme["mode"],
+                f"{fname} background luminance must match declared mode for pet theme-following",
+            )
+
             bg, _ = self._parse_hex(theme["seeds"]["background"])
             card_raw, card_a = self._parse_hex(theme["seeds"]["cardStrong"])
             card = self._blend(card_raw, bg, card_a)
@@ -650,6 +666,7 @@ class TestThemeContrastAndLivingWallpapers(unittest.TestCase):
                 self.assertGreaterEqual(self._contrast(eff, card), 4.5, f"{fname} seed.{key} vs cardStrong")
 
             # Every syntax token >= 4.5:1 on both background and cardStrong
+            self.assertGreaterEqual(len(theme["syntax"]), 18, f"{fname} missing syntax palette tokens")
             for tok, val in theme["syntax"].items():
                 rgb, _ = self._parse_hex(val)
                 self.assertGreaterEqual(self._contrast(rgb, bg), 4.5, f"{fname} syntax.{tok} vs bg")
@@ -664,9 +681,13 @@ class TestThemeContrastAndLivingWallpapers(unittest.TestCase):
                 svg_text = wp_path.read_text(encoding="utf-8")
                 ET.fromstring(svg_text)
                 self.assertIn("prefers-reduced-motion", svg_text, f"{src} missing reduced-motion media query")
-                if slot == "chat":
+                if slot == "chat" and fname in ("hajimi-starlight-dark.json", "hajimi-starlight-light.json"):
                     self.assertIn("min-aspect-ratio: 14/9", svg_text)
                     self.assertIn("edgeMask", svg_text)
+                if slot == "home" and fname == "hajimi-starlight-dark.json":
+                    self.assertIn("portraitNarrowFade", svg_text)
+                if slot == "chatColumn":
+                    self.assertIn("emblem-wrap", svg_text)
 
     def test_goal_mode_transcript_detector_ignores_backticked_marker(self) -> None:
         with tempfile.TemporaryDirectory() as td:

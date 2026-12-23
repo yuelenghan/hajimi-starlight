@@ -75,8 +75,10 @@ Orchestrator 规划模式下自动换装 **星夜统帅装（Commander）**，�
 - **双伴侣形态**
   1. **macOS 原生透明悬浮挂件**（`overlay/HajimiOverlay.swift`）：自动跟随 Antigravity 窗口，支持直接拖动宠物或三指拖动，空白处点击穿透，可切换全局置顶或收起为 `✦` 小星光球，附带原创猫娘图标顶部菜单栏与可靠停靠预设。
   2. **官方 MCP 侧边栏舞台**（`server/hajimi_mcp.py`）：原生嵌入 Antigravity 侧边栏，内置 6 角色 × 15 动作完整交互图鉴（90 个实时动画，支持 6 套服装一键切换）。
-- **双模式响应式动态 SVG 星夜主题（通过 WCAG AA 校验）**
-  - 深色（`themes/hajimi-starlight-dark.json`）与浅色（`themes/hajimi-starlight-light.json`）自动适配，配备纯 CSS 驱动的响应式动态 SVG 壁纸（`assets/{chat,home}-{dark,light}.svg`）：超宽屏两侧锚定、窄屏渐变遮罩自动退隐、四角星微光与 `prefers-reduced-motion` 适配，全部配色均通过 WCAG AA（`>= 4.5:1`）对比度自动化校验。
+- **三套响应式动态 SVG 星夜主题（全部通过 WCAG AA 校验）**
+  - **哈基米星夜** 深色（`themes/hajimi-starlight-dark.json`）与浅色（`themes/hajimi-starlight-light.json`）：水彩羽化边饰、超宽屏两侧锚定、窄屏立绘平滑淡出遮罩、天际彗星流光星轨，以及 `chatColumn` 左上角精致星夜徽章与输入框上方低高度上浮星尘。
+  - **哈基米晨雾（Hajimi Mist）**（`themes/hajimi-starlight-mist.json`）：专为长时间编码设计的低眩光晨雾浅色（`#D2DBE8`），搭配 3～15 KB 极轻纯矢量星轨壁纸，对话阅读区纯净零干扰。
+  - 全部预设的 UI 配色与 18 项代码语法高亮均通过 WCAG AA（`>= 4.5:1`）自动化对比度校验，并完整支持 `prefers-reduced-motion`。
 - **完整中英双语**：默认英文，支持一键切换简体中文 / English。
 
 ---
@@ -89,7 +91,7 @@ Orchestrator 规划模式下自动换装 **星夜统帅装（Commander）**，�
 - **Python 3.10+**
 - **macOS** 需安装 Xcode 命令行工具（`xcode-select --install`）以编译透明悬浮挂件（主题、Hook 与 MCP 侧边栏面板支持任意安装 Python 3 的平台）
 
-### 一键安装
+### 一键安装（macOS / Linux）
 
 ```bash
 git clone https://github.com/yuelenghan/hajimi-starlight.git
@@ -101,6 +103,16 @@ cd hajimi-starlight
 1. 将插件安装到 `~/.gemini/config/plugins/hajimi-starlight`。
 2. 自动检测 Python 3 及 `mcp` 依赖（如缺失则自动创建独立 `.venv` 并安装），并写入本机可用的 `hooks.json` 与 `mcp_config.json`。
 3. 在 macOS 上自动用 `swiftc` 编译透明悬浮挂件 `bin/hajimi-overlay`。
+
+### Windows 快速安装（主题）
+
+如果在 Windows 上使用主题，可在 **PowerShell** 中直接克隆到 Antigravity 插件目录：
+
+```powershell
+git clone https://github.com/yuelenghan/hajimi-starlight.git "$env:USERPROFILE\.gemini\config\plugins\hajimi-starlight"
+```
+
+*（未安装 Git 也可点击 **Code → Download ZIP**，解压到 `%USERPROFILE%\.gemini\config\plugins\hajimi-starlight\`，确保 `plugin.json` 直接位于该文件夹内，重启 Antigravity 即可生效。）*
 
 ### 更新升级
 
@@ -115,7 +127,7 @@ git pull
 ### 启用与使用
 
 1. **重启或重载 Antigravity**，使插件与生命周期 Hook 生效。
-2. **应用主题**：前往 **Settings → Appearance → Preset** 选择 **哈基米星夜 (Hajimi Starlight)**。
+2. **应用主题**：前往 **Settings → Appearance → Preset** 选择 **哈基米星夜 (Hajimi Starlight)**（深/浅色）或 **哈基米晨雾 (Hajimi Mist)**（低眩光护眼浅色）。
 3. **打开侧边栏舞台**：在 Antigravity 侧边栏点击 **Hajimi Starlight**（或直接对 Agent 说 *"Open the Hajimi Starlight companion stage"*）。
 4. **启动 macOS 透明悬浮宠物**（推荐）：
    ```bash

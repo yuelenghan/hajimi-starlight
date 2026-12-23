@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="cm-bg1" cx="82%" cy="20%" r="52%">
+      <stop offset="0%" stop-color="#4A43C6" stop-opacity="0.10"/>
+      <stop offset="52%" stop-color="#2563EB" stop-opacity="0.045"/>
+      <stop offset="100%" stop-color="#D2DBE8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cm-bg2" cx="16%" cy="84%" r="48%">
+      <stop offset="0%" stop-color="#B45309" stop-opacity="0.065"/>
+      <stop offset="54%" stop-color="#4A43C6" stop-opacity="0.025"/>
+      <stop offset="100%" stop-color="#D2DBE8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cm-ring-a" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.05"/>
+      <stop offset="48%" stop-color="#4A43C6" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#B45309" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="cm-ring-b" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B45309" stop-opacity="0.24"/>
+      <stop offset="50%" stop-color="#2563EB" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#4A43C6" stop-opacity="0.03"/>
+    </linearGradient>
+    <style>
+      .cm-drift { animation: cmDrift 19s ease-in-out infinite; }
+      .cm-pulse { animation: cmPulse 11s ease-in-out infinite; }
+      @keyframes cmDrift {
+        0%, 100% { opacity: 0.78; }
+        50%      { opacity: 1; }
+      }
+      @keyframes cmPulse {
+        0%, 100% { opacity: 0.56; }
+        50%      { opacity: 0.94; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cm-drift, .cm-pulse { animation: none !important; }
+      }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#D2DBE8" fill-opacity="0.80"/>
+  <rect width="1600" height="1000" fill="url(#cm-bg1)"/>
+  <rect width="1600" height="1000" fill="url(#cm-bg2)"/>
+
+  <!-- Sweeping pure-vector starlight arcs (reading area stays completely clean) -->
+  <g class="cm-drift" fill="none" stroke-linecap="round">
+    <ellipse cx="1230" cy="335" rx="680" ry="228" transform="rotate(-21 1230 335)" stroke="url(#cm-ring-a)" stroke-width="1.5"/>
+    <ellipse cx="1230" cy="335" rx="510" ry="168" transform="rotate(-21 1230 335)" stroke="url(#cm-ring-b)" stroke-width="1.2" stroke-dasharray="7 12"/>
+    <ellipse cx="330" cy="765" rx="520" ry="162" transform="rotate(-17 330 765)" stroke="#4A43C6" stroke-opacity="0.20" stroke-width="1.2"/>
+  </g>
+
+  <!-- Subtle corner constellation lines & 4-point star glints (strictly clear of center text) -->
+  <g fill="none" stroke="#4A43C6" stroke-opacity="0.16" stroke-width="1" stroke-linecap="round">
+    <path d="M92,144 L148,118 L206,150"/>
+    <path d="M1394,812 L1452,782 L1504,808"/>
+  </g>
+  <g class="cm-pulse">
+    <path d="M148,110 Q148,118 156,118 Q148,118 148,126 Q148,118 140,118 Q148,118 148,110 Z" fill="#4A43C6" fill-opacity="0.46"/>
+    <path d="M1452,774 Q1452,782 1460,782 Q1452,782 1452,790 Q1452,782 1444,782 Q1452,782 1452,774 Z" fill="#B45309" fill-opacity="0.46"/>
+    <circle cx="92" cy="144" r="2.2" fill="#2563EB" fill-opacity="0.44"/>
+    <circle cx="206" cy="150" r="2.0" fill="#B45309" fill-opacity="0.42"/>
+    <circle cx="1394" cy="812" r="2.0" fill="#2563EB" fill-opacity="0.42"/>
+    <circle cx="1504" cy="808" r="2.2" fill="#4A43C6" fill-opacity="0.44"/>
+  </g>
+</svg>

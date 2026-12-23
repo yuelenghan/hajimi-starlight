@@ -1,0 +1,62 @@
+{
+  "id": "hajimi-starlight-mist",
+  "label": "哈基米晨雾 (Hajimi Mist)",
+  "mode": "light",
+  "seeds": {
+    "background": "#D2DBE8",
+    "foreground": "#1B2138",
+    "primary": "#4A43C6",
+    "primaryForeground": "#FFFFFF",
+    "codeForeground": "#8A3F06",
+    "sidebar": "#C8D3E3E0",
+    "card": "#E2E8F2E6",
+    "homeGlow": "#6D5CE724",
+    "border": "#3B4C7A33",
+    "cardBorder": "#3B4C7A47",
+    "link": "#1D4ED8",
+    "success": "#046348",
+    "warning": "#9D174D",
+    "error": "#A51234",
+    "sidebarStrong": "#C4CFE0F2",
+    "cardStrong": "#E7EDF6F5",
+    "borderStrong": "#3B4C7A54",
+    "cardBorderStrong": "#3B4C7A6B"
+  },
+  "syntax": {
+    "comment": "#434C6B",
+    "punctuation": "#414A68",
+    "property": "#1E40AF",
+    "deleted": "#A51234",
+    "inserted": "#046348",
+    "tag": "#9D174D",
+    "constant": "#8A3F06",
+    "number": "#8A3F06",
+    "string": "#046348",
+    "attrName": "#7C3508",
+    "builtin": "#035388",
+    "operator": "#3730A3",
+    "variable": "#1B2138",
+    "attrValue": "#046348",
+    "keyword": "#5B21B6",
+    "function": "#1D4ED8",
+    "className": "#7E4A06",
+    "regex": "#9D174D"
+  },
+  "wallpapers": {
+    "home": {
+      "src": "assets/home-mist.svg",
+      "rendering": "auto",
+      "opacity": 0.96
+    },
+    "chat": {
+      "src": "assets/chat-mist.svg",
+      "rendering": "auto",
+      "opacity": 0.94
+    },
+    "chatColumn": {
+      "src": "assets/starlight-snow-light.svg",
+      "rendering": "auto",
+      "opacity": 0.78
+    }
+  }
+}

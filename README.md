@@ -76,8 +76,10 @@ Unlock **Star Commander** automatically whenever Orchestrator Planner mode takes
 - **Two Companion Modes**
   1. **Native macOS Floating Desktop Overlay** (`overlay/HajimiOverlay.swift`): Transparent click-through desktop pet that tracks your Antigravity window (or stays always-on-top), remembers its dragged position, collapses into a tiny `✦` star orb, and includes a custom chibi catgirl menu bar controller with reliable dock presets.
   2. **Official MCP App Sidebar Stage** (`server/hajimi_mcp.py`): Embedded directly in Antigravity's sidebar with a full 6-persona × 15-action interactive gallery (90 live animations across all 6 outfits).
-- **Dual-Mode Living Responsive SVG Starlight Themes (WCAG AA Verified)**
-  - Dark (`themes/hajimi-starlight-dark.json`) and Light (`themes/hajimi-starlight-light.json`) themes with pure-CSS animated living SVG wallpapers (`assets/{chat,home}-{dark,light}.svg`) featuring ultrawide edge pinning, narrow-pane soft fade masks, twinkling 4-point Gemini stars, `prefers-reduced-motion` support, and automated WCAG AA (`>= 4.5:1`) contrast verification.
+- **Living Responsive SVG Starlight Themes (3 Presets, WCAG AA Verified)**
+  - **Hajimi Starlight** Dark (`themes/hajimi-starlight-dark.json`) & Light (`themes/hajimi-starlight-light.json`) with feathered watercolor borders, narrow-pane portrait fade masks, sweeping starlight comet arcs, and a pinned top-left `HAJIMI STARLIGHT` micro-emblem + bounded bottom stardust in `chatColumn`.
+  - **Hajimi Mist** (`themes/hajimi-starlight-mist.json`) — low-glare morning-mist light preset (`#D2DBE8`) with ultra-light pure-vector (`3–15 KB`) starlight arc wallpapers designed for long coding sessions.
+  - All presets pass automated WCAG AA (`>= 4.5:1`) contrast checks across every seed and all 18 syntax tokens, and honor `prefers-reduced-motion`.
 - **Full Bilingual Localization** — English (default) and Simplified Chinese (`EN` / `中文`), toggleable with one click.
 
 ---
@@ -90,7 +92,7 @@ Unlock **Star Commander** automatically whenever Orchestrator Planner mode takes
 - **Python 3.10+**
 - **macOS** with Xcode Command Line Tools (`xcode-select --install`) for the optional floating desktop overlay *(the theme, hooks, and MCP sidebar companion work on any OS with Python 3)*
 
-### One-Command Install
+### One-Command Install (macOS / Linux)
 
 ```bash
 git clone https://github.com/yuelenghan/hajimi-starlight.git
@@ -102,6 +104,16 @@ cd hajimi-starlight
 1. Install the plugin to `~/.gemini/config/plugins/hajimi-starlight`.
 2. Ensure the Python `mcp` package is available (creating a local `.venv` only if needed) and wire up `hooks.json` & `mcp_config.json`.
 3. On macOS, compile the native floating companion binary (`bin/hajimi-overlay`) via `swiftc`.
+
+### Windows Quick Install (Themes)
+
+If you only want the themes on Windows (or prefer manual setup), clone directly into Antigravity's plugin folder in **PowerShell**:
+
+```powershell
+git clone https://github.com/yuelenghan/hajimi-starlight.git "$env:USERPROFILE\.gemini\config\plugins\hajimi-starlight"
+```
+
+*(Or download the ZIP from GitHub and extract it directly into `%USERPROFILE%\.gemini\config\plugins\hajimi-starlight\` so `plugin.json` is at the top level of that folder, then reload Antigravity.)*
 
 ### Update Existing Installation
 
@@ -116,7 +128,7 @@ Existing settings, Bond affection, and position data under `~/.gemini/antigravit
 ### Activate & Use
 
 1. **Reload / restart Antigravity** so it discovers the plugin and lifecycle hooks.
-2. **Apply the theme**: Open **Settings → Appearance → Preset** and select **Hajimi Starlight** (adapts automatically to Dark & Light modes).
+2. **Apply the theme**: Open **Settings → Appearance → Preset** and select **Hajimi Starlight** (Dark / Light) or **Hajimi Mist** (low-glare eye-friendly Light).
 3. **Open the Sidebar Stage**: Click **Hajimi Starlight** in Antigravity's sidebar (or ask Antigravity: *"Open the Hajimi Starlight companion stage"*).
 4. **Launch the macOS Floating Companion** *(recommended)*:
    ```bash
