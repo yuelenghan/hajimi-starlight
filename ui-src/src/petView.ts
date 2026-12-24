@@ -6295,7 +6295,7 @@ export function createPetWidget(
     notifyLayoutChange();
   }
 
-  function renderBgTasks(list: BackgroundTaskItem[], totalCount: number): void {
+  function renderBgTasks(list: BackgroundTaskItem[], totalCount: number, silentImmediate = false): void {
     const shown = Math.max(totalCount, list.length);
     const hasClones = stage.classList.contains('has-clones') || activeCloneDom.size > 0 || pendingSpawnQueue.length > 0;
     const sig = list.map((t) => `${t.taskId}:${t.summary}:${t.isDaemon ? 1 : 0}`).join('|') + `#${shown}:${currentPersona}:${hasClones ? 1 : 0}`;
@@ -6307,10 +6307,14 @@ export function createPetWidget(
     const capped = list.slice(0, 6);
     const nextIds = new Set(capped.map((t) => t.taskId));
 
-    // 1. Departing tasks pop into a mint checkmark + starlight confetti burst!
+    // 1. Departing tasks vanish immediately on conversation switch, or pop into a mint checkmark burst on live completion
     for (const [tid, el] of [...activeBgDom.entries()]) {
       if (!nextIds.has(tid)) {
         activeBgDom.delete(tid);
+        if (silentImmediate) {
+          el.remove();
+          continue;
+        }
         el.classList.remove('bg-entering');
         el.classList.add('bg-leaving');
         const numEl = el.querySelector('.bg-num');
@@ -6364,21 +6368,23 @@ export function createPetWidget(
         if (tagEl) tagEl.textContent = rawTag;
       } else {
         const el = document.createElement('div');
-        el.className = `bg-drone bg-entering${idx % 2 === 1 ? ' rev' : ''}${isDaemon ? ' is-daemon' : ''}`;
+        el.className = `bg-drone${silentImmediate ? '' : ' bg-entering'}${idx % 2 === 1 ? ' rev' : ''}${isDaemon ? ' is-daemon' : ''}`;
         el.dataset.tid = t.taskId;
         el.style.left = `calc(50% + ${pos.x}px)`;
         el.style.bottom = `${pos.b}px`;
         el.style.setProperty('--d-color', color);
         el.style.setProperty('--d-glow', `${color}AA`);
         el.style.animationDelay = `${(idx * 0.24).toFixed(2)}s`;
-        el.innerHTML = `${warpRingSvgHtml(color)}<span class="bg-drone-core">${gearSvgHtml(color, fill)}<b class="bg-num">${escHtml(labelNum)}</b></span><span class="bg-tag">${escHtml(rawTag)}</span>`;
+        el.innerHTML = `${silentImmediate ? '' : warpRingSvgHtml(color)}<span class="bg-drone-core">${gearSvgHtml(color, fill)}<b class="bg-num">${escHtml(labelNum)}</b></span><span class="bg-tag">${escHtml(rawTag)}</span>`;
         petBgOrbs.appendChild(el);
         activeBgDom.set(t.taskId, el);
-        window.setTimeout(() => {
-          el.classList.remove('bg-entering');
-          const ring = el.querySelector('.bg-warp-ring');
-          if (ring) ring.remove();
-        }, 560);
+        if (!silentImmediate) {
+          window.setTimeout(() => {
+            el.classList.remove('bg-entering');
+            const ring = el.querySelector('.bg-warp-ring');
+            if (ring) ring.remove();
+          }, 560);
+        }
       }
     });
 
@@ -7225,7 +7231,7 @@ export function createPetWidget(
       renderBgTasks(PREVIEW_BG_TASKS, PREVIEW_BG_TASKS.length);
     } else {
       const liveBg = snap.bgTasks || [];
-      renderBgTasks(liveBg, snap.bgTaskCount || liveBg.length);
+      renderBgTasks(liveBg, snap.bgTaskCount || liveBg.length, switchedConversation);
     }
 
     const goalActive = Boolean(snap.goalMode?.active || previewMood === 'goal');

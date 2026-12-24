@@ -80,7 +80,7 @@ def is_subagent_transcript(tp: Path | None) -> bool:
         return False
     try:
         with tp.open("rb") as f:
-            first_line = f.readline(4096).decode("utf-8", errors="ignore").strip()
+            first_line = f.readline(524288).decode("utf-8", errors="ignore").strip()
         if not first_line:
             return False
         obj = json.loads(first_line)
@@ -138,9 +138,9 @@ def read_annotation_with_mtime(
         txt = ann_path.read_text(encoding="utf-8", errors="ignore")
     except Exception:
         return None, "", 0.0, False, 0
-    is_pe = "plan_execute:true" in txt
+    is_pe = bool(re.search(r"\bplan_execute\s*:\s*true\b", txt))
     title = ""
-    m = re.search(r'title:"((?:[^"\\]|\\.)*)"', txt)
+    m = re.search(r'title\s*:\s*"((?:[^"\\]|\\.)*)"', txt)
     if m:
         raw = m.group(1)
         try:
@@ -149,10 +149,13 @@ def read_annotation_with_mtime(
             title = raw.replace('\\"', '"').replace("\\\\", "\\")
         title = " ".join(title.split())[:48]
     last_view = 0.0
-    mv = re.search(r"last_user_view_time:\{\s*seconds:(\d+)(?:\s+nanos:(\d+))?", txt)
+    mv = re.search(
+        r"last_user_view_time\s*:?\s*\{\s*seconds\s*:\s*(\d+)(?:\s+nanos\s*:\s*(\d+))?",
+        txt,
+    )
     if mv:
         last_view = float(mv.group(1)) + float(mv.group(2) or 0) * 1e-9
-    is_archived = bool(re.search(r"\barchived:true\b", txt))
+    is_archived = bool(re.search(r"\barchived\s*:\s*true\b", txt))
     return is_pe, title, last_view, is_archived, mtime_ns
 
 
@@ -170,7 +173,7 @@ def read_annotation_full(
 
 
 def scan_recent_annotations(
-    annotations_dir: Path | None = None, limit: int = 24
+    annotations_dir: Path | None = None, limit: int = 128
 ) -> list[tuple[str, bool | None, str, float, bool, int]]:
     """Return up to `limit` most recently modified annotation pbtxt entries."""
     ann_root = annotations_dir if annotations_dir is not None else DEFAULT_ANNOTATIONS_DIR

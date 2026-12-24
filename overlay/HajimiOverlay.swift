@@ -1,4 +1,5 @@
 import Cocoa
+import CoreServices
 import Darwin
 import Foundation
 import WebKit
@@ -214,6 +215,11 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var transcriptRetryWork: DispatchWorkItem?
     private var transcriptRetryCount: Int = 0
     private var mouseUpSyncWork: DispatchWorkItem?
+    private var hostClickRefreshWork1: DispatchWorkItem?
+    private var hostClickRefreshWork2: DispatchWorkItem?
+    private var fsEventStream: FSEventStreamRef? = nil
+    private var watchedFsEventPaths: Set<String> = []
+    private var fsEventsDebounceWork: DispatchWorkItem?
     private var lastTranscriptSig: String = ""
     private var transcriptDebounceWork: DispatchWorkItem?
     private var debounceWork: DispatchWorkItem?
@@ -305,6 +311,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         if enableCliHost {
             startCliWatchers()
         }
+        startOrUpdateMetadataFsEventStream()
         startOwnerWatcher()
         if window.isVisible {
             fetchTelemetry(forceRefresh: false)
@@ -385,8 +392,13 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         configDebounceWork?.cancel()
         appStorageDebounceWork?.cancel()
         annotationsDebounceWork?.cancel()
+        fsEventsDebounceWork?.cancel()
+        mouseUpSyncWork?.cancel()
+        hostClickRefreshWork1?.cancel()
+        hostClickRefreshWork2?.cancel()
         cliDebounceWork?.cancel()
         transcriptDebounceWork?.cancel()
+        stopMetadataFsEventStream()
         dirWatcher?.cancel()
         configDirWatcher?.cancel()
         appStorageDirWatcher?.cancel()
@@ -1133,6 +1145,25 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     }
                     self.mouseUpSyncWork = syncWork
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: syncWork)
+
+                    // Clicking a conversation in Antigravity overwrites annotations/<cid>.pbtxt in-place
+                    // (which APFS directory kqueue ignores); probe at +100ms and +420ms so switches reflect immediately.
+                    if !self.userHidden && !self.isPointInHitRects(loc) && self.resolveFrontmostHost() != nil {
+                        self.hostClickRefreshWork1?.cancel()
+                        self.hostClickRefreshWork2?.cancel()
+                        let w1 = DispatchWorkItem { [weak self] in
+                            guard let self = self, self.window.isVisible, !self.userHidden, !self.isDragging else { return }
+                            self.fetchTelemetry(forceRefresh: false)
+                        }
+                        let w2 = DispatchWorkItem { [weak self] in
+                            guard let self = self, self.window.isVisible, !self.userHidden, !self.isDragging else { return }
+                            self.fetchTelemetry(forceRefresh: false)
+                        }
+                        self.hostClickRefreshWork1 = w1
+                        self.hostClickRefreshWork2 = w2
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: w1)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: w2)
+                    }
                 }
             case .leftMouseDown:
                 if self.window.isVisible && !self.isPointInHitRects(loc) {
@@ -1996,6 +2027,89 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
     }
 
+    private func stopMetadataFsEventStream() {
+        guard let stream = fsEventStream else { return }
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+        fsEventStream = nil
+        watchedFsEventPaths.removeAll()
+    }
+
+    fileprivate func handleMetadataFsEvent() {
+        guard !userHidden else { return }
+        fsEventsDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.userHidden else { return }
+            if !self.window.isVisible {
+                self.syncWithAntigravityWindow(force: false)
+            }
+            if self.window.isVisible {
+                self.fetchTelemetry(forceRefresh: false)
+            }
+        }
+        fsEventsDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+    }
+
+    private func startOrUpdateMetadataFsEventStream() {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        var candidates: [URL] = [
+            home.appendingPathComponent(".gemini/antigravity/annotations"),
+            home.appendingPathComponent(".gemini/config"),
+            home.appendingPathComponent("Library/Application Support/Antigravity"),
+        ]
+        if enableCliHost {
+            candidates.append(cliAnnotationsDir)
+        }
+        var resolvedSet: Set<String> = []
+        for url in candidates where fm.fileExists(atPath: url.path) {
+            resolvedSet.insert(url.resolvingSymlinksInPath().path)
+        }
+        guard !resolvedSet.isEmpty else { return }
+        if resolvedSet == watchedFsEventPaths && fsEventStream != nil {
+            return
+        }
+        stopMetadataFsEventStream()
+        let pathsArray = Array(resolvedSet).sorted() as CFArray
+        var ctx = FSEventStreamContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil,
+            release: nil,
+            copyDescription: nil
+        )
+        let cb: FSEventStreamCallback = { _, info, _, _, _, _ in
+            guard let info = info else { return }
+            let app = Unmanaged<HajimiOverlayApp>.fromOpaque(info).takeUnretainedValue()
+            app.handleMetadataFsEvent()
+        }
+        let flags = FSEventStreamCreateFlags(
+            kFSEventStreamCreateFlagFileEvents |
+            kFSEventStreamCreateFlagNoDefer |
+            kFSEventStreamCreateFlagUseCFTypes
+        )
+        if let stream = FSEventStreamCreate(
+            nil,
+            cb,
+            &ctx,
+            pathsArray,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            0.04,
+            flags
+        ) {
+            FSEventStreamSetDispatchQueue(stream, DispatchQueue.main)
+            if FSEventStreamStart(stream) {
+                fsEventStream = stream
+                watchedFsEventPaths = resolvedSet
+            } else {
+                FSEventStreamInvalidate(stream)
+                FSEventStreamRelease(stream)
+            }
+        }
+    }
+
     private func ensureDirectoryWatchersAttached() {
         if annotationsDirWatcher == nil {
             startAnnotationsDirWatcher()
@@ -2003,6 +2117,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         if enableCliHost && (cliDirWatcher == nil || cliAnnotationsDirWatcher == nil || cliPresenceDirWatcher == nil) {
             startCliWatchers()
         }
+        startOrUpdateMetadataFsEventStream()
     }
 
     private func startCliWatchers() {

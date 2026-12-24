@@ -198,8 +198,11 @@ def _prune_subagents(subagents: dict, now: float) -> dict:
 
 
 _CONV_ID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{32,48})"')
-_BG_START_RE = re.compile(r"\ATool is running as a background task with task id:\s*([0-9a-fA-F-]{32,48}/task-\d+)")
-_BG_CANCEL_RE = re.compile(r'\ATask "([0-9a-fA-F-]{32,48}/task-\d+)" cancelled\.')
+_BG_START_RE = re.compile(r"\A(?:Created At: [^\n]+\n)?Tool is running as a background task with task id:\s*([0-9a-fA-F-]{32,48}/task-\d+)")
+_BG_CANCEL_RE = re.compile(
+    r'Task (?:id )?"([0-9a-fA-F-]{32,48}/task-\d+)" (?:was )?(?:cancelled|canceled|killed|terminated|finished|completed|failed|not found|not running)\b',
+    re.IGNORECASE,
+)
 
 
 def _extract_spawned_subagents(payload: dict, parent_id: str, now: float) -> list[dict]:
@@ -585,9 +588,13 @@ def main() -> None:
                 elif raw_tool_name == "manage_task":
                     for mc in _BG_CANCEL_RE.findall(res_str):
                         bg_tasks_map.pop(mc, None)
-                    m_action = str(t_args.get("Action") or "")
-                    if m_action == "kill":
-                        bg_tasks_map.pop(str(t_args.get("TaskId") or "").strip(), None)
+                    m_action = str(t_args.get("Action") or "").strip().lower()
+                    if m_action in {"kill", "cancel", "terminate"}:
+                        target_tid = str(t_args.get("TaskId") or "").strip()
+                        if target_tid:
+                            bg_tasks_map.pop(target_tid, None)
+                            for bk in [k for k in bg_tasks_map if k.endswith(f"/{target_tid}") or k.endswith(f"/task-{target_tid}")]:
+                                bg_tasks_map.pop(bk, None)
                     elif m_action == "list":
                         if "You have 0 background task(s)" in res_str:
                             bg_tasks_map.clear()

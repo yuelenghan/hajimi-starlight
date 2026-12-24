@@ -2609,7 +2609,359 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             self.assertGreaterEqual(int(ys.max()), 145, f"halloween/opus/celebrate f{fi:02d} floating (y_bot={ys.max()})")
             self.assertGreaterEqual(int(ys.max() - ys.min() + 1), 129, f"halloween/opus/celebrate f{fi:02d} shrunken")
 
+
+class TestSessionAndBgTaskMismatchRegressions(unittest.TestCase):
+    def test_bg_tasks_cleared_on_timestamped_cancel_multiline_checkpoint_and_dormant_turn(self) -> None:
+        cid = "11112222-3333-4444-5555-666677778888"
+        now = time.time()
+        past_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 36000))
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            tr = root / "transcript.jsonl"
+            # 1. Compaction CHECKPOINT with multi-line timer Prompt containing braces + timestamped manage_task kills
+            cp_content = (
+                "# Summary\nCompacted.\n"
+                "# Running Background Tasks\n"
+                + json.dumps({
+                    "taskId": f"{cid}/task-2",
+                    "toolName": "run_command",
+                    "toolSummary": "Run clip script",
+                    "description": "bash run-clip-agy.sh",
+                    "isDaemon": False,
+                    "startTime": past_iso,
+                })
+                + "\n"
+                + json.dumps({
+                    "taskId": f"{cid}/task-59",
+                    "toolName": "schedule",
+                    "toolSummary": "Check clip status",
+                    "description": "Timer: 8m, Prompt: Check clip progress\nIf {done: true}, summarize results.",
+                    "isDaemon": False,
+                    "startTime": past_iso,
+                })
+                + "\n"
+                + json.dumps({
+                    "taskId": f"{cid}/task-61",
+                    "toolName": "schedule",
+                    "toolSummary": "Check clip upload",
+                    "description": "Cron: */8 * * * *, Prompt: Check clip queue\nReport status",
+                    "isDaemon": False,
+                    "startTime": now_iso,
+                })
+            )
+            lines = [
+                json.dumps({"type": "CHECKPOINT", "step_index": 62, "status": "DONE", "created_at": past_iso, "content": cp_content}),
+                # task-59 (multi-line Timer: 8m from 10h ago) must auto-expire; task-2 & task-61 remain before cleanup
+            ]
+            tr.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tasks_mid, _ = telemetry._extract_bg_tasks_from_transcript(tr, {})
+            self.assertEqual([t["taskId"] for t in tasks_mid], [f"{cid}/task-2", f"{cid}/task-61"])
+
+            # Now assistant cleans up task-2 (timestamped GENERIC "Task ... cancelled.") and task-61 (manage_task kill with shortId)
+            lines.extend([
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "step_index": 63,
+                    "created_at": now_iso,
+                    "tool_calls": [
+                        {"name": "manage_task", "args": {"Action": "kill", "TaskId": f"{cid}/task-2"}},
+                        {"name": "manage_task", "args": {"Action": "kill", "TaskId": "task-61"}},
+                    ],
+                }),
+                json.dumps({
+                    "type": "GENERIC",
+                    "step_index": 64,
+                    "status": "DONE",
+                    "created_at": now_iso,
+                    "content": f'Created At: {now_iso}\nCompleted At: {now_iso}\nTask "{cid}/task-2" cancelled.',
+                }),
+                json.dumps({
+                    "type": "GENERIC",
+                    "step_index": 65,
+                    "status": "DONE",
+                    "created_at": now_iso,
+                    "content": f"Created At: {now_iso}\nCompleted At: {now_iso}\nTerminated requested task.",
+                }),
+            ])
+            tr.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tasks_clean, _ = telemetry._extract_bg_tasks_from_transcript(tr, {})
+            self.assertEqual(tasks_clean, [])
+
+            # 2. Even if an orphaned task never emitted a cancel/finish line, a concluded turn dormant >2h settles to sleepy (0 BG tasks)
+            ag_home = root / "antigravity"
+            ddir = ag_home / "plugin_data/hajimi-starlight"
+            ann_dir = ag_home / "annotations"
+            brain_dir = ag_home / "brain"
+            ddir.mkdir(parents=True)
+            ann_dir.mkdir(parents=True)
+            tp_dormant = brain_dir / cid / ".system_generated/logs/transcript.jsonl"
+            tp_dormant.parent.mkdir(parents=True)
+            tp_dormant.write_text(
+                "\n".join([
+                    json.dumps({
+                        "type": "PLANNER_RESPONSE",
+                        "step_index": 1,
+                        "created_at": past_iso,
+                        "model": "claude-sonnet-5-5",
+                        "input_tokens": 5000,
+                        "output_tokens": 200,
+                        "tool_calls": [{"name": "run_command", "args": {"toolSummary": "Run clip script"}}],
+                    }),
+                    json.dumps({
+                        "type": "GENERIC",
+                        "step_index": 2,
+                        "status": "RUNNING",
+                        "created_at": past_iso,
+                        "content": f"Created At: {past_iso}\nTool is running as a background task with task id: {cid}/task-2",
+                    }),
+                    json.dumps({
+                        "type": "PLANNER_RESPONSE",
+                        "step_index": 3,
+                        "created_at": past_iso,
+                        "model": "claude-sonnet-5-5",
+                        "input_tokens": 6000,
+                        "output_tokens": 180,
+                        "content": "我已经清理了所有后台任务。",
+                        "tool_calls": [],
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(tp_dormant, (now - 36000, now - 36000))
+            (ann_dir / f"{cid}.pbtxt").write_text(
+                f'title: "Run YouTube Clip Script And Summarize"\nlast_user_view_time: {{\n  seconds: {int(now)}\n}}\n',
+                encoding="utf-8",
+            )
+            shared_io.atomic_write_json(
+                ddir / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Claude", "buckets": []}]},
+            )
+            snap = telemetry.build_snapshot(
+                data_dir=ddir,
+                plugin_root=REPO_ROOT,
+                annotations_dir=ann_dir,
+            )
+            self.assertEqual(snap["activeConversationId"], cid)
+            self.assertEqual(snap["bgTaskCount"], 0)
+            self.assertEqual(snap["bgTasks"], [])
+            self.assertEqual(snap["effectiveState"], "sleepy")
+
+            # 3. hook_state.py PostToolUse manage_task clears bgTasks with Created At timestamp headers and short TaskId
+            env = {**os.environ, "PLUGIN_DATA": str(ddir)}
+            for payload in (
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": cid,
+                    "modelName": "claude-sonnet-5-5",
+                    "transcriptPath": str(tp_dormant),
+                    "toolCall": {"name": "run_command", "args": {"toolSummary": "Run clip script"}},
+                    "result": f"Created At: {now_iso}\nTool is running as a background task with task id: {cid}/task-2",
+                },
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": cid,
+                    "modelName": "claude-sonnet-5-5",
+                    "transcriptPath": str(tp_dormant),
+                    "toolCall": {"name": "schedule", "args": {"Prompt": "Check clip"}},
+                    "result": f"Created At: {now_iso}\nTool is running as a background task with task id: {cid}/task-61",
+                },
+            ):
+                subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "scripts/hook_state.py")],
+                    input=json.dumps(payload),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+            st_mid = shared_io.load_json(ddir / "state.json")
+            self.assertEqual(set(st_mid["sessions"][cid]["bgTasks"].keys()), {f"{cid}/task-2", f"{cid}/task-61"})
+
+            for kill_payload in (
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": cid,
+                    "modelName": "claude-sonnet-5-5",
+                    "transcriptPath": str(tp_dormant),
+                    "toolCall": {"name": "manage_task", "args": {"Action": "status", "TaskId": f"{cid}/task-2"}},
+                    "result": f'Created At: {now_iso}\nCompleted At: {now_iso}\nTask "{cid}/task-2" cancelled.',
+                },
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": cid,
+                    "modelName": "claude-sonnet-5-5",
+                    "transcriptPath": str(tp_dormant),
+                    "toolCall": {"name": "manage_task", "args": {"Action": "kill", "TaskId": "61"}},
+                    "result": f"Created At: {now_iso}\nCompleted At: {now_iso}\nKilled.",
+                },
+            ):
+                subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "scripts/hook_state.py")],
+                    input=json.dumps(kill_payload),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+            st_end = shared_io.load_json(ddir / "state.json")
+            self.assertEqual(st_end["sessions"][cid]["bgTasks"], {})
+
+    def test_session_switch_handles_prototext_spaces_unmount_skew_and_churn(self) -> None:
+        now = time.time()
+        cid_running = "aaaaaaaa-1111-2222-3333-444444444444"
+        cid_selected = "bbbbbbbb-1111-2222-3333-444444444444"
+        cid_big_sub = "cccccccc-1111-2222-3333-444444444444"
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        past_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 36000))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ddir = root / "data"
+            ann_dir = root / "annotations"
+            brain_dir = root / "brain"
+            ddir.mkdir()
+            ann_dir.mkdir()
+
+            # >4KB first-line subagent transcript must still be recognized as a subagent
+            tp_sub = brain_dir / cid_big_sub / ".system_generated/logs/transcript.jsonl"
+            tp_sub.parent.mkdir(parents=True)
+            tp_sub.write_text(
+                json.dumps({"type": "SYSTEM_MESSAGE", "content": "S" * 16384}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(shared_io.is_subagent_transcript(tp_sub))
+
+            tp_run = brain_dir / cid_running / ".system_generated/logs/transcript.jsonl"
+            tp_run.parent.mkdir(parents=True)
+            tp_run.write_text(
+                "\n".join([
+                    json.dumps({
+                        "type": "PLANNER_RESPONSE",
+                        "step_index": 1,
+                        "created_at": now_iso,
+                        "model": "claude-sonnet-5-5",
+                        "input_tokens": 4000,
+                        "output_tokens": 100,
+                        "tool_calls": [{"name": "run_command", "args": {"toolSummary": "Run clip script"}}],
+                    }),
+                    json.dumps({
+                        "type": "GENERIC",
+                        "step_index": 2,
+                        "status": "RUNNING",
+                        "created_at": now_iso,
+                        "content": f"Created At: {now_iso}\nTool is running as a background task with task id: {cid_running}/task-1",
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            tp_sel = brain_dir / cid_selected / ".system_generated/logs/transcript.jsonl"
+            tp_sel.parent.mkdir(parents=True)
+            tp_sel.write_text(
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "step_index": 4,
+                    "created_at": past_iso,
+                    "model": "claude-sonnet-5-5",
+                    "input_tokens": 8000,
+                    "output_tokens": 300,
+                    "content": "Done 10h ago.",
+                    "tool_calls": [],
+                }) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(tp_sel, (now - 36000, now - 36000))
+
+            shared_io.atomic_write_json(
+                ddir / "usage_cache.json",
+                {"fetchedAt": now, "groups": [{"name": "Claude", "buckets": []}]},
+            )
+            shared_io.atomic_write_json(
+                ddir / "state.json",
+                {
+                    "conversationId": cid_running,
+                    "state": "bg_tasks",
+                    "event": "PostToolUse",
+                    "modelName": "claude-sonnet-5-5",
+                    "updatedAt": now - 2.0,
+                    "transcriptPath": str(tp_run),
+                    "sessions": {
+                        cid_running: {
+                            "conversationId": cid_running,
+                            "state": "bg_tasks",
+                            "event": "PostToolUse",
+                            "modelName": "claude-sonnet-5-5",
+                            "updatedAt": now - 2.0,
+                            "createdAt": now - 120.0,
+                            "transcriptPath": str(tp_run),
+                        }
+                    },
+                },
+            )
+
+            base_sec = int(now) - 20
+            # Initially user is viewing cid_running
+            (ann_dir / f"{cid_running}.pbtxt").write_text(
+                f'title: "Run YouTube Clip Script and Summarize" last_user_view_time: {{ seconds: {base_sec} nanos: 0 }} plan_execute: false\n',
+                encoding="utf-8",
+            )
+            snap1 = telemetry.build_snapshot(
+                data_dir=ddir,
+                plugin_root=REPO_ROOT,
+                annotations_dir=ann_dir,
+                cli_data_dir=root / "cli_data",
+                cli_annotations_dir=root / "cli_ann",
+                cli_presence_dir=root / "cli_pres",
+                cli_brain_dir=root / "cli_brain",
+                host_focus="app",
+            )
+            # Patch brain_dir lookup via DEFAULT_APP_HOME or state.json transcriptPath; verify initial running session
+            self.assertEqual(snap1["activeConversationId"], cid_running)
+            self.assertEqual(snap1["effectiveState"], "bg_tasks")
+            self.assertEqual(snap1["bgTaskCount"], 1)
+
+            # Now user clicks cid_selected (10h old, not in state.json['sessions']), using Go prototext multiline/spaces,
+            # AND cid_running flushes an unmount timestamp 40ms AFTER cid_selected's mount timestamp!
+            click_sec = int(now)
+            p_sel = ann_dir / f"{cid_selected}.pbtxt"
+            p_sel.write_text(
+                f'title: "Run YouTube Clip Script And Summarize"\nlast_user_view_time {{\n  seconds: {click_sec}\n  nanos: 100000000\n}}\nplan_execute: false\n',
+                encoding="utf-8",
+            )
+            p_run = ann_dir / f"{cid_running}.pbtxt"
+            p_run.write_text(
+                f'title: "Run YouTube Clip Script and Summarize" last_user_view_time: {{ seconds: {click_sec} nanos: 140000000 }} plan_execute: false\n',
+                encoding="utf-8",
+            )
+            # Plus 30 subagent/background pbtxt files get newer mtimes without user view time
+            for idx in range(30):
+                p_churn = ann_dir / f"99999999-0000-0000-0000-{idx:012d}.pbtxt"
+                p_churn.write_text(f'title: "Bg {idx}"\n', encoding="utf-8")
+
+            orig_find = telemetry._find_latest_transcript
+
+            def find_in_temp_brain(state_tp: str, conv_id: str = "", brain_dir: Path | None = None) -> Path | None:
+                return orig_find(state_tp, conv_id, brain_dir=root / "brain")
+
+            with unittest.mock.patch.object(telemetry, "_find_latest_transcript", side_effect=find_in_temp_brain):
+                snap2 = telemetry.build_snapshot(
+                    data_dir=ddir,
+                    plugin_root=REPO_ROOT,
+                    annotations_dir=ann_dir,
+                    cli_data_dir=root / "cli_data",
+                    cli_annotations_dir=root / "cli_ann",
+                    cli_presence_dir=root / "cli_pres",
+                    cli_brain_dir=root / "cli_brain",
+                    host_focus="app",
+                )
+                self.assertEqual(snap2["activeConversationId"], cid_selected)
+                self.assertEqual(snap2["activeSessionTitle"], "Run YouTube Clip Script And Summarize")
+                self.assertEqual(snap2["bgTaskCount"], 0)
+                self.assertEqual(snap2["effectiveState"], "sleepy")
+
+
 if __name__ == "__main__":
     unittest.main()
-
 

@@ -59,6 +59,8 @@ TRANSIENT_STATES = {"celebrate", "happy", "greet", "surprised", "handoff_command
 ACTIVE_STATES = {"coding", "reading", "running", "exploring", "drawing", "working", "thinking", "compacting", "summoning", "bg_tasks", "error", "surprised", "handoff_commander", "handoff_executor"}
 IN_PROGRESS_WORK_STATES = ACTIVE_STATES - {"error", "surprised"}
 STALE_ACTIVE_WORK_SECONDS = 600.0
+STALE_COMPLETED_BG_SECONDS = 7200.0
+VIEW_TIE_TOLERANCE_SEC = 0.25
 
 WORK_LATCH_SECONDS = 0.6
 SUBAGENTS_CACHE_NAME = "subagents_cache.json"
@@ -527,19 +529,55 @@ PERSONAS = PERSONAS_I18N["en"]
 
 MODEL_CACHE_NAME = "model_cache.json"
 BG_TASKS_CACHE_NAME = "bg_tasks_cache.json"
-BG_TASKS_CACHE_VERSION = 2
+BG_TASKS_CACHE_VERSION = 3
 COMPACT_CACHE_NAME = "compact_cache.json"
 COMPACT_SHOW_SECONDS = 7.0
 COMPACT_AFTER_EMPTY_SECONDS = 12.0
 _BG_TASK_START_RE = re.compile(r"\A(?:Created At: [^\n]+\n)?Tool is running as a background task with task id:\s*([0-9a-fA-F-]{32,48}/task-\d+)")
-_BG_TASK_END_RE = re.compile(r'Task id "([0-9a-fA-F-]{32,48}/task-\d+)" (?:finished|was canceled|failed)')
+_BG_TASK_END_RE = re.compile(
+    r'Task (?:id )?"([0-9a-fA-F-]{32,48}/task-\d+)" (?:was )?(?:finished|completed|canceled|cancelled|failed|killed|terminated)\b',
+    re.IGNORECASE,
+)
 _BG_TASK_SENDER_RE = re.compile(r"sender=([0-9a-fA-F-]{32,48}/task-\d+)(?=[\s\]])")
-_BG_TASK_CANCEL_RE = re.compile(r'\ATask "([0-9a-fA-F-]{32,48}/task-\d+)" cancelled\.')
+_BG_TASK_CANCEL_RE = re.compile(
+    r'Task (?:id )?"([0-9a-fA-F-]{32,48}/task-\d+)" (?:was )?(?:cancelled|canceled|killed|terminated|finished|completed|failed|not found|not running)\b',
+    re.IGNORECASE,
+)
 _BG_TASK_LIST_RE = re.compile(r"You have (\d+) background task\(s\) currently running")
 _BG_TASK_JSON_RE = re.compile(r'"taskId"\s*:\s*"([0-9a-fA-F-]{32,48}/task-\d+)"')
 _BG_TASK_DESC_RE = re.compile(r"^Task Description:\s*(.+)$", re.MULTILINE)
-_BG_TIMER_DESC_RE = re.compile(r"\ATimer:\s*([^,\n]+?)(?:,\s*Prompt:\s*(.*))?\Z")
-_BG_CRON_DESC_RE = re.compile(r"\ACron:\s*([^,\n]+?)(?:,\s*Prompt:\s*(.*))?\Z")
+_BG_TIMER_DESC_RE = re.compile(r"\ATimer:\s*([^,\n]+?)(?:,\s*Prompt:\s*(.*))?\Z", re.DOTALL)
+_BG_CRON_DESC_RE = re.compile(r"\ACron:\s*([^,\n]+?)(?:,\s*Prompt:\s*(.*))?\Z", re.DOTALL)
+
+
+def _iter_checkpoint_task_dicts(sec: str) -> list[dict[str, Any]]:
+    """Extract JSON task objects from a CHECKPOINT Running Background Tasks block even if prompts contain braces."""
+    out: list[dict[str, Any]] = []
+    dec = json.JSONDecoder()
+    idx = 0
+    n = len(sec)
+    while idx < n:
+        brace = sec.find("{", idx)
+        if brace < 0:
+            break
+        try:
+            obj, end_idx = dec.raw_decode(sec, brace)
+        except Exception:
+            idx = brace + 1
+            continue
+        if isinstance(obj, dict) and obj.get("taskId"):
+            out.append(obj)
+        idx = max(brace + 1, end_idx)
+    return out
+
+
+def _pop_active_bg_task(active: dict[str, dict[str, Any]], target_tid: str) -> None:
+    tid = str(target_tid or "").strip()
+    if not tid:
+        return
+    active.pop(tid, None)
+    for k in [k for k in active if k.endswith(f"/{tid}") or k.endswith(f"/task-{tid}")]:
+        active.pop(k, None)
 _BG_DUR_PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([hms])", re.IGNORECASE)
 _MODEL_SETTINGS_BLOCK_RE = re.compile(r"<USER_SETTINGS_CHANGE>([\s\S]*?)</USER_SETTINGS_CHANGE>")
 _MODEL_SELECTION_RE = re.compile(r"changed setting `Model Selection` from [^\n]+? to ([^.\n<]+)")
@@ -861,16 +899,19 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
 
         active: dict[str, dict[str, Any]] = {}
         step_meta: dict[int, list[tuple[str, str, bool, float | None, str]]] = {}
+        kill_meta: dict[int, list[str]] = {}
         with tp.open("rb") as f:
             raw_text = f.read().decode("utf-8", errors="ignore")
         for line in raw_text.splitlines():
             if not (
                 '"CHECKPOINT"' in line
                 or '"PLANNER_RESPONSE"' in line
+                or (bool(kill_meta) and '"GENERIC"' in line)
                 or "background task" in line
-                or "Task id " in line
-                or "cancelled." in line
-                or ("sender=" in line and "/task-" in line)
+                or "/task-" in line
+                or "manage_task" in line
+                or "cancelled" in line
+                or "canceled" in line
                 or ("[Message]" in line and "sender=" in line)
             ):
                 continue
@@ -891,9 +932,8 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                     for stop_hdr in ("# Subagents", "# Conversation Logs"):
                         if stop_hdr in sec:
                             sec = sec.split(stop_hdr, 1)[0]
-                    for m_blk in re.finditer(r"\{[^{}]*\"taskId\"[^{}]*\}", sec):
+                    for bobj in _iter_checkpoint_task_dicts(sec):
                         try:
-                            bobj = json.loads(m_blk.group(0))
                             tid = str(bobj.get("taskId") or "").strip()
                             if tid:
                                 tname = str(bobj.get("toolName") or "").strip() or "run_command"
@@ -907,7 +947,7 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                                     "taskId": tid,
                                     "shortId": tid.split("task-")[-1],
                                     "toolName": tname,
-                                    "summary": _clean_bg_summary(bobj.get("toolSummary") or tname),
+                                    "summary": _clean_bg_summary(bobj.get("toolSummary") or (m_td.group(2) if m_td else "") or tname),
                                     "isDaemon": bool(bobj.get("isDaemon")),
                                     "isOneShotTimer": is_oneshot_timer,
                                     "createdAt": created_at,
@@ -922,12 +962,13 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
             elif t == "PLANNER_RESPONSE" and isinstance(si, int):
                 calls = obj.get("tool_calls") or []
                 metas: list[tuple[str, str, bool, float | None, str]] = []
+                kills: list[str] = []
                 for tc in calls:
                     if not isinstance(tc, dict):
                         continue
                     tname = str(tc.get("name") or "")
+                    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
                     if tname in {"run_command", "schedule", "run_workflow"}:
-                        args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
                         raw_sum = args.get("toolSummary") or args.get("Description") or args.get("Prompt") or tname
                         raw_daemon = args.get("IsDaemon")
                         is_d = raw_daemon is True or str(raw_daemon).strip().lower() == "true"
@@ -944,8 +985,15 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                                 raw_cond = _unquote_arg(args.get("TimerCondition"))
                                 timer_cond = "" if raw_cond.lower() == "never" else raw_cond
                         metas.append((tname, _clean_bg_summary(raw_sum, tname), is_d, dur_sec, timer_cond))
+                    elif tname == "manage_task":
+                        m_act = _unquote_arg(args.get("Action")).lower()
+                        m_tid = _unquote_arg(args.get("TaskId"))
+                        if m_act in {"kill", "cancel", "terminate"} and m_tid:
+                            kills.append(m_tid)
                 if metas:
                     step_meta[si] = metas
+                if kills:
+                    kill_meta[si] = kills
             elif t == "GENERIC":
                 c_strip = c.lstrip()
                 if obj.get("status") == "RUNNING" and "Tool is running as a background task with task id:" in c_strip:
@@ -1022,23 +1070,34 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                             if live_ids:
                                 for stale_tid in [k for k in active if k not in live_ids]:
                                     active.pop(stale_tid, None)
-                if c_strip.startswith('Task "') or "\nTask \"" in c_strip:
                     for tid in _BG_TASK_CANCEL_RE.findall(c_strip):
-                        active.pop(tid, None)
-            if t == "SYSTEM_MESSAGE" and "[Message]" in c:
+                        _pop_active_bg_task(active, tid)
+                    if isinstance(si, int):
+                        for old_k in [k for k in kill_meta if k < si - 8]:
+                            kill_meta.pop(old_k, None)
+                        if str(obj.get("status") or "").upper() != "ERROR":
+                            for back in range(1, 7):
+                                kbucket = kill_meta.get(si - back)
+                                if kbucket:
+                                    _pop_active_bg_task(active, kbucket.pop(0))
+                                    if not kbucket:
+                                        kill_meta.pop(si - back, None)
+                                    break
+            if t in {"SYSTEM_MESSAGE", "USER_INPUT"}:
                 for tid in _BG_TASK_END_RE.findall(c):
-                    active.pop(tid, None)
-                # Fired one-shot timers emit [Message] ... sender=<convId>/task-<id> without "finished"
-                for tid in _BG_TASK_SENDER_RE.findall(c):
-                    cur = active.get(tid)
-                    if cur and (cur.get("isOneShotTimer") or cur.get("toolName") == "schedule"):
-                        active.pop(tid, None)
-                # Prune one-shot timers cancelled early when their TimerCondition sender fires
-                msg_senders = set(_BG_TASK_SENDER_RE.findall(c)) | set(_SUB_SENDER_RE.findall(c))
-                for k in list(active):
-                    cond = str(active[k].get("timerCondition") or "").strip()
-                    if cond == "any" or (cond and cond != "never" and cond in msg_senders):
-                        active.pop(k, None)
+                    _pop_active_bg_task(active, tid)
+                if "[Message]" in c:
+                    # Fired one-shot timers emit [Message] ... sender=<convId>/task-<id> without "finished"
+                    for tid in _BG_TASK_SENDER_RE.findall(c):
+                        cur = active.get(tid)
+                        if cur and (cur.get("isOneShotTimer") or cur.get("toolName") == "schedule"):
+                            active.pop(tid, None)
+                    # Prune one-shot timers cancelled early when their TimerCondition sender fires
+                    msg_senders = set(_BG_TASK_SENDER_RE.findall(c)) | set(_SUB_SENDER_RE.findall(c))
+                    for k in list(active):
+                        cond = str(active[k].get("timerCondition") or "").strip()
+                        if cond == "any" or (cond and cond != "never" and cond in msg_senders):
+                            active.pop(k, None)
 
         tasks = _prune_expired_bg_tasks(
             sorted(active.values(), key=lambda x: float(x.get("createdAt") or 0.0)),
@@ -2179,7 +2238,7 @@ def _pick_viewed_conversation(
         c
         for c in sessions_map
         if ann_map.get(c, (None, "", 0.0, False))[2] > 0.0
-        and (max_lv - ann_map[c][2]) <= 0.002
+        and (max_lv - ann_map[c][2]) <= VIEW_TIE_TOLERANCE_SEC
     ]
 
     def _best_tie(cands: list[str]) -> str:
@@ -2194,7 +2253,7 @@ def _pick_viewed_conversation(
 
     if len(top_viewed) == 1:
         chosen = top_viewed[0]
-    elif abs(max_lv - prev_lv) <= 0.002:
+    elif abs(max_lv - prev_lv) <= VIEW_TIE_TOLERANCE_SEC:
         new_in_tie = [c for c in top_viewed if c not in prev_tied]
         if new_in_tie:
             chosen = _best_tie(new_in_tie)
@@ -2202,7 +2261,7 @@ def _pick_viewed_conversation(
             chosen = prev_cid
         else:
             chosen = _best_tie(top_viewed)
-    elif max_lv > prev_lv + 0.002 and prev_cid in top_viewed:
+    elif max_lv > prev_lv + VIEW_TIE_TOLERANCE_SEC and prev_cid in top_viewed:
         others = [c for c in top_viewed if c != prev_cid]
         chosen = _best_tie(others) if others else prev_cid
     else:
@@ -2261,12 +2320,16 @@ def _collect_host_candidates(
     if scan_annotations:
         known_subs_map = raw_state_file.get("subagents") if isinstance(raw_state_file.get("subagents"), dict) else {}
         max_sess_lv = max((v[2] for v in ann_map.values()), default=0.0)
-        for ext_cid, ext_pe, ext_title, ext_lv, ext_arch, ext_mt in _scan_recent_annotations(
-            annotations_dir=ann_dir, limit=24
-        ):
+        scanned_anns = list(_scan_recent_annotations(annotations_dir=ann_dir, limit=128))
+        prev_focus_cid = str(load_json(host_ddir / VIEW_FOCUS_CACHE_NAME).get("cid") or "").strip()
+        if prev_focus_cid and prev_focus_cid not in sessions_map and all(x[0] != prev_focus_cid for x in scanned_anns):
+            p_pe, p_title, p_lv, p_arch, p_mt = _read_annotation_with_mtime(prev_focus_cid, annotations_dir=ann_dir)
+            if p_mt > 0:
+                scanned_anns.append((prev_focus_cid, p_pe, p_title, p_lv, p_arch, p_mt))
+        for ext_cid, ext_pe, ext_title, ext_lv, ext_arch, ext_mt in scanned_anns:
             if ext_arch or ext_cid in sessions_map or ext_lv <= 0.0:
                 continue
-            if max_sess_lv > 0.0 and ext_lv < (max_sess_lv - 0.002):
+            if max_sess_lv > 0.0 and ext_lv < (max_sess_lv - VIEW_TIE_TOLERANCE_SEC):
                 continue
             s_tp = _find_latest_transcript("", ext_cid, brain_dir=brain_dir)
             if s_tp and not _is_subagent_transcript(s_tp):
@@ -2284,7 +2347,7 @@ def _collect_host_candidates(
                     "transcriptPath": str(s_tp),
                     "updatedAt": tp_mtime,
                 }
-            elif s_tp is None and ext_cid not in known_subs_map and (max_sess_lv <= 0.0 or ext_lv >= max_sess_lv - 0.002):
+            elif s_tp is None and ext_cid not in known_subs_map and (max_sess_lv <= 0.0 or ext_lv >= max_sess_lv - VIEW_TIE_TOLERANCE_SEC):
                 ann_map[ext_cid] = (ext_pe, ext_title, ext_lv, ext_arch)
                 ann_mtime_map[ext_cid] = ext_mt
                 sessions_map[ext_cid] = {
@@ -2565,6 +2628,22 @@ def build_snapshot(
     if bg_d:
         bg_cache_dirty = True
     bg_tasks = _merge_bg_tasks(tp_bg_tasks, active_raw, now)
+    if bg_tasks:
+        newest_bg_created = max((float(t.get("createdAt") or 0.0) for t in bg_tasks), default=0.0)
+        last_activity_ts = max(
+            float(hook_state.get("updatedAt") or 0.0),
+            float(context.get("latestEntryAt") or 0.0),
+            newest_bg_created,
+        )
+        turn_concluded = (
+            hook_state.get("event") == "Stop"
+            or (
+                context.get("latestEntryType") == "PLANNER_RESPONSE"
+                and context.get("latestPlannerHasTools") is False
+            )
+        )
+        if turn_concluded and last_activity_ts > 0.0 and (now - last_activity_ts) > STALE_COMPLETED_BG_SECONDS:
+            bg_tasks = []
     bg_task_count = len(bg_tasks)
     bg_finite_count = sum(1 for t in bg_tasks if not t.get("isDaemon"))
     selected_model, selected_step, m_dirty = _extract_selected_model_from_transcript(active_tp, model_cache)
