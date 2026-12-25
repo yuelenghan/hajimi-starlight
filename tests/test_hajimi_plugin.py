@@ -2546,14 +2546,15 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             self.assertLessEqual(max_l4, 10, f"{key} still has left vertical cut wall (L4={max_l4})")
             self.assertLessEqual(max_r4, 10, f"{key} still has right vertical cut wall (R4={max_r4})")
 
-        # 2. commander/sonnet/goal f05 has a complete symmetric left starburst around cx~27 (both left and right halves populated)
+        # 2. commander/sonnet/goal f05 has a complete symmetric left starburst (both left and right halves populated)
         cs = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/commander/sonnet/goal.webp").convert("RGBA"))
         f05 = cs[:, 5 * 160 : 6 * 160, :]
-        warm_star = (f05[:, :52, 3] > 80) & (f05[:, :52, 0] > 210) & (f05[:, :52, 1] > 120)
+        warm_star = (f05[:, :62, 3] > 80) & (f05[:, :62, 0] > 210) & (f05[:, :62, 1] > 120)
         _, sxs = np.where(warm_star)
+        med_cx = float(np.median(sxs))
         self.assertGreaterEqual(int(sxs.min()), 4, "commander/sonnet/goal starburst touches left border")
-        self.assertGreater(int((sxs < 24).sum()), 120, "commander/sonnet/goal missing reconstructed left half of starburst")
-        self.assertGreater(int((sxs > 29).sum()), 120, "commander/sonnet/goal missing right half of starburst")
+        self.assertGreater(int((sxs < med_cx - 2.5).sum()), 200, "commander/sonnet/goal missing reconstructed left half of starburst")
+        self.assertGreater(int((sxs > med_cx + 2.5).sum()), 200, "commander/sonnet/goal missing right half of starburst")
 
         # 3. Wheel/aura sew & read strips no longer have 40..99px straight border walls
         for key in (
@@ -2585,38 +2586,66 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             self.assertGreater(len(nz), min_px, f"{key} missing right-side tail/cape pixels")
             self.assertGreaterEqual(float(np.median(nz)), 245.0, f"{key} tail/cape is faded/blurry (median alpha={np.median(nz):.1f})")
 
-        # 5. Restored right-star & left-star goal strips must show complete bright stars (not half-chopped beam stumps)
-        for key in (
-            "christmas/helium/goal",
-            "midautumn/helium/goal",
-            "spring/helium/goal",
-            "halloween/helium/goal",
-            "commander/hydrogen/goal",
-            "christmas/hydrogen/goal",
-            "halloween/hydrogen/goal",
-            "spring/hydrogen/goal",
-        ):
-            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
-            f05 = arr[:, 5 * 160 : 6 * 160, :].astype(np.int32)
-            right_star = (f05[:, 85:154, 3] > 140) & ((f05[:, 85:154, 0] + f05[:, 85:154, 1] + f05[:, 85:154, 2]) > 520)
-            self.assertGreater(int(right_star.sum()), 160, f"{key} f05 missing complete right-side star core")
+        # 5. All left-star & right-star 4-point Gemini stars must have complete, needle-sharp, symmetric outer spikes
+        def _measure_4pt_wings(frame: np.ndarray, x0: int, x1: int, cx0: int, cx1: int) -> tuple[int, int]:
+            fi = frame.astype(np.int32)
+            core_sub = fi[:, cx0:cx1, :]
+            core = (core_sub[:, :, 3] > 160) & ((core_sub[:, :, 0] + core_sub[:, :, 1] + core_sub[:, :, 2]) > 560)
+            spans = [
+                int(np.where(core[:, x])[0].max() - np.where(core[:, x])[0].min() + 1)
+                if int(core[:, x].sum()) >= 5
+                else 0
+                for x in range(core_sub.shape[1])
+            ]
+            cx = cx0 + int(np.argmax(spans))
+            cys = np.where(core[:, cx - cx0])[0]
+            self.assertGreater(len(cys), 0, f"missing vertical star axis in [{cx0}, {cx1})")
+            cy = int(np.median(cys))
+            band = fi[max(0, cy - 8) : min(160, cy + 9), x0:x1, :]
+            wing = (band[:, :, 3] > 60) & ((band[:, :, 0] + band[:, :, 1] + band[:, :, 2]) > 380)
+            wxs = x0 + np.where(wing)[1]
+            return cx - int(wxs.min()), int(wxs.max()) - cx
 
-        for key in (
-            "carbon/goal",
-            "halloween/carbon/goal",
-            "spring/carbon/goal",
-            "midautumn/carbon/goal",
-            "spring/neon/goal",
-            "midautumn/neon/goal",
+        for key, x0, x1, cx0, cx1 in (
+            ("christmas/neon/goal", 0, 66, 20, 52),
+            ("halloween/neon/goal", 0, 72, 20, 56),
+            ("spring/neon/goal", 0, 58, 18, 48),
+            ("midautumn/neon/goal", 0, 56, 20, 52),
+            ("carbon/goal", 0, 48, 16, 40),
+            ("commander/carbon/goal", 0, 72, 24, 60),
+            ("christmas/carbon/goal", 0, 66, 24, 56),
+            ("spring/carbon/goal", 0, 62, 20, 50),
+            ("midautumn/carbon/goal", 0, 68, 24, 56),
+            ("halloween/carbon/goal", 0, 68, 24, 56),
         ):
             arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
-            f05 = arr[:, 5 * 160 : 6 * 160, :].astype(np.int32)
-            left_star = (f05[:, 5:62, 3] > 140) & ((f05[:, 5:62, 0] + f05[:, 5:62, 1] + f05[:, 5:62, 2]) > 520)
-            _, sxs = np.where(left_star)
-            self.assertGreater(len(sxs), 110, f"{key} f05 missing complete left-side 4-point star")
-            cx_s = float(np.median(sxs))
-            self.assertGreater(int((sxs < cx_s - 4).sum()), 15, f"{key} f05 missing left horizontal spike of 4-point star")
-            self.assertGreater(int((sxs > cx_s + 4).sum()), 15, f"{key} f05 missing right horizontal spike of 4-point star")
+            r_outer, r_inner = _measure_4pt_wings(arr[:, 5 * 160 : 6 * 160, :], x0, x1, cx0, cx1)
+            self.assertGreaterEqual(r_outer, 18, f"{key} f05 outer left 4-point star spike truncated (R_outer={r_outer})")
+            self.assertGreaterEqual(
+                r_outer / max(1, r_inner),
+                0.85,
+                f"{key} f05 left 4-point star spike blunted vs inner right spike ({r_outer} vs {r_inner})",
+            )
+
+        for key, x0, x1, cx0, cx1 in (
+            ("christmas/helium/goal", 96, 160, 108, 142),
+            ("midautumn/helium/goal", 96, 160, 108, 142),
+            ("spring/helium/goal", 96, 160, 108, 142),
+            ("halloween/helium/goal", 98, 160, 110, 144),
+            ("commander/hydrogen/goal", 98, 160, 108, 142),
+            ("christmas/hydrogen/goal", 98, 160, 108, 142),
+            ("halloween/hydrogen/goal", 98, 160, 108, 142),
+            ("spring/hydrogen/goal", 104, 160, 112, 144),
+            ("midautumn/hydrogen/goal", 106, 160, 114, 146),
+        ):
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
+            r_inner, r_outer = _measure_4pt_wings(arr[:, 5 * 160 : 6 * 160, :], x0, x1, cx0, cx1)
+            self.assertGreaterEqual(r_outer, 18, f"{key} f05 outer right 4-point star spike truncated (R_outer={r_outer})")
+            self.assertGreaterEqual(
+                r_outer / max(1, r_inner),
+                0.85,
+                f"{key} f05 right 4-point star spike blunted vs inner left spike ({r_outer} vs {r_inner})",
+            )
 
         # 6. Global 4-edge completeness invariant across ALL 360 18-frame WebP strips (top, bottom, left, right)
         for sp in sorted((REPO_ROOT / "assets/pet/strips").rglob("*.webp")):
