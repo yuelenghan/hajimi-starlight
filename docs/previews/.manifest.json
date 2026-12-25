@@ -31,7 +31,7 @@
       ]
     },
     "action-goal.gif": {
-      "sha256": "da744ab0d6e9d708bc408b7f09f6db3195ab9cd39abf34bbe7506b521a7f9325",
+      "sha256": "25038a704c592a06d7ad064b480b25bb4ca962c950106061fe75a23337baa453",
       "sources": [
         "assets/pet/strips/neon/goal.webp"
       ]
@@ -55,7 +55,7 @@
       ]
     },
     "action-spin.gif": {
-      "sha256": "c169d79adb4623c04d9315e6fafeb5114db8632f71f359540a8c3dcb9f4dc19f",
+      "sha256": "4a76514163d7e5bd5df0f13a9f8e8ad396bf951ccf6835634b4204b46f75231d",
       "sources": [
         "ui-src/src/handoffFx.ts",
         "assets/pet/strips/neon/spin.webp",

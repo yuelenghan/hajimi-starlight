@@ -1331,6 +1331,7 @@ export const PET_SHARED_CSS = `
     pointer-events: auto;
     z-index: 7;
     outline: none;
+    overflow: visible;
     will-change: transform;
     transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
   }
@@ -1340,6 +1341,7 @@ export const PET_SHARED_CSS = `
   .pet-buddy-btn .bf-wrap {
     width: 36px;
     height: 36px;
+    overflow: visible;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1355,7 +1357,7 @@ export const PET_SHARED_CSS = `
     height: 34px;
     overflow: visible;
     pointer-events: none;
-    transform-origin: 24px 24px;
+    transform-origin: 50% 50%;
     animation: hjStarBreathe 3.6s ease-in-out infinite;
     transition: transform 0.36s cubic-bezier(0.34, 1.4, 0.64, 1), opacity 0.3s ease;
   }
@@ -2325,11 +2327,13 @@ export const PET_SHARED_CSS = `
     align-items: center;
     justify-content: center;
     line-height: 1;
+    overflow: visible;
   }
   .orb-emblem svg {
     width: 22px;
     height: 22px;
     display: block;
+    overflow: visible;
   }
   .orb-dot {
     position: absolute;

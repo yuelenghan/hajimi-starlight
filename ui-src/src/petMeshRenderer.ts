@@ -115,7 +115,7 @@ export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
   },
   goal: {
     breathAmp: 0.009, swayAmp: 0.0018, hairWaveAmp: 0.014, pinBottom: 0.06, pinTop: 0.44, speedRad: 3.2,
-    earTwitchAmp: 0.020, earTwitchRate: 2.8, earFold: -0.26, tailAmp: 0.024, tailSpeed: 3.5, tailSide: 0, purrAmp: 0.0, headBobAmp: 0.0035,
+    earTwitchAmp: 0.020, earTwitchRate: 2.8, earFold: -0.26, tailAmp: 0.024, tailSpeed: 3.5, tailSide: -1, purrAmp: 0.0, headBobAmp: 0.0035,
   },
   error: {
     breathAmp: 0.0075, swayAmp: 0.000, hairWaveAmp: 0.009, pinBottom: 0.06, pinTop: 0.46, speedRad: 4.2,
@@ -163,7 +163,8 @@ float smooth01(float e0, float e1, float x) {
 void main() {
   vUv = aUv;
   // Convert UV (0..1, y=0 top, y=1 bottom) to NDC (-1..1, y=+1 top, y=-1 bottom)
-  vec2 pos = vec2(aUv.x * 2.0 - 1.0, 1.0 - aUv.y * 2.0);
+  vec2 basePos = vec2(aUv.x * 2.0 - 1.0, 1.0 - aUv.y * 2.0);
+  vec2 delta = vec2(0.0, 0.0);
   float h = 1.0 - aUv.y;
 
   // 1. Ground / furniture pin mask: strictly 0 below uPinBottom (feet & desks stay 100% immovable!)
@@ -174,13 +175,13 @@ void main() {
   float chestMask = smooth01(0.28, 0.56, h) * (1.0 - smooth01(0.68, 0.86, h));
   float petPurrBoost = (uTouchMode > 0.5 && uTouchMode < 1.5) ? (uTouchStrength * 0.0022) : 0.0;
   float purr = uCatMode * (uPurrAmp + petPurrBoost) * sin(uRawTime * 10.0) * chestMask;
-  pos.y += (breath * uBreathAmp + purr) * pin;
-  pos.x += (aUv.x - 0.5) * (-breath * uBreathAmp * 0.42) * pin;
+  delta.y += (breath * uBreathAmp + purr) * pin;
+  delta.x += (aUv.x - 0.5) * (-breath * uBreathAmp * 0.42) * pin;
 
   // 3. Subtle vertical anime cadence nod (zero horizontal wobble on desk/reading/thinking poses)
   float upperHead = smooth01(0.50, 0.86, h);
-  pos.y += sin(uTime * 2.0) * uHeadBobAmp * upperHead * pin;
-  pos.x += sin(uTime * 0.65) * uSwayAmp * pin * pin;
+  delta.y += sin(uTime * 2.0) * uHeadBobAmp * upperHead * pin;
+  delta.x += sin(uTime * 0.65) * uSwayAmp * pin * pin;
 
   // 4. Dual-harmonic anime hair / twin-tail / ribbon / cape follow-through wave (zero center-face distortion!)
   float edge = smooth01(0.18, 0.45, abs(aUv.x - 0.5));
@@ -190,8 +191,8 @@ void main() {
   // Slightly extra silk flow on Claude ladies' long hair & dresses; protect cat-ear crown above h=0.84
   float silkMult = mix(1.22, 1.0, uCatMode);
   float hairMask = edge * pin * (1.0 - uCatMode * smooth01(0.82, 0.94, h));
-  pos.x += (wave1 + wave2) * uHairWaveAmp * silkMult * hairMask;
-  pos.y += cos(uTime * 1.15 - aUv.y * 4.8) * (uHairWaveAmp * 0.28 * silkMult) * hairMask;
+  delta.x += (wave1 + wave2) * uHairWaveAmp * silkMult * hairMask;
+  delta.y += cos(uTime * 1.15 - aUv.y * 4.8) * (uHairWaveAmp * 0.28 * silkMult) * hairMask;
 
   // 5. FELINE RIG (Hajimi catgirls only): Independent Cat-Ear Crown Twitch + Airplane/Perk Posture
   if (uCatMode > 0.5) {
@@ -210,15 +211,15 @@ void main() {
     float fr4 = fr2 * fr2;
     float fr8 = fr4 * fr4;
     float flickR = fr8 * fr8;
-    pos.x += (-flickL * earL + flickR * earR) * uEarTwitchAmp;
-    pos.y -= (flickL * earL + flickR * earR) * (uEarTwitchAmp * 0.72);
+    delta.x += (-flickL * earL + flickR * earR) * uEarTwitchAmp;
+    delta.y -= (flickL * earL + flickR * earR) * (uEarTwitchAmp * 0.72);
 
     // Emotional + interactive ear posture (+ = airplane ears / blissful pet fold, - = alert perk)
     float petFold = (uTouchMode > 0.5 && uTouchMode < 1.5) ? (uTouchStrength * 0.72) : 0.0;
     float pokePerk = (uTouchMode >= 1.5) ? (-uTouchStrength * 0.55) : 0.0;
     float effFold = clamp(uEarFold + petFold + pokePerk, -0.85, 1.25);
-    pos.x += (-earL + earR) * (effFold * 0.016);
-    pos.y -= (earL + earR) * (effFold * 0.015);
+    delta.x += (-earL + earR) * (effFold * 0.016);
+    delta.y -= (earL + earR) * (effFold * 0.015);
 
     // 6. FELINE RIG: Traveling S-Curve Cat-Tail Swish (strictly outside torso & furniture!)
     if (uTailSide >= -0.5) {
@@ -234,8 +235,8 @@ void main() {
       float tAngle = uRawTime * uTailSpeed - radial * 5.0;
       float tWave = sin(tAngle);
       float tLift = cos(tAngle);
-      pos.x += tWave * uTailAmp * tailMask;
-      pos.y += tLift * (uTailAmp * 0.56) * tailMask;
+      delta.x += tWave * uTailAmp * tailMask;
+      delta.y += tLift * (uTailAmp * 0.56) * tailMask;
     }
   }
 
@@ -244,15 +245,19 @@ void main() {
     if (uTouchMode > 0.5 && uTouchMode < 1.5) {
       // Soft feline nuzzle/lean into the petting stroke
       float nuzzle = smooth01(0.42, 0.86, h) * pin;
-      pos.x += uTouchPos.x * 0.022 * uTouchStrength * nuzzle;
-      pos.y -= 0.010 * uTouchStrength * nuzzle;
+      delta.x += uTouchPos.x * 0.022 * uTouchStrength * nuzzle;
+      delta.y -= 0.010 * uTouchStrength * nuzzle;
     } else if (uTouchMode >= 1.5) {
       // Springy playful poke squash-and-rebound
       float bounce = sin(uRawTime * 22.0) * 0.022 * uTouchStrength;
-      pos.y += bounce * pin;
-      pos.x -= (aUv.x - 0.5) * bounce * 0.65 * pin;
+      delta.y += bounce * pin;
+      delta.x -= (aUv.x - 0.5) * bounce * 0.65 * pin;
     }
   }
+
+  // 8. Perimeter clip guard: smoothly taper displacement to 0 at quad edges so outer stars/emblems never clip past NDC [-1, +1]
+  float edgeGuard = smooth01(0.0, 0.055, aUv.x) * smooth01(0.0, 0.055, 1.0 - aUv.x) * smooth01(0.0, 0.055, aUv.y);
+  vec2 pos = basePos + delta * edgeGuard;
 
   gl_Position = vec4(pos, 0.0, 1.0);
 }

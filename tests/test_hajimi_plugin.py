@@ -2667,6 +2667,102 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             self.assertLess(e1, 4, f"{rel} has 1px outer-perimeter truncation (e1={e1})")
             self.assertLess(e4, 10, f"{rel} has 4px inward border wall/truncation (e4={e4})")
 
+        # 7. sonnet/goal 8-ray golden Claude starburst must stay symmetric & unclipped across peak scaling frames (f05..f13)
+        sg = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/sonnet/goal.webp").convert("RGBA"))
+        for fi in (5, 8, 11, 13):
+            fr = sg[:, fi * 160 : (fi + 1) * 160, :].astype(np.int32)
+            star_sub = fr[:, 88:156, :]
+            warm = (star_sub[:, :, 3] > 140) & (star_sub[:, :, 0] > 200) & (star_sub[:, :, 1] > 110)
+            spans = [
+                int(np.where(warm[:, x])[0].max() - np.where(warm[:, x])[0].min() + 1)
+                if int(warm[:, x].sum()) >= 5
+                else 0
+                for x in range(star_sub.shape[1])
+            ]
+            ci = int(np.argmax(spans))
+            cx = 88 + ci
+            vspan = max(spans)
+            self.assertGreaterEqual(vspan, 45, f"sonnet/goal f{fi:02d} top/bottom starburst rays chopped (vspan={vspan})")
+            cys = np.where(warm[:, ci])[0]
+            cy = int(np.median(cys))
+            hband = fr[max(0, cy - 6) : min(160, cy + 7), 88:156, :]
+            cols = ((hband[:, :, 3] > 100) & (hband[:, :, 0] > 200) & (hband[:, :, 1] > 120)).any(axis=0)
+            lx = ci
+            while lx > 0 and (cols[lx - 1] or (lx > 1 and cols[lx - 2])):
+                lx -= 1
+            rx = ci
+            while rx < len(cols) - 1 and (cols[rx + 1] or (rx < len(cols) - 2 and cols[rx + 2])):
+                rx += 1
+            r_left = ci - lx
+            r_right = rx - ci
+            self.assertGreaterEqual(r_right, 20, f"sonnet/goal f{fi:02d} right starburst ray clipped (r_right={r_right})")
+            self.assertGreaterEqual(
+                r_right / max(1, r_left),
+                0.88,
+                f"sonnet/goal f{fi:02d} starburst asymmetric ({r_left} vs {r_right})",
+            )
+            self.assertLessEqual(88 + rx, 152, f"sonnet/goal f{fi:02d} starburst touches right edge ({88 + rx})")
+
+        # 8. carbon/goal & neon/goal: symmetric 4-point star spikes across all peak frames + zero ghost stars in quiet frames
+        cg = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/carbon/goal.webp").convert("RGBA"))
+        for fi in (5, 8, 11, 13):
+            r_l, r_r = _measure_4pt_wings(cg[:, fi * 160 : (fi + 1) * 160, :], 0, 74, 24, 52)
+            self.assertGreaterEqual(r_l, 22, f"carbon/goal f{fi:02d} left 4-point spike clipped (r_l={r_l})")
+            self.assertGreaterEqual(
+                r_l / max(1, r_r),
+                0.88,
+                f"carbon/goal f{fi:02d} left spike blunted vs right spike ({r_l} vs {r_r})",
+            )
+        for fi in (0, 16, 17):
+            left_edge = cg[:, fi * 160 : fi * 160 + 22, 3] > 35
+            self.assertEqual(int(left_edge.sum()), 0, f"carbon/goal f{fi:02d} has stray ghost star on left edge")
+
+        ng = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/neon/goal.webp").convert("RGBA"))
+        for fi in range(18):
+            left_pad = ng[:, fi * 160 : fi * 160 + 6, 3] > 35
+            self.assertEqual(int(left_pad.sum()), 0, f"neon/goal f{fi:02d} star touches left border")
+
+        # 9. Zero stray disconnected ghost stars near far right edge on quiet frames of Helium/Hydrogen festival goals
+        for key, x_cut in (
+            ("christmas/helium/goal", 138),
+            ("midautumn/helium/goal", 138),
+            ("halloween/helium/goal", 144),
+            ("commander/hydrogen/goal", 138),
+            ("christmas/hydrogen/goal", 138),
+            ("spring/hydrogen/goal", 138),
+            ("midautumn/hydrogen/goal", 138),
+        ):
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
+            for fi in (0, 16):
+                far_r = arr[:, fi * 160 + x_cut : (fi + 1) * 160, 3] > 35
+                self.assertEqual(int(far_r.sum()), 0, f"{key} f{fi:02d} has stray right-edge ghost star (x>={x_cut})")
+
+        # 10. Non-goal clip restorations: commander/neon/think floating crystal & midautumn/helium/sew rounded wheel aura
+        cnt = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/commander/neon/think.webp").convert("RGBA"))
+        for fi in (5, 7, 9, 11, 13):
+            right_pad = cnt[:, fi * 160 + 154 : (fi + 1) * 160, 3] > 35
+            self.assertEqual(int(right_pad.sum()), 0, f"commander/neon/think f{fi:02d} floating crystal clipped at right edge")
+
+        mhs = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/midautumn/helium/sew.webp").convert("RGBA"))
+        for fi in (3, 5, 7, 9, 11):
+            col9 = int((mhs[:, fi * 160 + 9, 3] > 40).sum())
+            col8 = int((mhs[:, fi * 160 + 8, 3] > 40).sum())
+            if col9 >= 15:
+                self.assertGreaterEqual(col8, 10, f"midautumn/helium/sew f{fi:02d} has abrupt vertical cut wall at x=9")
+
+        # 11. UI & WebGL scaling clip safeguards for companion star/Claude SVG and mesh deformation
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        css_block = pet_view.split("export const PET_SHARED_CSS = `", 1)[1].split("`;", 1)[0]
+        buddy_svg_css = css_block.split(".pet-buddy-svg {", 1)[1].split("}", 1)[0]
+        self.assertIn("transform-origin: 50% 50%;", buddy_svg_css)
+        self.assertIn("overflow: visible;", buddy_svg_css)
+        buddy_btn_css = css_block.split(".pet-buddy-btn {", 1)[1].split("}", 1)[0]
+        self.assertIn("overflow: visible;", buddy_btn_css)
+        mesh_src = (REPO_ROOT / "ui-src/src/petMeshRenderer.ts").read_text(encoding="utf-8")
+        goal_mesh_block = mesh_src.split("goal: {", 1)[1].split("},", 1)[0]
+        self.assertIn("tailSide: -1", goal_mesh_block)
+        self.assertIn("edgeGuard", mesh_src)
+
     def test_opus_head_and_body_size_consistency_across_all_outfits(self) -> None:
         try:
             import numpy as np
