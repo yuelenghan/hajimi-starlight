@@ -4061,6 +4061,26 @@ class TestCacheHitRateMetricsAndUi(unittest.TestCase):
         self.assertIn("bw.remainingPercent <= 10", stage_entry_src)
         self.assertNotIn("remainingPercent <= 5", stage_entry_src)
 
+    def test_swift_overlay_sysctl_kinfo_proc_and_coalesced_invisible_sync(self) -> None:
+        swift_src = (REPO_ROOT / "overlay/HajimiOverlay.swift").read_text(encoding="utf-8")
+        # Bug 1 regression: sysctl KERN_PROC_ALL preserves setuid-root /usr/bin/login ancestor chain
+        self.assertIn("private static func listAllProcs() -> [kinfo_proc]", swift_src)
+        self.assertIn("KERN_PROC_ALL", swift_src)
+        self.assertIn("kp.kp_eproc.e_ppid", swift_src)
+        find_agy_block = swift_src.split("private func findInteractiveAgyPids(", 1)[1].split("private func updateCliPidWatchers(", 1)[0]
+        self.assertNotIn("PROC_PIDTBSDINFO", find_agy_block)
+        # Bug 2 regression: coalesced scheduleTelemetryFetch must upgrade & clear allowInvisibleSync
+        self.assertIn("private var unifiedTelemetryAllowInvisibleSync: Bool = false", swift_src)
+        cancel_block = swift_src.split("private func cancelUnifiedTelemetryDebounce()", 1)[1].split("private func scheduleTelemetryFetch(", 1)[0]
+        self.assertIn("unifiedTelemetryAllowInvisibleSync = false", cancel_block)
+        sched_block = swift_src.split("private func scheduleTelemetryFetch(", 1)[1].split("func applicationDidFinishLaunching(", 1)[0]
+        self.assertLess(
+            sched_block.index("unifiedTelemetryAllowInvisibleSync = true"),
+            sched_block.index("if unifiedTelemetryDebounceWork != nil"),
+        )
+        self.assertIn("let canSyncInvisible = self.unifiedTelemetryAllowInvisibleSync", sched_block)
+        self.assertIn("if canSyncInvisible {", sched_block)
+
 
 if __name__ == "__main__":
     unittest.main()

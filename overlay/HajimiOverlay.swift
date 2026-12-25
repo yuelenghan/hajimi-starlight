@@ -229,6 +229,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var lastTranscriptSig: String = ""
     private var unifiedTelemetryDebounceWork: DispatchWorkItem?
     private var unifiedTelemetryDeadline: CFAbsoluteTime = 0
+    private var unifiedTelemetryAllowInvisibleSync: Bool = false
     private var lastWatcherCheckAt: CFAbsoluteTime = 0
     private var cachedPrimaryMaxY: CGFloat = 900
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -303,12 +304,16 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         unifiedTelemetryDebounceWork?.cancel()
         unifiedTelemetryDebounceWork = nil
         unifiedTelemetryDeadline = 0
+        unifiedTelemetryAllowInvisibleSync = false
     }
 
     private func scheduleTelemetryFetch(delay: TimeInterval, allowInvisibleSync: Bool = false) {
         guard !userHidden else { return }
         if !allowInvisibleSync && !window.isVisible { return }
         let targetDeadline = CFAbsoluteTimeGetCurrent() + delay
+        if allowInvisibleSync {
+            unifiedTelemetryAllowInvisibleSync = true
+        }
         if unifiedTelemetryDebounceWork != nil && unifiedTelemetryDeadline <= targetDeadline + 0.005 {
             return
         }
@@ -316,11 +321,13 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         unifiedTelemetryDeadline = targetDeadline
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
+            let canSyncInvisible = self.unifiedTelemetryAllowInvisibleSync
             self.unifiedTelemetryDebounceWork = nil
             self.unifiedTelemetryDeadline = 0
+            self.unifiedTelemetryAllowInvisibleSync = false
             guard !self.userHidden else { return }
             if !self.window.isVisible {
-                if allowInvisibleSync {
+                if canSyncInvisible {
                     self.syncWithAntigravityWindow(force: false)
                 } else {
                     return
@@ -374,17 +381,35 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         }
     }
 
-    private static func listAllPids() -> [pid_t] {
-        let est = proc_listallpids(nil, 0)
-        guard est > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(est) + 64)
-        let actual = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
-        guard actual > 0 else { return [] }
-        let count = min(actual, pids.count)
-        if count < pids.count {
-            pids.removeLast(pids.count - count)
+    private static func listAllProcs() -> [kinfo_proc] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var size: Int = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0 else {
+            return []
         }
-        return pids
+        var extra = 64
+        for _ in 0..<3 {
+            let cap = max(1, size / stride) + extra
+            var procs = [kinfo_proc](repeating: kinfo_proc(), count: cap)
+            var bufSize = cap * stride
+            if sysctl(&mib, UInt32(mib.count), &procs, &bufSize, nil, 0) == 0 {
+                let count = min(cap, bufSize / stride)
+                if count < procs.count {
+                    procs.removeLast(procs.count - count)
+                }
+                return procs
+            }
+            if errno != ENOMEM {
+                return []
+            }
+            extra *= 2
+            var refreshedSize: Int = 0
+            if sysctl(&mib, UInt32(mib.count), nil, &refreshedSize, nil, 0) == 0 && refreshedSize > size {
+                size = refreshedSize
+            }
+        }
+        return []
     }
 
     private static func procArgs(for pid: pid_t) -> [String]? {
@@ -424,12 +449,10 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func findSurvivingMcpOwnerPid(excluding deadPid: pid_t) -> pid_t? {
         let myUid = getuid()
-        let infoSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
-        for pid in HajimiOverlayApp.listAllPids() {
+        for kp in HajimiOverlayApp.listAllProcs() {
+            let pid = kp.kp_proc.p_pid
             if pid <= 1 || pid == deadPid { continue }
-            var bsd = proc_bsdinfo()
-            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, infoSize) == infoSize,
-                  bsd.pbi_uid == myUid else { continue }
+            guard kp.kp_eproc.e_ucred.cr_uid == myUid else { continue }
             guard let argv = HajimiOverlayApp.procArgs(for: pid) else { continue }
             if argv.contains(where: { $0.contains("hajimi_mcp.py") }) && kill(pid, 0) == 0 {
                 return pid
@@ -728,24 +751,21 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     ]
 
     private func findInteractiveAgyPids(ownedBy frontPid: pid_t) -> [pid_t] {
-        let allPids = HajimiOverlayApp.listAllPids()
-        if allPids.isEmpty { return [] }
+        let allProcs = HajimiOverlayApp.listAllProcs()
+        if allProcs.isEmpty { return [] }
 
-        let infoSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
-        var ppidOf: [pid_t: pid_t] = Dictionary(minimumCapacity: allPids.count)
-        var basenameOf: [pid_t: String] = Dictionary(minimumCapacity: allPids.count)
+        var ppidOf: [pid_t: pid_t] = Dictionary(minimumCapacity: allProcs.count)
+        var basenameOf: [pid_t: String] = Dictionary(minimumCapacity: allProcs.count)
         var agyCandidates: [pid_t] = []
         var multiplexerPids: [pid_t] = []
 
-        for pid in allPids {
+        for kp in allProcs {
+            let pid = kp.kp_proc.p_pid
             if pid <= 0 { continue }
-            var bsd = proc_bsdinfo()
-            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, infoSize) == infoSize else { continue }
-            ppidOf[pid] = pid_t(bsd.pbi_ppid)
-            let nameRaw = HajimiOverlayApp.cCharArrayString(bsd.pbi_name)
-            let commRaw = nameRaw.isEmpty ? HajimiOverlayApp.cCharArrayString(bsd.pbi_comm) : nameRaw
-            var base = commRaw.lowercased()
-            let hasRealTty = bsd.e_tdev != 0 && bsd.e_tdev != UInt32.max
+            ppidOf[pid] = kp.kp_eproc.e_ppid
+            var base = HajimiOverlayApp.cCharArrayString(kp.kp_proc.p_comm).lowercased()
+            let tdev = kp.kp_eproc.e_tdev
+            let hasRealTty = tdev != 0 && tdev != -1
 
             if hasRealTty {
                 if let argTokens = HajimiOverlayApp.procArgs(for: pid), let cmd0 = argTokens.first, !cmd0.isEmpty {
@@ -2475,19 +2495,25 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             return window.frame.origin
         }
 
+        func screenForOrigin(_ orig: NSPoint, _ insets: (left: CGFloat, right: CGFloat, bottom: CGFloat, top: CGFloat)) -> NSScreen {
+            return self.screenForPoint(NSPoint(x: orig.x + 182, y: orig.y + (insets.bottom + insets.top) * 0.5)) ?? screen
+        }
+
         // 1. Extreme UP drag (must reach right under menu bar, NOT stop ~400pt below)
         let upOrig = dragDelta(0, 5000)
+        let upScreen = screenForOrigin(upOrig, ins)
         let petTop = upOrig.y + ins.top
-        let expTop = round(vf.maxY - 2)
+        let expTop = round(upScreen.visibleFrame.maxY - 2)
         guard abs(petTop - expTop) <= 1.5 else {
-            fputs("DRAG_TEST_FAIL top petTop=\(petTop) expected=\(expTop)\n", stderr)
+            fputs("DRAG_TEST_FAIL top petTop=\(petTop) expected=\(expTop) vf=\(upScreen.visibleFrame)\n", stderr)
             exit(1)
         }
 
         // 2. Extreme RIGHT drag (must clamp strictly inside screen)
         let rightOrig = dragDelta(5000, 0)
+        let rightScreen = screenForOrigin(rightOrig, ins)
         let petRight = rightOrig.x + ins.right
-        let expRight = round(sf.maxX - 4)
+        let expRight = round(rightScreen.frame.maxX - 4)
         guard abs(petRight - expRight) <= 1.5 else {
             fputs("DRAG_TEST_FAIL right petRight=\(petRight) expected=\(expRight)\n", stderr)
             exit(1)
@@ -2495,8 +2521,9 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
         // 3. Extreme LEFT drag (must clamp strictly inside screen)
         let leftOrig = dragDelta(-5000, 0)
+        let leftScreen = screenForOrigin(leftOrig, ins)
         let petLeft = leftOrig.x + ins.left
-        let expLeft = round(sf.minX + 4)
+        let expLeft = round(leftScreen.frame.minX + 4)
         guard abs(petLeft - expLeft) <= 1.5 else {
             fputs("DRAG_TEST_FAIL left petLeft=\(petLeft) expected=\(expLeft)\n", stderr)
             exit(1)
@@ -2504,8 +2531,9 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
         // 4. Extreme DOWN drag (must clamp strictly inside screen)
         let downOrig = dragDelta(0, -5000)
+        let downScreen = screenForOrigin(downOrig, ins)
         let petBottom = downOrig.y + ins.bottom
-        let expBottom = round(sf.minY + 4)
+        let expBottom = round(downScreen.frame.minY + 4)
         guard abs(petBottom - expBottom) <= 1.5 else {
             fputs("DRAG_TEST_FAIL bottom petBottom=\(petBottom) expected=\(expBottom)\n", stderr)
             exit(1)
@@ -2535,14 +2563,18 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 // 6. Verify expanded 8-clone + smoke visual insets never cross ANY of the 4 screen edges
                 self.dynamicVisualInsets = (left: 12, right: 352, bottom: 390, top: 604)
                 let cIns = self.petBodyInsets()
-                let cTop = dragDelta(0, 5000).y + cIns.top
-                let cRight = dragDelta(5000, 0).x + cIns.right
-                let cLeft = dragDelta(-5000, 0).x + cIns.left
-                let cBottom = dragDelta(0, -5000).y + cIns.bottom
-                let cTopExp = round(vf.maxY - 2)
-                let cRightExp = round(sf.maxX - 4)
-                let cLeftExp = round(sf.minX + 4)
-                let cBottomExp = round(sf.minY + 4)
+                let cTopOrig = dragDelta(0, 5000)
+                let cRightOrig = dragDelta(5000, 0)
+                let cLeftOrig = dragDelta(-5000, 0)
+                let cBottomOrig = dragDelta(0, -5000)
+                let cTop = cTopOrig.y + cIns.top
+                let cRight = cRightOrig.x + cIns.right
+                let cLeft = cLeftOrig.x + cIns.left
+                let cBottom = cBottomOrig.y + cIns.bottom
+                let cTopExp = round(screenForOrigin(cTopOrig, cIns).visibleFrame.maxY - 2)
+                let cRightExp = round(screenForOrigin(cRightOrig, cIns).frame.maxX - 4)
+                let cLeftExp = round(screenForOrigin(cLeftOrig, cIns).frame.minX + 4)
+                let cBottomExp = round(screenForOrigin(cBottomOrig, cIns).frame.minY + 4)
                 self.dynamicVisualInsets = nil
                 guard abs(cTop - cTopExp) <= 1.5 && abs(cRight - cRightExp) <= 1.5 &&
                       abs(cLeft - cLeftExp) <= 1.5 && abs(cBottom - cBottomExp) <= 1.5 else {
