@@ -23,7 +23,7 @@ import os
 import re
 import subprocess
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -992,7 +992,13 @@ def main() -> int:
     sprite_chunks = [sprite_items[i : i + 12] for i in range(0, len(sprite_items), 12)]
 
     issues: list[str] = []
-    with ProcessPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+    workers = os.cpu_count() or 4
+    pool: Executor
+    try:
+        pool = ProcessPoolExecutor(max_workers=workers)
+    except PermissionError:
+        pool = ThreadPoolExecutor(max_workers=workers)
+    with pool:
         # Submit heaviest per-item tasks (festivals) first so all workers stay balanced until the end
         fut_fests = [pool.submit(_check_one_festival, fid) for fid in FESTIVALS]
         fut_strips = [pool.submit(_check_strip_batch, ch) for ch in strip_chunks]

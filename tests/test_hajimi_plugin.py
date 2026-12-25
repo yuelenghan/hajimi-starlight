@@ -2571,6 +2571,73 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             self.assertLessEqual(max_l4, 12, f"{key} left aura wall too hard (L4={max_l4})")
             self.assertLessEqual(max_r4, 12, f"{key} right aura wall too hard (R4={max_r4})")
 
+        # 4. De-truncation must never fade solid catgirl tails or commander capes into semi-transparent blur
+        for key, y0, y1, x0, x1, min_px in (
+            ("christmas/helium/sew", 85, 136, 122, 155, 1800),
+            ("christmas/neon/goal", 96, 138, 126, 156, 1800),
+            ("halloween/neon/goal", 96, 138, 126, 156, 1800),
+            ("commander/sonnet/goal", 82, 132, 124, 153, 1200),
+        ):
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
+            cells = arr.reshape(160, 18, 160, 4).transpose(1, 0, 2, 3)
+            tail_box = cells[:, y0:y1, x0:x1, 3]
+            nz = tail_box[tail_box > 25]
+            self.assertGreater(len(nz), min_px, f"{key} missing right-side tail/cape pixels")
+            self.assertGreaterEqual(float(np.median(nz)), 245.0, f"{key} tail/cape is faded/blurry (median alpha={np.median(nz):.1f})")
+
+        # 5. Restored right-star & left-star goal strips must show complete bright stars (not half-chopped beam stumps)
+        for key in (
+            "christmas/helium/goal",
+            "midautumn/helium/goal",
+            "spring/helium/goal",
+            "halloween/helium/goal",
+            "commander/hydrogen/goal",
+            "christmas/hydrogen/goal",
+            "halloween/hydrogen/goal",
+            "spring/hydrogen/goal",
+        ):
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
+            f05 = arr[:, 5 * 160 : 6 * 160, :].astype(np.int32)
+            right_star = (f05[:, 85:154, 3] > 140) & ((f05[:, 85:154, 0] + f05[:, 85:154, 1] + f05[:, 85:154, 2]) > 520)
+            self.assertGreater(int(right_star.sum()), 160, f"{key} f05 missing complete right-side star core")
+
+        for key in (
+            "carbon/goal",
+            "halloween/carbon/goal",
+            "spring/carbon/goal",
+            "midautumn/carbon/goal",
+            "spring/neon/goal",
+            "midautumn/neon/goal",
+        ):
+            arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))
+            f05 = arr[:, 5 * 160 : 6 * 160, :].astype(np.int32)
+            left_star = (f05[:, 5:62, 3] > 140) & ((f05[:, 5:62, 0] + f05[:, 5:62, 1] + f05[:, 5:62, 2]) > 520)
+            _, sxs = np.where(left_star)
+            self.assertGreater(len(sxs), 110, f"{key} f05 missing complete left-side 4-point star")
+            cx_s = float(np.median(sxs))
+            self.assertGreater(int((sxs < cx_s - 4).sum()), 15, f"{key} f05 missing left horizontal spike of 4-point star")
+            self.assertGreater(int((sxs > cx_s + 4).sum()), 15, f"{key} f05 missing right horizontal spike of 4-point star")
+
+        # 6. Global 4-edge completeness invariant across ALL 360 18-frame WebP strips (top, bottom, left, right)
+        for sp in sorted((REPO_ROOT / "assets/pet/strips").rglob("*.webp")):
+            rel = sp.relative_to(REPO_ROOT / "assets/pet/strips").as_posix()
+            cells = np.asarray(Image.open(sp).convert("RGBA")).reshape(160, 18, 160, 4).transpose(1, 0, 2, 3)
+            a = cells[:, :, :, 3] > 35
+            e1 = max(
+                max(int(a[i, :, 1].sum()) for i in range(18)),
+                max(int(a[i, :, 158].sum()) for i in range(18)),
+                max(int(a[i, 1, :].sum()) for i in range(18)),
+                max(int(a[i, 158, :].sum()) for i in range(18)),
+            )
+            e4 = max(
+                max(int(a[i, :, 4].sum()) for i in range(18)),
+                max(int(a[i, :, 155].sum()) for i in range(18)),
+                max(int(a[i, 4, :].sum()) for i in range(18)),
+                max(int(a[i, 155, :].sum()) for i in range(18)),
+            )
+            self.assertLess(e1, 4, f"{rel} has 1px outer-perimeter truncation (e1={e1})")
+            self.assertLess(e4, 10, f"{rel} has 4px inward border wall/truncation (e4={e4})")
+
     def test_opus_head_and_body_size_consistency_across_all_outfits(self) -> None:
         try:
             import numpy as np

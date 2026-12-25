@@ -19,7 +19,7 @@ import math
 import os
 import re
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -803,7 +803,12 @@ def run_build(force: bool, if_pil: bool) -> int:
         # Schedule the heavy procedural handoff GIF first (LPT scheduling) across CPU cores
         ordered_tasks = sorted(to_build, key=lambda x: (0 if x[1]["kind"] == "handoff" else 1, x[0]))
         workers = min(rebuilt, os.cpu_count() or 4)
-        with ProcessPoolExecutor(max_workers=workers) as pool:
+        pool: Executor
+        try:
+            pool = ProcessPoolExecutor(max_workers=workers)
+        except PermissionError:
+            pool = ThreadPoolExecutor(max_workers=workers)
+        with pool:
             built_names = set(pool.map(_render_preview_task, ordered_tasks))
         for gif, _, _ in to_build:
             if gif in built_names:

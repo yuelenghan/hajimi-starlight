@@ -43,7 +43,7 @@
       ]
     },
     "action-sew.gif": {
-      "sha256": "b3f7d8e2234024cf82ab1980cd94211abde7a29890ff5b86ab483f8bb00e28a0",
+      "sha256": "08c71980ad2e3f68bc226f6699bb6c448b68e1ddc57861d300e51fa8abb79519",
       "sources": [
         "assets/pet/strips/hydrogen/sew.webp"
       ]
@@ -55,7 +55,7 @@
       ]
     },
     "action-spin.gif": {
-      "sha256": "cdfa1e7f670283caf3bca7b3eb8dd8af388af09e8e0394cf562faebaed53b7ed",
+      "sha256": "c303fb8219c3817020ca4858467c86b5b6268e8309f3ac922e1d97574cdb5057",
       "sources": [
         "ui-src/src/handoffFx.ts",
         "assets/pet/strips/neon/spin.webp",
@@ -64,7 +64,7 @@
       ]
     },
     "action-summon.gif": {
-      "sha256": "056f283652db277ddf501bfa8d1277dcd0123bac0d4a081c537e4a38cf93e28c",
+      "sha256": "ea94d562f86b6731f52c0847ccd2f5f6f154bcccf39b56e80c3c8e5bf49d08a4",
       "sources": [
         "assets/pet/strips/hydrogen/summon.webp"
       ]
@@ -94,7 +94,7 @@
       ]
     },
     "cast-neon.gif": {
-      "sha256": "88702c75ed5c6dac96c17c4d1df54ab2071fc55baa3d43e130c3c19f2b1c93a9",
+      "sha256": "56b4fd657c6902e901f3e21c9d5fdf33b0a6255de0e0d08c51662033f1b2aae4",
       "sources": [
         "assets/pet/strips/neon/idle.webp"
       ]
@@ -112,7 +112,7 @@
       ]
     },
     "outfit-christmas.gif": {
-      "sha256": "b9d213ac9df66ec074a2ed9975e27b9949eb08cfef5791641adf9722645360a0",
+      "sha256": "3edf3ba3db9284138695faebc6239ba3551e75783dad191ec10f10ef2b34c83b",
       "sources": [
         "assets/pet/strips/christmas/carbon/bg.webp"
       ]
@@ -136,7 +136,7 @@
       ]
     },
     "outfit-spring.gif": {
-      "sha256": "af0ca34c23bce47e791cb5ae04bc52bd7f7a195592d6623a194c250da17b3347",
+      "sha256": "028222c6f94b221bd09c54baef28e8dfd33d858ad4da921187867ba8eefec7fa",
       "sources": [
         "assets/pet/strips/spring/helium/sew.webp"
       ]
