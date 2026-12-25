@@ -52,7 +52,7 @@ export interface MeshDynamicState {
   touchY?: number;
   /** Decaying touch/petting intensity (0..1) */
   touchStrength?: number;
-  /** 0 = idle, 1 = pet/stroke (lean + blissful ear fold + purr), 2 = poke/tap (springy bounce + perk) */
+  /** 0 = idle, 1 = pet/stroke (lean + blissful ear fold + purr), 2 = poke/tap (springy bounce + perk), 3 = cat hunter pounce coil, 4 = cat paw-swat flick, 5 = Claude scholarly poise nod */
   touchMode?: number;
   /** Optional additive ear-fold bias (e.g. +0.55 for turbo-model stressed thinking airplane ears) */
   earFoldBias?: number;
@@ -62,6 +62,14 @@ export interface MeshDynamicState {
   earRateMult?: number;
   /** Optional vertical beat-bob multiplier (eager bounce for turbo, ultra-steady for flagship) */
   headBobMult?: number;
+  /** Optional real-time companion gaze/tracking X (-1..+1 relative to character center) */
+  lookX?: number;
+  /** Optional real-time companion gaze/tracking Y (-1..+1 relative to character head) */
+  lookY?: number;
+  /** Optional real-time companion gaze/tracking blend strength (0..1) */
+  lookStrength?: number;
+  /** Optional additive feline chest purr resonance amplitude (catgirls only) */
+  purrBoost?: number;
 }
 
 export const MESH_PROFILES: Record<string, MeshMotionProfile> = {
@@ -154,6 +162,7 @@ uniform float uHeadBobAmp;
 uniform vec2 uTouchPos;
 uniform float uTouchStrength;
 uniform float uTouchMode;
+uniform vec3 uLookTarget;
 
 float smooth01(float e0, float e1, float x) {
   float t = clamp((x - e0) / max(0.0001, e1 - e0), 0.0, 1.0);
@@ -189,12 +198,13 @@ void main() {
   float wave1 = sin(uTime * 1.15 - aUv.y * 4.8 + sideSign * 0.65);
   float wave2 = sin(uTime * 2.30 - aUv.y * 7.6 - sideSign * 0.40) * 0.30;
   // Slightly extra silk flow on Claude ladies' long hair & dresses; protect cat-ear crown above h=0.84
-  float silkMult = mix(1.22, 1.0, uCatMode);
+  float poiseSilkBoost = (uTouchMode >= 4.5) ? (1.0 + uTouchStrength * 0.65) : 1.0;
+  float silkMult = mix(1.22, 1.0, uCatMode) * poiseSilkBoost;
   float hairMask = edge * pin * (1.0 - uCatMode * smooth01(0.82, 0.94, h));
   delta.x += (wave1 + wave2) * uHairWaveAmp * silkMult * hairMask;
   delta.y += cos(uTime * 1.15 - aUv.y * 4.8) * (uHairWaveAmp * 0.28 * silkMult) * hairMask;
 
-  // 5. FELINE RIG (Hajimi catgirls only): Independent Cat-Ear Crown Twitch + Airplane/Perk Posture
+  // 5. FELINE RIG (Hajimi catgirls only): Independent Cat-Ear Crown Twitch + Airplane/Perk Posture + Radar Ear Swivel
   if (uCatMode > 0.5) {
     float earTop = smooth01(0.73, 0.85, h);
     float earL = earTop * smooth01(0.16, 0.29, aUv.x) * (1.0 - smooth01(0.41, 0.49, aUv.x));
@@ -216,10 +226,20 @@ void main() {
 
     // Emotional + interactive ear posture (+ = airplane ears / blissful pet fold, - = alert perk)
     float petFold = (uTouchMode > 0.5 && uTouchMode < 1.5) ? (uTouchStrength * 0.72) : 0.0;
-    float pokePerk = (uTouchMode >= 1.5) ? (-uTouchStrength * 0.55) : 0.0;
-    float effFold = clamp(uEarFold + petFold + pokePerk, -0.85, 1.25);
+    float pokePerk = (uTouchMode >= 1.5 && uTouchMode < 2.5) ? (-uTouchStrength * 0.55) : 0.0;
+    float pouncePerk = (uTouchMode >= 2.5 && uTouchMode < 3.5) ? (-uTouchStrength * 0.74) : 0.0;
+    float swatPlane = (uTouchMode >= 3.5 && uTouchMode < 4.5) ? (uTouchStrength * 0.80) : 0.0;
+    float effFold = clamp(uEarFold + petFold + pokePerk + pouncePerk + swatPlane, -0.92, 1.28);
     delta.x += (-earL + earR) * (effFold * 0.016);
     delta.y -= (earL + earR) * (effFold * 0.015);
+
+    // Directional cat radar-ear swivel toward the floating 4-point star
+    if (uLookTarget.z > 0.001) {
+      float radarL = max(0.0, -uLookTarget.x) * uLookTarget.z;
+      float radarR = max(0.0, uLookTarget.x) * uLookTarget.z;
+      delta.x += (-radarL * earL + radarR * earR) * 0.014;
+      delta.y += (radarL * earL + radarR * earR) * 0.013;
+    }
 
     // 6. FELINE RIG: Traveling S-Curve Cat-Tail Swish (strictly outside torso & furniture!)
     if (uTailSide >= -0.5) {
@@ -240,22 +260,47 @@ void main() {
     }
   }
 
-  // 7. Interactive Live2D Petting / Poke Response
+  // 7. Real-time companion gaze / head tracking (lively cat tracking vs poised Claude glance)
+  if (uLookTarget.z > 0.001) {
+    float headTrack = smooth01(0.54, 0.88, h) * pin;
+    float trackXScale = mix(0.011, 0.018, uCatMode);
+    float trackYScale = mix(0.008, 0.013, uCatMode);
+    delta.x += uLookTarget.x * trackXScale * uLookTarget.z * headTrack;
+    delta.y += uLookTarget.y * trackYScale * uLookTarget.z * headTrack;
+  }
+
+  // 8. Interactive Live2D Petting / Poke / Duet Impulse Response
   if (uTouchStrength > 0.001) {
     if (uTouchMode > 0.5 && uTouchMode < 1.5) {
-      // Soft feline nuzzle/lean into the petting stroke
+      // Soft feline nuzzle/lean into the petting stroke or cheek nuzzle
       float nuzzle = smooth01(0.42, 0.86, h) * pin;
       delta.x += uTouchPos.x * 0.022 * uTouchStrength * nuzzle;
       delta.y -= 0.010 * uTouchStrength * nuzzle;
-    } else if (uTouchMode >= 1.5) {
+    } else if (uTouchMode >= 1.5 && uTouchMode < 2.5) {
       // Springy playful poke squash-and-rebound
       float bounce = sin(uRawTime * 22.0) * 0.022 * uTouchStrength;
       delta.y += bounce * pin;
       delta.x -= (aUv.x - 0.5) * bounce * 0.65 * pin;
+    } else if (uTouchMode >= 2.5 && uTouchMode < 3.5) {
+      // Feline hunter crouch-coil & spring lift (uTouchPos.y < 0 crouches, > 0 lunges up)
+      float coil = uTouchPos.y * 0.024 * uTouchStrength * pin;
+      delta.y += coil;
+      delta.x += uTouchPos.x * 0.016 * uTouchStrength * smooth01(0.44, 0.86, h) * pin;
+      delta.x -= (aUv.x - 0.5) * coil * 0.52;
+    } else if (uTouchMode >= 3.5 && uTouchMode < 4.5) {
+      // Crisp cat paw-swat lateral flick impulse (classic knock-it-away tsundere snap)
+      float swatMask = smooth01(0.40, 0.84, h) * pin;
+      delta.x += uTouchPos.x * 0.028 * uTouchStrength * swatMask;
+      delta.y += 0.007 * uTouchStrength * swatMask;
+    } else if (uTouchMode >= 4.5) {
+      // Claude scholarly poised appreciation nod & graceful lean (zero cat bounce)
+      float poiseMask = smooth01(0.52, 0.88, h) * pin;
+      delta.y -= 0.012 * uTouchStrength * poiseMask;
+      delta.x += uTouchPos.x * 0.011 * uTouchStrength * poiseMask;
     }
   }
 
-  // 8. Perimeter clip guard: smoothly taper displacement to 0 at quad edges so outer stars/emblems never clip past NDC [-1, +1]
+  // 9. Perimeter clip guard: smoothly taper displacement to 0 at quad edges so outer stars/emblems never clip past NDC [-1, +1]
   float edgeGuard = smooth01(0.0, 0.055, aUv.x) * smooth01(0.0, 0.055, 1.0 - aUv.x) * smooth01(0.0, 0.055, aUv.y);
   vec2 pos = basePos + delta * edgeGuard;
 
@@ -392,6 +437,7 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
   const uTouchPosLoc = gl.getUniformLocation(prog, 'uTouchPos');
   const uTouchStrLoc = gl.getUniformLocation(prog, 'uTouchStrength');
   const uTouchModeLoc = gl.getUniformLocation(prog, 'uTouchMode');
+  const uLookTargetLoc = gl.getUniformLocation(prog, 'uLookTarget');
   const uTexLoc = gl.getUniformLocation(prog, 'uTex');
   const uOffLoc = gl.getUniformLocation(prog, 'uFrameOffset');
   const uScaleLoc = gl.getUniformLocation(prog, 'uFrameScale');
@@ -442,6 +488,9 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
   let cTouchY = NaN;
   let cTouchStr = NaN;
   let cTouchMode = NaN;
+  let cLookX = NaN;
+  let cLookY = NaN;
+  let cLookStr = NaN;
   let cOff = NaN;
   let cScale = NaN;
 
@@ -548,11 +597,14 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     const earAmpVal = profile.earTwitchAmp ?? 0.014;
     const tailAmpVal = profile.tailAmp ?? 0.014;
     const tailSideVal = profile.tailSide ?? 0.0;
-    const purrVal = profile.purrAmp ?? 0.0;
+    const purrVal = (profile.purrAmp ?? 0.0) + (dynamic?.purrBoost ?? 0.0);
     const txVal = dynamic?.touchX ?? 0.0;
     const tyVal = dynamic?.touchY ?? 0.0;
     const tStrVal = dynamic?.touchStrength ?? 0.0;
     const tModeVal = dynamic?.touchMode ?? 0.0;
+    const lookXVal = dynamic?.lookX ?? 0.0;
+    const lookYVal = dynamic?.lookY ?? 0.0;
+    const lookStrVal = dynamic?.lookStrength ?? 0.0;
 
     if (uTimeVal !== cTime) { gl.uniform1f(uTimeLoc, uTimeVal); cTime = uTimeVal; }
     if (timeSec !== cRawTime) { gl.uniform1f(uRawTimeLoc, timeSec); cRawTime = timeSec; }
@@ -573,6 +625,12 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     if (txVal !== cTouchX || tyVal !== cTouchY) { gl.uniform2f(uTouchPosLoc, txVal, tyVal); cTouchX = txVal; cTouchY = tyVal; }
     if (tStrVal !== cTouchStr) { gl.uniform1f(uTouchStrLoc, tStrVal); cTouchStr = tStrVal; }
     if (tModeVal !== cTouchMode) { gl.uniform1f(uTouchModeLoc, tModeVal); cTouchMode = tModeVal; }
+    if (lookXVal !== cLookX || lookYVal !== cLookY || lookStrVal !== cLookStr) {
+      gl.uniform3f(uLookTargetLoc, lookXVal, lookYVal, lookStrVal);
+      cLookX = lookXVal;
+      cLookY = lookYVal;
+      cLookStr = lookStrVal;
+    }
     if (frameOffset !== cOff) { gl.uniform1f(uOffLoc, frameOffset); cOff = frameOffset; }
     if (frameScale !== cScale) { gl.uniform1f(uScaleLoc, frameScale); cScale = frameScale; }
 

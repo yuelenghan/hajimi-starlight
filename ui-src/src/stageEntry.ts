@@ -994,7 +994,11 @@ for (const id of ACTION_PILL_IDS) {
   b.addEventListener('click', () => {
     const nextMood = id === 'live' ? null : id;
     if (nextMood && nextMood === previewMood) {
-      pet.cycleBubble();
+      if (nextMood === 'idle') {
+        pet.playIdleDuet();
+      } else {
+        pet.cycleBubble();
+      }
       return;
     }
     previewMood = nextMood;

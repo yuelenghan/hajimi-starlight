@@ -966,21 +966,24 @@ class TestAnimationAuditRegressions(unittest.TestCase):
             "bf-twinkles",
             "bf-glint",
             "bf-inner-facet",
+            "bf-carrier",
             "hjBuddyThink",
             "hjBuddyRead",
             "hjBuddySleep",
             "hjBuddyStartle",
             "scheduleBuddyIdleTrick",
-            "trick-twirl",
-            "trick-hop",
-            "trick-shimmer",
-            "trick-peek",
+            "playStarDuet",
+            "IDLE_DUET_POOLS",
         ):
             self.assertIn(tok, pet_view)
+        for retired in ("trick-twirl", "trick-hop", "trick-shimmer", "trick-peek"):
+            self.assertNotIn(retired, pet_view)
         reduced_motion_line = [ln for ln in pet_view.splitlines() if ".bf-wrap" in ln and "animation: none !important;" in ln]
         self.assertTrue(reduced_motion_line, "Expected prefers-reduced-motion rule covering .bf-wrap")
         self.assertIn(".bf-twinkles i", reduced_motion_line[0])
         self.assertIn(".bf-claude-spokes", reduced_motion_line[0])
+        self.assertIn(".bf-carrier", reduced_motion_line[0])
+        self.assertIn(".pet-touch-wrap", reduced_motion_line[0])
         self.assertIn("var(--pet-lean", pet_view)
         self.assertNotIn("Slide horizontally to pet", pet_view)
         self.assertNotIn("blink: 10", pet_view)
@@ -4272,6 +4275,66 @@ class TestCacheHitRateMetricsAndUi(unittest.TestCase):
         )
         self.assertIn("let canSyncInvisible = self.unifiedTelemetryAllowInvisibleSync", sched_block)
         self.assertIn("if canSyncInvisible {", sched_block)
+
+    def test_pet_star_duets_cat_traits_model_isolation_and_clip_bounds(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        mesh_src = (REPO_ROOT / "ui-src/src/petMeshRenderer.ts").read_text(encoding="utf-8")
+        stage_entry = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+
+        # 1. WebGL mesh rig supports gaze tracking, directional cat radar-ear swivel, purrBoost, and pounce/swat/poise modes
+        for tok in ("uLookTarget", "radarL", "radarR", "purrBoost", "poiseSilkBoost", "uTouchMode >= 3.5", "uTouchMode >= 4.5"):
+            self.assertIn(tok, mesh_src)
+
+        # 2. Idle duet pools strictly separate 4 Gemini catgirls (cat-*) from Claude scholars (claude-*)
+        pool_block = pet_view.split("const IDLE_DUET_POOLS: Record<PersonaId, readonly StarDuetKind[]> = {", 1)[1].split("};", 1)[0]
+        for line in pool_block.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("//"):
+                continue
+            persona = stripped.split(":", 1)[0].strip()
+            if persona in ("neon", "carbon", "helium", "hydrogen"):
+                self.assertIn("cat-", stripped, f"{persona} should use cat-trait duets")
+                self.assertNotIn("claude-", stripped, f"{persona} must not use Claude-only duets")
+            elif persona in ("opus", "sonnet"):
+                self.assertIn("claude-", stripped, f"{persona} should use Claude scholarly/poetic duets")
+                self.assertNotIn("cat-", stripped, f"{persona} must never use cat-trait duets")
+
+        # 3. Runtime guard enforces catgirl vs Claude isolation and safe clip-free overlay bounds
+        for tok in (
+            "if (isClaude && kind.startsWith('cat-')) return;",
+            "if (!isClaude && kind.startsWith('claude-')) return;",
+            "Math.max(-110, Math.min(4, bx))",
+            "Math.max(-52, Math.min(12, by))",
+            "if (activeDuet?.isIdleSkit) clearBuddyTrick();",
+        ):
+            self.assertIn(tok, pet_view)
+
+        # 4. Persona-differentiated active/rest mood choreography & dual click/pat/poke reactions
+        for tok in (
+            "hjBuddySteadyWork",
+            "hjBuddyThinkTurbo",
+            "hjBuddyThinkAgile",
+            "hjBuddyThinkTitan",
+            "hjBuddyClaudeAlert",
+            "playPokeStarReaction",
+            "notifyPetStarClicked",
+            "react-poke-dart",
+            "react-poke-nuzzle",
+            "react-poke-swat",
+            "react-poke-chime",
+            "react-pet-snuggle",
+            "react-pet-claude",
+            "react-star-click",
+            "playIdleDuet: playIdleDuetNow",
+        ):
+            self.assertIn(tok, pet_view)
+        self.assertIn("pet.playIdleDuet()", stage_entry)
+
+        # 5. Built bundles include the new duet engine and carrier wrapper
+        for html_name in ("ui/stage.html", "ui/overlay.html"):
+            html_txt = (REPO_ROOT / html_name).read_text(encoding="utf-8")
+            for tok in ("bfCarrier", "cat-laser-pounce", "cat-cheek-nuzzle", "cat-paw-swat", "claude-astrolabe-orbit", "claude-waltz-glide"):
+                self.assertIn(tok, html_txt, f"{html_name} missing {tok}")
 
 
 if __name__ == "__main__":

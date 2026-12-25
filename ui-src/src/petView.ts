@@ -603,6 +603,9 @@ export const PET_SHARED_CSS = `
     will-change: transform;
     transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
   }
+  .pet-touch-wrap.duet-active {
+    transition: none !important;
+  }
   .pet-touch-wrap.tap-pop {
     animation: hjTouchTap 0.42s cubic-bezier(0.22, 1, 0.36, 1) 1;
   }
@@ -1338,6 +1341,18 @@ export const PET_SHARED_CSS = `
   .pet-buddy-btn.is-following {
     transition: opacity 0.28s ease;
   }
+  .pet-buddy-btn .bf-carrier {
+    position: relative;
+    width: 40px;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: visible;
+    pointer-events: none;
+    will-change: transform;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
   .pet-buddy-btn .bf-wrap {
     width: 36px;
     height: 36px;
@@ -1348,6 +1363,13 @@ export const PET_SHARED_CSS = `
     animation: hjBuddyFloat 3.4s ease-in-out infinite;
     transform-origin: 50% 58%;
     transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .pet-buddy-btn.duet-active .bf-carrier {
+    transition: none !important;
+  }
+  .pet-buddy-btn.duet-active .bf-wrap {
+    animation: none !important;
+    transition: none !important;
   }
   .pet-buddy-btn:hover .bf-wrap { transform: scale(1.14) rotate(-8deg); }
   .pet-buddy-btn:active .bf-wrap { transform: scale(0.90) rotate(6deg); }
@@ -1411,7 +1433,7 @@ export const PET_SHARED_CSS = `
   }
   .pet-buddy-btn.face-happy .bf-cheeks,
   .pet-buddy-btn.shy .bf-cheeks,
-  .pet-buddy-btn.trick-shimmer .bf-cheeks {
+  .pet-buddy-btn.duet-shimmer .bf-cheeks {
     opacity: 0.72;
   }
   .bf-eyes-happy, .bf-eyes-sleep, .bf-eyes-warn, .bf-sweat { opacity: 0; transition: opacity 0.16s ease; }
@@ -1419,9 +1441,9 @@ export const PET_SHARED_CSS = `
   .pet-buddy-btn.face-happy .bf-eyes-normal,
   .pet-buddy-btn.face-sleep .bf-eyes-normal,
   .pet-buddy-btn.face-warn .bf-eyes-normal,
-  .pet-buddy-btn.trick-shimmer .bf-eyes-normal { opacity: 0; }
+  .pet-buddy-btn.duet-shimmer .bf-eyes-normal { opacity: 0; }
   .pet-buddy-btn.face-happy .bf-eyes-happy,
-  .pet-buddy-btn.trick-shimmer .bf-eyes-happy { opacity: 1; }
+  .pet-buddy-btn.duet-shimmer .bf-eyes-happy { opacity: 1; }
   .pet-buddy-btn.face-sleep .bf-eyes-sleep { opacity: 1; }
   .pet-buddy-btn.face-warn .bf-eyes-warn,
   .pet-buddy-btn.face-warn .bf-sweat { opacity: 1; }
@@ -1449,7 +1471,8 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-beat="summoning"] .bf-twinkles i,
   .pet-stage[data-beat="goal"] .bf-twinkles i,
   .pet-stage[data-beat="handoff_commander"] .bf-twinkles i,
-  .pet-stage[data-beat="handoff_executor"] .bf-twinkles i { animation-duration: 1.45s; }
+  .pet-stage[data-beat="handoff_executor"] .bf-twinkles i,
+  .pet-buddy-btn.duet-active .bf-twinkles i { animation-duration: 1.45s; }
   .bf-mini-hearts {
     position: absolute;
     inset: -10px -8px 0 -8px;
@@ -1471,37 +1494,75 @@ export const PET_SHARED_CSS = `
   .pet-buddy-btn.show-hearts .bf-mini-hearts i:nth-child(1) { animation: hjHeartRise 1.6s ease-out infinite; }
   .pet-buddy-btn.show-hearts .bf-mini-hearts i:nth-child(2) { animation: hjHeartRise 1.6s ease-out 0.65s infinite; }
 
-  /* Choreographed companion spots — always stay strictly OUTSIDE character's hand/laptop/slate zone (x >= +57px) */
-  .pet-stage[data-beat="celebrate"] .pet-buddy-btn { transform: translate(-2px, -58px); }
+  /* Choreographed companion spots — always stay strictly OUTSIDE character's hand/laptop/slate zone during active work (x >= +57px) */
+  .pet-stage[data-beat="celebrate"] .pet-buddy-btn { transform: translate(-2px, -54px); }
   .pet-stage[data-beat="celebrate"] .bf-wrap { animation: hjBuddyCheer 0.72s ease-in-out infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="celebrate"] .bf-wrap,
+  .pet-stage[data-persona="helium"][data-beat="celebrate"] .bf-wrap { animation: hjBuddyCheer 0.56s ease-in-out infinite; }
+  .pet-stage[data-persona="carbon"][data-beat="celebrate"] .bf-wrap,
+  .pet-stage[data-persona="opus"][data-beat="celebrate"] .bf-wrap { animation: hjBuddyCheer 0.94s ease-in-out infinite; }
   .pet-stage[data-beat="celebrate"] .pet-buddy-btn.is-claude .bf-claude-spokes { animation: hjOrbitSpin 2.6s linear infinite; }
-  .pet-stage[data-beat="coding"] .pet-buddy-btn { transform: translate(4px, -6px); }
-  .pet-stage[data-beat="coding"] .bf-wrap { animation: hjBuddyType 0.44s ease-in-out infinite; }
-  .pet-stage[data-beat="coding"] .pet-buddy-svg { animation: hjStarTiltBeat 0.88s ease-in-out infinite; }
+
+  .pet-stage[data-beat="coding"] .pet-buddy-btn { transform: translate(2px, -8px); }
+  .pet-stage[data-beat="coding"] .bf-wrap { animation: hjBuddyType 0.48s ease-in-out infinite; }
+  .pet-stage[data-beat="coding"] .pet-buddy-svg { animation: hjStarTiltBeat 0.96s ease-in-out infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="coding"] .bf-wrap,
+  .pet-stage[data-persona="helium"][data-beat="coding"] .bf-wrap { animation: hjBuddyType 0.36s ease-in-out infinite; }
+  .pet-stage[data-persona="carbon"][data-beat="coding"] .bf-wrap { animation: hjBuddySteadyWork 1.9s ease-in-out infinite; }
+  .pet-stage[data-persona="opus"][data-beat="coding"] .bf-wrap { animation: hjBuddySteadyWork 2.2s ease-in-out infinite; }
+  .pet-stage[data-persona="sonnet"][data-beat="coding"] .bf-wrap { animation: hjBuddyType 0.54s ease-in-out infinite; }
   .pet-stage[data-beat="coding"] .pet-buddy-btn.is-claude .bf-claude-spokes { animation: hjClaudeSpokesWork 1.4s ease-in-out infinite; }
-  .pet-stage[data-beat="reading"] .pet-buddy-btn { transform: translate(3px, -16px); }
-  .pet-stage[data-beat="reading"] .bf-wrap { animation: hjBuddyRead 2.7s ease-in-out infinite; }
-  .pet-stage[data-beat="sleepy"] .pet-buddy-btn { transform: translate(0px, 14px); }
+
+  .pet-stage[data-beat="reading"] .pet-buddy-btn { transform: translate(0px, -18px); }
+  .pet-stage[data-beat="reading"] .bf-wrap { animation: hjBuddyRead 2.6s ease-in-out infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="reading"] .bf-wrap,
+  .pet-stage[data-persona="helium"][data-beat="reading"] .bf-wrap,
+  .pet-stage[data-persona="sonnet"][data-beat="reading"] .bf-wrap { animation: hjBuddyRead 1.85s ease-in-out infinite; }
+  .pet-stage[data-persona="carbon"][data-beat="reading"] .bf-wrap,
+  .pet-stage[data-persona="opus"][data-beat="reading"] .bf-wrap { animation: hjBuddyRead 3.5s ease-in-out infinite; }
+
+  .pet-stage[data-beat="sleepy"] .pet-buddy-btn { transform: translate(-8px, 14px); }
+  .pet-stage[data-persona="opus"][data-beat="sleepy"] .pet-buddy-btn,
+  .pet-stage[data-persona="sonnet"][data-beat="sleepy"] .pet-buddy-btn { transform: translate(-2px, 12px); }
   .pet-stage[data-beat="sleepy"] .bf-wrap { animation: hjBuddySleep 4.6s ease-in-out infinite; }
-  .pet-stage[data-beat="thinking"] .pet-buddy-btn { transform: translate(4px, -28px); }
+
+  .pet-stage[data-beat="thinking"] .pet-buddy-btn { transform: translate(2px, -28px); }
   .pet-stage[data-beat="thinking"] .bf-wrap { animation: hjBuddyThink 2.5s ease-in-out infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .bf-wrap { animation: hjBuddyThinkTurbo 1.25s ease-in-out infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="thinking"] .bf-twinkles i { animation-duration: 1.4s; }
+  .pet-stage[data-persona="helium"][data-beat="thinking"] .pet-buddy-btn { transform: translate(1px, -32px); }
+  .pet-stage[data-persona="helium"][data-beat="thinking"] .bf-wrap { animation: hjBuddyThinkAgile 1.55s ease-in-out infinite; }
+  .pet-stage[data-persona="sonnet"][data-beat="thinking"] .bf-wrap { animation: hjBuddyThinkAgile 1.75s ease-in-out infinite; }
+  .pet-stage[data-persona="sonnet"][data-beat="thinking"] .pet-buddy-btn.is-claude .bf-claude-spokes { animation: hjOrbitSpin 4.2s linear infinite; }
+  .pet-stage[data-persona="carbon"][data-beat="thinking"] .bf-wrap { animation: hjBuddyThinkTitan 3.6s ease-in-out infinite; }
+  .pet-stage[data-persona="opus"][data-beat="thinking"] .bf-wrap { animation: hjBuddyThinkTitan 4.2s ease-in-out infinite; }
   .pet-stage[data-beat="thinking"] .pet-buddy-btn.is-claude .bf-claude-spokes { animation: hjOrbitSpin 7.5s linear infinite; }
-  .pet-stage[data-beat="running"] .pet-buddy-btn { transform: translate(4px, -12px); }
+  .pet-stage[data-persona="opus"][data-beat="thinking"] .pet-buddy-btn.is-claude .bf-claude-spokes { animation: hjOrbitSpin 9.2s linear infinite; }
+
+  .pet-stage[data-beat="running"] .pet-buddy-btn { transform: translate(2px, -14px); }
   .pet-stage[data-beat="running"] .bf-wrap { animation: hjBuddyType 0.50s ease-in-out infinite; }
+  .pet-stage[data-persona="hydrogen"][data-beat="running"] .bf-wrap,
+  .pet-stage[data-persona="helium"][data-beat="running"] .bf-wrap { animation: hjBuddyType 0.38s ease-in-out infinite; }
+  .pet-stage[data-persona="carbon"][data-beat="running"] .bf-wrap,
+  .pet-stage[data-persona="opus"][data-beat="running"] .bf-wrap { animation: hjBuddySteadyWork 1.85s ease-in-out infinite; }
   .pet-stage[data-beat="running"] .pet-buddy-svg { transform: rotate(7deg); }
-  .pet-stage[data-beat="bg_tasks"] .pet-buddy-btn { transform: translate(4px, -10px); }
+
+  .pet-stage[data-beat="bg_tasks"] .pet-buddy-btn { transform: translate(2px, -12px); }
   .pet-stage[data-beat="bg_tasks"] .bf-wrap { animation: hjBuddyType 0.62s ease-in-out infinite; }
+  .pet-stage[data-persona="carbon"][data-beat="bg_tasks"] .bf-wrap,
+  .pet-stage[data-persona="opus"][data-beat="bg_tasks"] .bf-wrap { animation: hjBuddySteadyWork 2.1s ease-in-out infinite; }
   .pet-stage[data-beat="bg_tasks"] .bf-twinkles i { animation-duration: 2.0s; }
+
   .pet-stage[data-beat="happy"] .pet-buddy-btn,
-  .pet-stage[data-beat="greet"] .pet-buddy-btn { transform: translate(2px, -20px); }
+  .pet-stage[data-beat="greet"] .pet-buddy-btn { transform: translate(0px, -22px); }
   .pet-stage[data-beat="happy"] .bf-wrap,
   .pet-stage[data-beat="greet"] .bf-wrap { animation: hjBuddyGreet 1.3s ease-in-out infinite; }
-  .pet-stage[data-beat="goal"] .pet-buddy-btn { transform: translate(3px, -22px); }
-  .pet-stage[data-beat="goal"] .bf-wrap { animation: hjBuddyGoal 1.8s ease-in-out infinite; }
+  .pet-stage[data-beat="goal"] .pet-buddy-btn { transform: translate(2px, -24px); }
+  .pet-stage[data-beat="goal"] .bf-wrap { animation: hjBuddyGoal 1.7s ease-in-out infinite; }
   .pet-stage[data-beat="goal"] .bf-inner-facet { animation-duration: 1.5s; }
-  .pet-stage[data-beat="compacting"] .pet-buddy-btn { transform: translate(4px, -14px); }
+  .pet-stage[data-beat="compacting"] .pet-buddy-btn { transform: translate(2px, -14px); }
   .pet-stage[data-beat="compacting"] .bf-wrap { animation: hjBuddyCompact 1.15s ease-in-out infinite; }
-  .pet-stage[data-beat="summoning"] .pet-buddy-btn { transform: translate(5px, -30px); }
+  .pet-stage[data-beat="summoning"] .pet-buddy-btn { transform: translate(3px, -30px); }
   .pet-stage[data-beat="summoning"] .bf-wrap { animation: hjBuddySummon 1.25s ease-in-out infinite; }
   .pet-stage[data-beat="handoff_commander"] .bf-wrap,
   .pet-stage[data-beat="handoff_executor"] .bf-wrap { animation: hjBuddyHandoff 0.95s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
@@ -1509,20 +1570,11 @@ export const PET_SHARED_CSS = `
   .buddy-ring {
     display: none !important;
   }
-  .pet-buddy-btn.trick-twirl .bf-wrap {
-    animation: hjTrickTwirl 1.05s cubic-bezier(0.22, 1, 0.36, 1) 1;
+  .pet-buddy-btn.duet-glint .bf-glint {
+    animation: hjGlintBurst 0.85s ease-out 1;
   }
-  .pet-buddy-btn.trick-hop .bf-wrap {
-    animation: hjTrickHop 0.95s ease-in-out 1;
-  }
-  .pet-buddy-btn.trick-shimmer .pet-buddy-svg {
-    animation: hjTrickShimmer 1.05s ease-in-out 1;
-  }
-  .pet-buddy-btn.trick-shimmer .bf-glint {
-    animation: hjGlintBurst 0.9s ease-out 1;
-  }
-  .pet-buddy-btn.trick-peek .bf-wrap {
-    animation: hjTrickPeek 1.15s ease-in-out 1;
+  .pet-buddy-btn.duet-active.is-claude .bf-claude-spokes {
+    animation: hjOrbitSpin 2.8s linear infinite;
   }
   .pet-buddy-btn.spinning .bf-wrap {
     animation: hjMagicSpin 0.68s cubic-bezier(0.22, 1, 0.36, 1) 1;
@@ -1535,6 +1587,12 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-mood="surprised"] .bf-wrap {
     animation: hjBuddyStartle 1.35s ease-in-out infinite;
   }
+  .pet-stage[data-persona="opus"][data-mood="error"] .bf-wrap,
+  .pet-stage[data-persona="sonnet"][data-mood="error"] .bf-wrap,
+  .pet-stage[data-persona="opus"][data-mood="surprised"] .bf-wrap,
+  .pet-stage[data-persona="sonnet"][data-mood="surprised"] .bf-wrap {
+    animation: hjBuddyClaudeAlert 1.55s ease-in-out infinite;
+  }
   .pet-stage[data-mood="quota_warn"] .bf-wrap {
     animation: hjBuddyWarn 2.2s ease-in-out infinite;
   }
@@ -1544,6 +1602,7 @@ export const PET_SHARED_CSS = `
   }
   .pet-stage[data-mood="sleepy"] .pet-buddy-btn { opacity: 0.78; }
   .pet-stage[data-mood="sleepy"]:not(:hover) .bf-wrap,
+  .pet-stage[data-mood="sleepy"]:not(:hover) .bf-carrier,
   .pet-stage[data-mood="sleepy"]:not(:hover) .pet-buddy-svg,
   .pet-stage[data-mood="sleepy"]:not(:hover) .bf-inner-facet,
   .pet-stage[data-mood="sleepy"]:not(:hover) .bf-claude-spokes,
@@ -2967,50 +3026,73 @@ export const PET_SHARED_CSS = `
     75%      { transform: translate(-1.8px, -2.6px) rotate(-3.5deg) scale(1.02, 0.985); }
   }
   @keyframes hjBuddyCheer {
-    0%, 100% { transform: translateY(0px) rotate(0deg) scale(1.06, 0.94); }
-    25%      { transform: translateY(-7px) rotate(-10deg) scale(0.95, 1.06); }
-    50%      { transform: translateY(-10px) rotate(11deg) scale(1.02, 1.04); }
-    75%      { transform: translateY(-3px) rotate(-6deg) scale(0.98, 1.02); }
+    0%, 100% { transform: translate(0px, 0px) rotate(0deg) scale(1.06, 0.94); }
+    24%      { transform: translate(-3.5px, -8px) rotate(-14deg) scale(0.95, 1.06); }
+    50%      { transform: translate(1.5px, -11px) rotate(13deg) scale(1.04, 1.04); }
+    76%      { transform: translate(-2px, -3.5px) rotate(-7deg) scale(0.98, 1.02); }
   }
   @keyframes hjBuddyType {
     0%, 100% { transform: translateY(0px) scale(1.02, 0.98); }
-    28%      { transform: translateY(-3.2px) rotate(-4deg) scale(0.98, 1.03); }
-    55%      { transform: translateY(-0.5px) rotate(3.5deg) scale(1.03, 0.97); }
-    80%      { transform: translateY(-3.8px) rotate(4deg) scale(0.97, 1.04); }
+    26%      { transform: translate(-2.6px, -4.2px) rotate(-6deg) scale(0.97, 1.04); }
+    52%      { transform: translate(0.6px, -0.4px) rotate(3.5deg) scale(1.04, 0.96); }
+    78%      { transform: translate(-1.8px, -4.6px) rotate(5deg) scale(0.96, 1.04); }
+  }
+  @keyframes hjBuddySteadyWork {
+    0%, 100% { transform: translate(0px, 0px) rotate(-1.5deg) scale(1, 1); }
+    50%      { transform: translate(-2.2px, -3.2px) rotate(2deg) scale(1.025, 0.985); }
   }
   @keyframes hjBuddyThink {
-    0%, 100% { transform: translate(0px, 0px) rotate(-6deg); }
-    25%      { transform: translate(2.8px, -4.2px) rotate(4deg); }
-    50%      { transform: translate(0px, -1.8px) rotate(8deg); }
-    75%      { transform: translate(-2.8px, -4.4px) rotate(-8deg); }
+    0%, 100% { transform: translate(0px, 0px) rotate(-7deg) scale(1); }
+    25%      { transform: translate(-4.5px, -5.0px) rotate(-14deg) scale(1.03); }
+    50%      { transform: translate(0px, -2.2px) rotate(6deg) scale(0.98); }
+    75%      { transform: translate(2.4px, -5.2px) rotate(11deg) scale(1.03); }
+  }
+  @keyframes hjBuddyThinkTurbo {
+    0%, 100% { transform: translate(0px, 0px) rotate(-10deg) scale(1.02, 0.97); }
+    20%      { transform: translate(-5.5px, -6.2px) rotate(-18deg) scale(0.96, 1.05); }
+    42%      { transform: translate(2.0px, -2.5px) rotate(16deg) scale(1.05, 0.95); }
+    68%      { transform: translate(-4.8px, -7.0px) rotate(-14deg) scale(0.97, 1.04); }
+    86%      { transform: translate(1.8px, -1.2px) rotate(10deg) scale(1.03, 0.97); }
+  }
+  @keyframes hjBuddyThinkAgile {
+    0%, 100% { transform: translate(0px, 0px) rotate(-5deg); }
+    28%      { transform: translate(-5.0px, -5.8px) rotate(-13deg) scale(1.04); }
+    58%      { transform: translate(1.8px, -2.0px) rotate(9deg) scale(0.98); }
+    82%      { transform: translate(-2.4px, -4.6px) rotate(-6deg) scale(1.03); }
+  }
+  @keyframes hjBuddyThinkTitan {
+    0%, 100% { transform: translate(0px, 0px) rotate(-3deg); }
+    35%      { transform: translate(-3.4px, -4.2px) rotate(-7deg) scale(1.02); }
+    70%      { transform: translate(1.4px, -2.6px) rotate(5deg) scale(0.99); }
   }
   @keyframes hjBuddyRead {
     0%, 100% { transform: translate(0px, 0px) rotate(-2deg); }
-    35%      { transform: translate(-1.6px, -3px) rotate(-4.5deg); }
-    58%      { transform: translate(1.0px, -1.5px) rotate(3deg); }
-    76%      { transform: translate(1.2px, -3.5px) rotate(1.5deg); }
+    32%      { transform: translate(-4.2px, -1.8px) rotate(-11deg) scale(1.02); }
+    56%      { transform: translate(-3.2px, -4.4px) rotate(-6deg) scale(1.03); }
+    78%      { transform: translate(1.2px, -3.2px) rotate(4deg) scale(0.99); }
   }
   @keyframes hjBuddyGreet {
-    0%, 100% { transform: translateY(0px) rotate(0deg) scale(1.04, 0.96); }
-    22%      { transform: translateY(-6px) rotate(-8deg) scale(0.96, 1.05); }
-    44%      { transform: translateY(0px) rotate(5deg) scale(1.03, 0.97); }
-    66%      { transform: translateY(-5px) rotate(8deg) scale(0.97, 1.04); }
-    86%      { transform: translateY(0px) rotate(-2deg) scale(1, 1); }
+    0%, 100% { transform: translate(0px, 0px) rotate(0deg) scale(1.04, 0.96); }
+    22%      { transform: translate(-3.5px, -6.5px) rotate(-10deg) scale(0.96, 1.05); }
+    44%      { transform: translate(0px, 0px) rotate(5deg) scale(1.03, 0.97); }
+    66%      { transform: translate(-2.5px, -5.5px) rotate(9deg) scale(0.97, 1.04); }
+    86%      { transform: translate(0px, 0px) rotate(-2deg) scale(1, 1); }
   }
   @keyframes hjBuddyGoal {
-    0%, 100% { transform: translateY(0px) scale(1, 1); }
-    50%      { transform: translateY(-4.5px) scale(1.07, 1.07); }
+    0%, 100% { transform: translate(0px, 0px) rotate(-3deg) scale(1, 1); }
+    35%      { transform: translate(-2.5px, -5.5px) rotate(4deg) scale(1.08, 1.08); }
+    68%      { transform: translate(1.2px, -2.4px) rotate(-2deg) scale(1.02, 1.02); }
   }
   @keyframes hjBuddyCompact {
-    0%, 100% { transform: scale(1, 1) translateY(0px); }
-    36%      { transform: scale(1.12, 0.84) translateY(2px); }
-    58%      { transform: scale(0.88, 1.14) translateY(-5px); }
-    80%      { transform: scale(1.04, 0.97) translateY(-1px); }
+    0%, 100% { transform: translate(0px, 0px) scale(1, 1); }
+    32%      { transform: translate(-3.5px, 2.5px) scale(1.14, 0.82) rotate(-8deg); }
+    56%      { transform: translate(1.2px, -6.5px) scale(0.88, 1.15) rotate(8deg); }
+    80%      { transform: translate(-0.8px, -1.2px) scale(1.04, 0.97) rotate(-2deg); }
   }
   @keyframes hjBuddySummon {
     0%, 100% { transform: translate(0px, 0px) rotate(-6deg) scale(0.98); }
-    33%      { transform: translate(3px, -6px) rotate(8deg) scale(1.06); }
-    66%      { transform: translate(-3px, -3px) rotate(-10deg) scale(1.03); }
+    33%      { transform: translate(-4.5px, -7px) rotate(10deg) scale(1.08); }
+    66%      { transform: translate(2.0px, -3.5px) rotate(-12deg) scale(1.04); }
   }
   @keyframes hjBuddyHandoff {
     0%   { transform: rotate(0deg) scale(0.96) translateY(0px); }
@@ -3019,47 +3101,29 @@ export const PET_SHARED_CSS = `
   }
   @keyframes hjBuddyPaint {
     0%, 100% { transform: translate(-2px, 0px) rotate(-10deg); }
-    35%      { transform: translate(3px, -5px) rotate(8deg); }
-    70%      { transform: translate(1px, -2px) rotate(-4deg); }
+    35%      { transform: translate(2.5px, -5.5px) rotate(9deg); }
+    70%      { transform: translate(-1px, -2.4px) rotate(-5deg); }
   }
   @keyframes hjBuddySleep {
-    0%, 100% { transform: translateY(0px) rotate(-7deg) scale(1.02, 0.96); }
-    50%      { transform: translateY(3.2px) rotate(6deg) scale(0.98, 1.02); }
+    0%, 100% { transform: translate(0px, 0px) rotate(-9deg) scale(1.03, 0.95); }
+    50%      { transform: translate(-2.0px, 3.6px) rotate(4deg) scale(0.98, 1.02); }
   }
   @keyframes hjBuddyStartle {
-    0%, 100% { transform: translateX(0px) rotate(0deg); }
-    14%      { transform: translateX(-2.6px) translateY(-3px) rotate(-11deg) scale(1.04, 0.96); }
-    28%      { transform: translateX(2.6px) translateY(-1.5px) rotate(10deg); }
-    42%      { transform: translateX(-1.6px) translateY(-2px) rotate(-6deg); }
-    56%      { transform: translateX(0px) rotate(0deg); }
+    0%, 100% { transform: translate(0px, 0px) rotate(0deg); }
+    12%      { transform: translate(2.4px, -6.5px) rotate(15deg) scale(0.94, 1.08); }
+    26%      { transform: translate(-2.4px, -3.0px) rotate(-12deg) scale(1.05, 0.95); }
+    40%      { transform: translate(1.8px, -4.0px) rotate(9deg); }
+    58%      { transform: translate(-3.0px, -1.4px) rotate(-7deg); }
+  }
+  @keyframes hjBuddyClaudeAlert {
+    0%, 100% { transform: translate(0px, 0px) rotate(0deg) scale(1); }
+    24%      { transform: translate(1.6px, -4.6px) rotate(8deg) scale(1.04); }
+    54%      { transform: translate(-2.2px, -2.4px) rotate(-6deg) scale(0.99); }
+    80%      { transform: translate(0.8px, -1.2px) rotate(3deg) scale(1.01); }
   }
   @keyframes hjBuddyWarn {
-    0%, 100% { transform: rotate(-4deg) translateY(0px); }
-    50%      { transform: rotate(4deg) translateY(-2.5px); }
-  }
-  @keyframes hjTrickTwirl {
-    0%   { transform: translateY(0px) rotate(0deg) scale(1); }
-    20%  { transform: translateY(1.5px) rotate(-18deg) scale(1.06, 0.92); }
-    62%  { transform: translateY(-9px) rotate(260deg) scale(1.12); }
-    100% { transform: translateY(0px) rotate(360deg) scale(1); }
-  }
-  @keyframes hjTrickHop {
-    0%, 100% { transform: translateY(0px) scale(1, 1); }
-    16%      { transform: translateY(1.5px) scale(1.08, 0.90); }
-    36%      { transform: translateY(-9px) rotate(-7deg) scale(0.95, 1.07); }
-    54%      { transform: translateY(0px) scale(1.06, 0.92); }
-    72%      { transform: translateY(-7px) rotate(7deg) scale(0.96, 1.05); }
-    88%      { transform: translateY(0px) scale(1.02, 0.98); }
-  }
-  @keyframes hjTrickShimmer {
-    0%, 100% { transform: scale(1) rotate(0deg); }
-    30%      { transform: scale(1.16) rotate(-10deg); }
-    60%      { transform: scale(1.08) rotate(8deg); }
-  }
-  @keyframes hjTrickPeek {
-    0%, 100% { transform: translate(0px, 0px) rotate(0deg); }
-    30%, 62% { transform: translate(-6.5px, -3.5px) rotate(-16deg) scale(1.05); }
-    82%      { transform: translate(1.2px, -1px) rotate(4deg); }
+    0%, 100% { transform: rotate(-5deg) translateY(0px); }
+    50%      { transform: rotate(5deg) translate(-1.8px, -3.0px); }
   }
   @keyframes hjOrbitSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   @keyframes hjMagicSpin {
@@ -3191,7 +3255,7 @@ export const PET_SHARED_CSS = `
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .pet-img, .pet-actor, .pet-buddy-btn, .bf-wrap, .pet-buddy-svg, .bf-inner-facet, .bf-glint, .bf-face, .bf-twinkles i, .bf-claude-spokes, .bf-eyes-normal, .buddy-sparks i, .bf-mini-hearts i, .buddy-ring, .fx-item, .fx-seal-floor, .fx-poof, .fx-ghost, .fx-pack-effort, .fx-pack-snap, .fx-pack-note, .fx-handoff-aura .hf-ribbon, .fx-handoff-aura .hf-ring, .fx-crank-puff, .fx-crank-spark, .fx-crank-spark-2, .fx-think-dot, .fx-tangle, .fx-brain-steam, .fx-meditate-halo, .fx-deep-mote, .pet-orb, .bg-drone, .bg-gear-svg, .bg-gear-ic, .pet-holo-ring { animation: none !important; }
+    .pet-img, .pet-actor, .pet-touch-wrap, .pet-buddy-btn, .bf-carrier, .bf-wrap, .pet-buddy-svg, .bf-inner-facet, .bf-glint, .bf-face, .bf-twinkles i, .bf-claude-spokes, .bf-eyes-normal, .buddy-sparks i, .bf-mini-hearts i, .buddy-ring, .fx-item, .fx-seal-floor, .fx-poof, .fx-ghost, .fx-pack-effort, .fx-pack-snap, .fx-pack-note, .fx-handoff-aura .hf-ribbon, .fx-handoff-aura .hf-ring, .fx-crank-puff, .fx-crank-spark, .fx-crank-spark-2, .fx-think-dot, .fx-tangle, .fx-brain-steam, .fx-meditate-halo, .fx-deep-mote, .pet-orb, .bg-drone, .bg-gear-svg, .bg-gear-ic, .pet-holo-ring { animation: none !important; }
   }
 `;
 
@@ -3209,6 +3273,8 @@ export interface PetWidgetHandle {
   setCardOpen: (open: boolean) => void;
   isCardOpen: () => boolean;
   setShowBubble: (show: boolean, opts?: { fromHost?: boolean; silent?: boolean }) => void;
+  cycleBubble: () => void;
+  playIdleDuet: () => void;
   isBubbleVisible: () => boolean;
   setLang: (lang: Lang, opts?: { fromHost?: boolean; silent?: boolean }) => void;
   getLang: () => Lang;
@@ -3435,72 +3501,74 @@ export function createPetWidget(
           <svg class="buddy-ring" viewBox="0 0 46 46" aria-hidden="true">
             <circle cx="23" cy="23" r="20" fill="none" stroke-width="1.3" stroke-dasharray="4 4" stroke-linecap="round" />
           </svg>
-          <span class="buddy-sparks" aria-hidden="true"><i>✦</i><i>✦</i><i>✦</i><i>✦</i><i>✧</i><i>✦</i></span>
-          <span class="bf-twinkles" aria-hidden="true"><i>✦</i><i>✧</i><i>✦</i></span>
-          <span class="buddy-heart" aria-hidden="true">♡</span>
-          <span class="bf-mini-hearts" aria-hidden="true"><i>♡</i><i>♡</i></span>
           <span class="buddy-toast" id="buddyToast">Syncing…</span>
-          <span class="bf-wrap" id="bfWrap" aria-hidden="true">
-            <svg class="pet-buddy-svg" id="petBuddySvg" viewBox="0 0 48 48" aria-hidden="true">
-              <defs>
-                <linearGradient id="bfGradGem" x1="10%" y1="10%" x2="90%" y2="90%">
-                  <stop offset="0%" stop-color="#4285F4" />
-                  <stop offset="44%" stop-color="#6B8AFD" />
-                  <stop offset="76%" stop-color="#9B72CB" />
-                  <stop offset="100%" stop-color="#D96570" />
-                </linearGradient>
-                <linearGradient id="bfGradCla" x1="14%" y1="10%" x2="86%" y2="90%">
-                  <stop offset="0%" stop-color="#EA9672" />
-                  <stop offset="50%" stop-color="#D97757" />
-                  <stop offset="100%" stop-color="#C25A39" />
-                </linearGradient>
-              </defs>
-              <path class="bf-body" id="bfBody" fill="url(#bfGradGem)" d="M24,2.5 C25.8,15.4 32.6,22.2 45.5,24 C32.6,25.8 25.8,32.6 24,45.5 C22.2,32.6 15.4,25.8 2.5,24 C15.4,22.2 22.2,15.4 24,2.5 Z" />
-              <path class="bf-inner-facet" d="M24,9.5 C25.1,18.2 29.8,22.9 38.5,24 C29.8,25.1 25.1,29.8 24,38.5 C22.9,29.8 18.2,25.1 9.5,24 C18.2,22.9 22.9,18.2 24,9.5 Z" fill="rgba(255,255,255,0.22)" />
-              <g class="bf-claude-rays" id="bfClaudeRays" fill="url(#bfGradCla)" opacity="0">
-                <g class="bf-claude-spokes">
-                  <rect x="22.1" y="3.4" width="3.8" height="17.6" rx="1.9" transform="rotate(-3 24 24)" />
-                  <rect x="22.3" y="5.0" width="3.4" height="16.0" rx="1.7" transform="rotate(28 24 24)" />
-                  <rect x="22.0" y="3.8" width="4.0" height="17.2" rx="2.0" transform="rotate(59 24 24)" />
-                  <rect x="22.2" y="4.8" width="3.6" height="16.2" rx="1.8" transform="rotate(91 24 24)" />
-                  <rect x="22.1" y="3.6" width="3.8" height="17.4" rx="1.9" transform="rotate(121 24 24)" />
-                  <rect x="22.3" y="5.2" width="3.4" height="15.8" rx="1.7" transform="rotate(152 24 24)" />
-                  <rect x="22.0" y="3.5" width="4.0" height="17.5" rx="2.0" transform="rotate(182 24 24)" />
-                  <rect x="22.3" y="4.9" width="3.4" height="16.1" rx="1.7" transform="rotate(213 24 24)" />
-                  <rect x="22.1" y="3.9" width="3.8" height="17.1" rx="1.9" transform="rotate(243 24 24)" />
-                  <rect x="22.2" y="5.1" width="3.6" height="15.9" rx="1.8" transform="rotate(274 24 24)" />
-                  <rect x="22.0" y="3.7" width="4.0" height="17.3" rx="2.0" transform="rotate(304 24 24)" />
-                  <rect x="22.3" y="4.7" width="3.4" height="16.3" rx="1.7" transform="rotate(334 24 24)" />
+          <span class="bf-carrier" id="bfCarrier" aria-hidden="true">
+            <span class="buddy-sparks" aria-hidden="true"><i>✦</i><i>✦</i><i>✦</i><i>✦</i><i>✧</i><i>✦</i></span>
+            <span class="bf-twinkles" aria-hidden="true"><i>✦</i><i>✧</i><i>✦</i></span>
+            <span class="buddy-heart" aria-hidden="true">♡</span>
+            <span class="bf-mini-hearts" aria-hidden="true"><i>♡</i><i>♡</i></span>
+            <span class="bf-wrap" id="bfWrap" aria-hidden="true">
+              <svg class="pet-buddy-svg" id="petBuddySvg" viewBox="0 0 48 48" aria-hidden="true">
+                <defs>
+                  <linearGradient id="bfGradGem" x1="10%" y1="10%" x2="90%" y2="90%">
+                    <stop offset="0%" stop-color="#4285F4" />
+                    <stop offset="44%" stop-color="#6B8AFD" />
+                    <stop offset="76%" stop-color="#9B72CB" />
+                    <stop offset="100%" stop-color="#D96570" />
+                  </linearGradient>
+                  <linearGradient id="bfGradCla" x1="14%" y1="10%" x2="86%" y2="90%">
+                    <stop offset="0%" stop-color="#EA9672" />
+                    <stop offset="50%" stop-color="#D97757" />
+                    <stop offset="100%" stop-color="#C25A39" />
+                  </linearGradient>
+                </defs>
+                <path class="bf-body" id="bfBody" fill="url(#bfGradGem)" d="M24,2.5 C25.8,15.4 32.6,22.2 45.5,24 C32.6,25.8 25.8,32.6 24,45.5 C22.2,32.6 15.4,25.8 2.5,24 C15.4,22.2 22.2,15.4 24,2.5 Z" />
+                <path class="bf-inner-facet" d="M24,9.5 C25.1,18.2 29.8,22.9 38.5,24 C29.8,25.1 25.1,29.8 24,38.5 C22.9,29.8 18.2,25.1 9.5,24 C18.2,22.9 22.9,18.2 24,9.5 Z" fill="rgba(255,255,255,0.22)" />
+                <g class="bf-claude-rays" id="bfClaudeRays" fill="url(#bfGradCla)" opacity="0">
+                  <g class="bf-claude-spokes">
+                    <rect x="22.1" y="3.4" width="3.8" height="17.6" rx="1.9" transform="rotate(-3 24 24)" />
+                    <rect x="22.3" y="5.0" width="3.4" height="16.0" rx="1.7" transform="rotate(28 24 24)" />
+                    <rect x="22.0" y="3.8" width="4.0" height="17.2" rx="2.0" transform="rotate(59 24 24)" />
+                    <rect x="22.2" y="4.8" width="3.6" height="16.2" rx="1.8" transform="rotate(91 24 24)" />
+                    <rect x="22.1" y="3.6" width="3.8" height="17.4" rx="1.9" transform="rotate(121 24 24)" />
+                    <rect x="22.3" y="5.2" width="3.4" height="15.8" rx="1.7" transform="rotate(152 24 24)" />
+                    <rect x="22.0" y="3.5" width="4.0" height="17.5" rx="2.0" transform="rotate(182 24 24)" />
+                    <rect x="22.3" y="4.9" width="3.4" height="16.1" rx="1.7" transform="rotate(213 24 24)" />
+                    <rect x="22.1" y="3.9" width="3.8" height="17.1" rx="1.9" transform="rotate(243 24 24)" />
+                    <rect x="22.2" y="5.1" width="3.6" height="15.9" rx="1.8" transform="rotate(274 24 24)" />
+                    <rect x="22.0" y="3.7" width="4.0" height="17.3" rx="2.0" transform="rotate(304 24 24)" />
+                    <rect x="22.3" y="4.7" width="3.4" height="16.3" rx="1.7" transform="rotate(334 24 24)" />
+                  </g>
+                  <circle class="bf-claude-core" cx="24" cy="24" r="8.5" />
                 </g>
-                <circle class="bf-claude-core" cx="24" cy="24" r="8.5" />
-              </g>
-              <ellipse class="bf-spec" cx="20.4" cy="18.8" rx="2.4" ry="1.2" transform="rotate(-32 20.4 18.8)" fill="rgba(255,255,255,0.58)" />
-              <path class="bf-glint" d="M31,11 L31.9,13.6 L34.5,14.5 L31.9,15.4 L31,18 L30.1,15.4 L27.5,14.5 L30.1,13.6 Z" fill="#FFFFFF" />
-              <g class="bf-face">
-                <g class="bf-cheeks">
-                  <ellipse cx="18.4" cy="25.6" rx="1.5" ry="0.9" fill="#FDA4AF" />
-                  <ellipse cx="29.6" cy="25.6" rx="1.5" ry="0.9" fill="#FDA4AF" />
+                <ellipse class="bf-spec" cx="20.4" cy="18.8" rx="2.4" ry="1.2" transform="rotate(-32 20.4 18.8)" fill="rgba(255,255,255,0.58)" />
+                <path class="bf-glint" d="M31,11 L31.9,13.6 L34.5,14.5 L31.9,15.4 L31,18 L30.1,15.4 L27.5,14.5 L30.1,13.6 Z" fill="#FFFFFF" />
+                <g class="bf-face">
+                  <g class="bf-cheeks">
+                    <ellipse cx="18.4" cy="25.6" rx="1.5" ry="0.9" fill="#FDA4AF" />
+                    <ellipse cx="29.6" cy="25.6" rx="1.5" ry="0.9" fill="#FDA4AF" />
+                  </g>
+                  <g class="bf-eyes-normal" fill="#FFFFFF" opacity="0.92">
+                    <ellipse cx="21.0" cy="23.5" rx="1.15" ry="1.45" />
+                    <ellipse cx="27.0" cy="23.5" rx="1.15" ry="1.45" />
+                  </g>
+                  <g class="bf-eyes-happy" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
+                    <path d="M19.5,23.8 Q21.0,21.8 22.5,23.8" />
+                    <path d="M25.5,23.8 Q27.0,21.8 28.5,23.8" />
+                  </g>
+                  <g class="bf-eyes-sleep" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" opacity="0.88">
+                    <path d="M19.6,23.6 Q21.0,25.0 22.4,23.6" />
+                    <path d="M25.6,23.6 Q27.0,25.0 28.4,23.6" />
+                  </g>
+                  <g class="bf-eyes-warn" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M19.6,22.4 L22.0,23.6 L19.6,24.8" />
+                    <path d="M28.4,22.4 L26.0,23.6 L28.4,24.8" />
+                  </g>
+                  <path class="bf-sweat" d="M33.2,14.0 C33.2,14.0 35.4,17.0 35.4,18.2 C35.4,19.3 34.4,20.2 33.2,20.2 C32.0,20.2 31.0,19.3 31.0,18.2 C31.0,17.0 33.2,14.0 33.2,14.0 Z" fill="#E0F2FE" stroke="#4285F4" stroke-width="0.9" />
+                  <path d="M22.2,26.2 Q24,27.8 25.8,26.2" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" opacity="0.92" />
                 </g>
-                <g class="bf-eyes-normal" fill="#FFFFFF" opacity="0.92">
-                  <ellipse cx="21.0" cy="23.5" rx="1.15" ry="1.45" />
-                  <ellipse cx="27.0" cy="23.5" rx="1.15" ry="1.45" />
-                </g>
-                <g class="bf-eyes-happy" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round">
-                  <path d="M19.5,23.8 Q21.0,21.8 22.5,23.8" />
-                  <path d="M25.5,23.8 Q27.0,21.8 28.5,23.8" />
-                </g>
-                <g class="bf-eyes-sleep" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" opacity="0.88">
-                  <path d="M19.6,23.6 Q21.0,25.0 22.4,23.6" />
-                  <path d="M25.6,23.6 Q27.0,25.0 28.4,23.6" />
-                </g>
-                <g class="bf-eyes-warn" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M19.6,22.4 L22.0,23.6 L19.6,24.8" />
-                  <path d="M28.4,22.4 L26.0,23.6 L28.4,24.8" />
-                </g>
-                <path class="bf-sweat" d="M33.2,14.0 C33.2,14.0 35.4,17.0 35.4,18.2 C35.4,19.3 34.4,20.2 33.2,20.2 C32.0,20.2 31.0,19.3 31.0,18.2 C31.0,17.0 33.2,14.0 33.2,14.0 Z" fill="#E0F2FE" stroke="#4285F4" stroke-width="0.9" />
-                <path d="M22.2,26.2 Q24,27.8 25.8,26.2" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" opacity="0.92" />
-              </g>
-            </svg>
+              </svg>
+            </span>
           </span>
         </button>
 
@@ -3565,6 +3633,8 @@ export function createPetWidget(
   const petShadow = container.querySelector('#petShadow') as HTMLElement;
   const perch = container.querySelector('#petPerch') as HTMLElement;
   const buddyBtn = container.querySelector('#petBuddyBtn') as HTMLButtonElement;
+  const bfCarrier = container.querySelector('#bfCarrier') as HTMLElement;
+  const bfWrap = container.querySelector('#bfWrap') as HTMLElement;
   const buddyWheel = container.querySelector('#buddyWheel') as HTMLElement;
   const bfBody = container.querySelector('#bfBody') as SVGPathElement;
   const bfClaudeRays = container.querySelector('#bfClaudeRays') as SVGGElement;
@@ -4000,6 +4070,7 @@ export function createPetWidget(
     }
     currentPersona = target;
     stage.dataset.persona = target;
+    clearBuddyTrick();
     const inHandoff = handoffRaf !== null || pendingLiveHandoff !== null;
     if (!inHandoff) {
       stage.classList.remove('persona-swap');
@@ -4140,9 +4211,64 @@ export function createPetWidget(
   let idleChoreoTimer: number | null = null;
   let idleRestoreTimer: number | null = null;
   let buddyTrickTimer: number | null = null;
-  let buddyTrickClearTimer: number | null = null;
-  let lastBuddyTrickIdx = -1;
-  const BUDDY_IDLE_TRICKS = ['trick-twirl', 'trick-hop', 'trick-shimmer', 'trick-peek'] as const;
+  let buddyHovered = false;
+  let lastIdleDuetKind: StarDuetKind | '' = '';
+
+  type StarDuetKind =
+    | 'cat-laser-pounce'
+    | 'cat-cheek-nuzzle'
+    | 'cat-paw-swat'
+    | 'cat-ear-radar'
+    | 'cat-star-juggle'
+    | 'claude-astrolabe-orbit'
+    | 'claude-waltz-glide'
+    | 'react-poke-dart'
+    | 'react-poke-nuzzle'
+    | 'react-poke-swat'
+    | 'react-poke-chime'
+    | 'react-pet-snuggle'
+    | 'react-pet-claude'
+    | 'react-star-click';
+
+  // Strictly separate cat-trait duets (4 Gemini catgirls) from scholarly/poetic duets (Claude Opus & Sonnet)
+  const IDLE_DUET_POOLS: Record<PersonaId, readonly StarDuetKind[]> = {
+    hydrogen: ['cat-laser-pounce', 'cat-star-juggle', 'cat-ear-radar', 'cat-laser-pounce', 'cat-cheek-nuzzle'],
+    helium:   ['cat-laser-pounce', 'cat-ear-radar', 'cat-star-juggle', 'cat-cheek-nuzzle', 'cat-paw-swat'],
+    neon:     ['cat-cheek-nuzzle', 'cat-ear-radar', 'cat-cheek-nuzzle', 'cat-laser-pounce', 'cat-paw-swat'],
+    carbon:   ['cat-paw-swat', 'cat-ear-radar', 'cat-paw-swat', 'cat-cheek-nuzzle'],
+    opus:     ['claude-astrolabe-orbit', 'claude-astrolabe-orbit', 'claude-waltz-glide'],
+    sonnet:   ['claude-waltz-glide', 'claude-waltz-glide', 'claude-astrolabe-orbit'],
+  };
+
+  interface ActiveStarDuet {
+    kind: StarDuetKind;
+    startAt: number;
+    durMs: number;
+    rafId: number | null;
+    isIdleSkit: boolean;
+    combo: boolean;
+    touchedBody: boolean;
+    changedFamiliar: boolean;
+    firedCues: Set<string>;
+  }
+
+  let activeDuet: ActiveStarDuet | null = null;
+
+  const duetMesh = {
+    active: false,
+    lookX: 0,
+    lookY: 0,
+    lookStrength: 0,
+    earFoldBias: 0,
+    earRateMult: 1,
+    tailSpeedMult: 1,
+    purrBoost: 0,
+    touchMode: 0,
+    touchX: 0,
+    touchY: 0,
+    touchStrength: 0,
+  };
+
   let patrolHitTick = 0;
   let gaitX = 0;
   let gaitDir = 1; // 1 = right, -1 = left
@@ -4153,40 +4279,830 @@ export function createPetWidget(
   let buddyFollowY = 0;
   let buddyFollowInit = false;
 
-  function clearBuddyTrick(): void {
-    if (buddyTrickClearTimer !== null) {
-      window.clearTimeout(buddyTrickClearTimer);
-      buddyTrickClearTimer = null;
-    }
-    buddyBtn.classList.remove(...BUDDY_IDLE_TRICKS);
+  function resetDuetMesh(): void {
+    duetMesh.active = false;
+    duetMesh.lookX = 0;
+    duetMesh.lookY = 0;
+    duetMesh.lookStrength = 0;
+    duetMesh.earFoldBias = 0;
+    duetMesh.earRateMult = 1;
+    duetMesh.tailSpeedMult = 1;
+    duetMesh.purrBoost = 0;
+    duetMesh.touchMode = 0;
+    duetMesh.touchX = 0;
+    duetMesh.touchY = 0;
+    duetMesh.touchStrength = 0;
   }
 
-  function scheduleBuddyIdleTrick(): void {
+  function restoreFamiliarForCurrentMood(): void {
+    const m = (lastMood || (stage.dataset.mood as PetMood) || 'idle') as PetMood;
+    if (m === 'running' || m === 'exploring' || m === 'working') {
+      setFamiliarShape(true, 'happy', true);
+    } else if (m === 'coding' || m === 'bg_tasks') {
+      setFamiliarShape(true, 'happy', m === 'coding');
+    } else if (m === 'celebrate' || m === 'happy' || m === 'greet' || m === 'goal') {
+      setFamiliarShape(true, 'happy', true);
+    } else if (m === 'handoff_commander' || m === 'handoff_executor') {
+      setFamiliarShape(false, 'happy', true);
+    } else if (m === 'thinking') {
+      setFamiliarShape(false, currentPersona === 'hydrogen' ? 'warn' : 'normal', false);
+    } else if (m === 'sleepy') {
+      setFamiliarShape(false, 'sleep', false);
+    } else if (m === 'error' || m === 'surprised' || m === 'quota_warn') {
+      setFamiliarShape(false, 'warn', false);
+    } else {
+      setFamiliarShape(false, 'normal', false);
+    }
+  }
+
+  function clearBuddyTrick(): void {
+    if (activeDuet) {
+      if (activeDuet.rafId !== null) {
+        cancelAnimationFrame(activeDuet.rafId);
+        activeDuet.rafId = null;
+      }
+      const hadBody = activeDuet.touchedBody;
+      const hadFamiliar = activeDuet.changedFamiliar;
+      activeDuet = null;
+      resetDuetMesh();
+      buddyBtn.classList.remove('duet-active', 'duet-shimmer', 'duet-glint', 'shy', 'burst');
+      bfCarrier.style.transform = '';
+      bfWrap.style.transform = '';
+      if (hadBody) {
+        petTouchWrap.classList.remove('duet-active');
+        petTouchWrap.style.transform = '';
+        if (gaitRaf === null) {
+          petShadow.style.transform = '';
+          petShadow.style.opacity = '';
+        }
+      }
+      if (hadFamiliar) {
+        restoreFamiliarForCurrentMood();
+      }
+    } else {
+      resetDuetMesh();
+      buddyBtn.classList.remove('duet-active', 'duet-shimmer', 'duet-glint');
+      bfCarrier.style.transform = '';
+      bfWrap.style.transform = '';
+    }
+  }
+
+  function duetClamp01(v: number): number {
+    return v < 0 ? 0 : (v > 1 ? 1 : v);
+  }
+  function duetSmooth(t: number): number {
+    const c = duetClamp01(t);
+    return c * c * (3 - 2 * c);
+  }
+  function duetLerp(a: number, b: number, t: number): number {
+    return a + (b - a) * t;
+  }
+  function duetSeg(p: number, a: number, b: number): number {
+    return duetSmooth((p - a) / Math.max(0.0001, b - a));
+  }
+
+  function triggerDuetSparkBurst(withGlint = false): void {
+    buddyBtn.classList.remove('burst', 'duet-glint');
+    void buddyBtn.offsetWidth;
+    buddyBtn.classList.add('burst');
+    if (withGlint) buddyBtn.classList.add('duet-glint');
+    window.setTimeout(() => buddyBtn.classList.remove('burst', 'duet-glint'), 780);
+  }
+
+  function playStarDuet(kind: StarDuetKind, cfg?: { isIdleSkit?: boolean; combo?: boolean }): void {
+    if (paused || collapsed || document.hidden) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const isIdleSkit = Boolean(cfg?.isIdleSkit);
+    const combo = Boolean(cfg?.combo);
+    const isClaude = isClaudePersona(currentPersona);
+
+    // Enforce strict catgirl vs Claude isolation on all idle skits
+    if (isIdleSkit) {
+      if (isClaude && kind.startsWith('cat-')) return;
+      if (!isClaude && kind.startsWith('claude-')) return;
+      if (lastMood !== 'idle' || cardOpen || wheelOpen || isDraggingState || buddyHovered) return;
+    } else {
+      // Avoid fighting patrol gait, handoff spin, or Gemini's banana-brush morph during drawing
+      if (lastMood === 'exploring' || lastMood === 'handoff_commander' || lastMood === 'handoff_executor') return;
+      if (lastMood === 'drawing' && !isClaude && kind !== 'react-star-click') return;
+    }
+
+    clearBuddyTrick();
+
+    const speedMul = currentPersona === 'hydrogen' ? 0.86
+      : currentPersona === 'helium' ? 0.92
+        : currentPersona === 'sonnet' ? 0.96
+          : currentPersona === 'neon' ? 1.04
+            : currentPersona === 'carbon' ? 1.08
+              : 1.12;
+    const baseDurMs: Record<StarDuetKind, number> = {
+      'cat-laser-pounce': 3050,
+      'cat-cheek-nuzzle': 3250,
+      'cat-paw-swat': 3000,
+      'cat-ear-radar': 2750,
+      'cat-star-juggle': 2850,
+      'claude-astrolabe-orbit': 3450,
+      'claude-waltz-glide': 2950,
+      'react-poke-dart': combo ? 1220 : 920,
+      'react-poke-nuzzle': combo ? 1240 : 1020,
+      'react-poke-swat': combo ? 1160 : 960,
+      'react-poke-chime': combo ? 1220 : 1020,
+      'react-pet-snuggle': 1480,
+      'react-pet-claude': 1480,
+      'react-star-click': 680,
+    };
+    const durMs = Math.round(baseDurMs[kind] * (isIdleSkit ? speedMul : 1));
+    const drivesBody = isIdleSkit;
+    const controlsStar = kind !== 'react-star-click';
+
+    const duet: ActiveStarDuet = {
+      kind,
+      startAt: performance.now(),
+      durMs,
+      rafId: null,
+      isIdleSkit,
+      combo,
+      touchedBody: drivesBody,
+      changedFamiliar: false,
+      firedCues: new Set<string>(),
+    };
+    activeDuet = duet;
+
+    if (controlsStar) {
+      buddyBtn.classList.add('duet-active');
+    }
+    if (drivesBody) {
+      petTouchWrap.classList.add('duet-active');
+    }
+    wakeClipLoop();
+
+    const fireOnce = (tag: string, fn: () => void) => {
+      if (!duet.firedCues.has(tag)) {
+        duet.firedCues.add(tag);
+        fn();
+      }
+    };
+
+    const tick = (now: number) => {
+      if (activeDuet !== duet || paused || collapsed || document.hidden) return;
+      if (duet.isIdleSkit && (lastMood !== 'idle' || cardOpen || wheelOpen || isDraggingState || buddyHovered)) {
+        clearBuddyTrick();
+        return;
+      }
+      const p = (now - duet.startAt) / duet.durMs;
+      if (p >= 1) {
+        clearBuddyTrick();
+        return;
+      }
+
+      let bx = 0;
+      let by = 0;
+      let bRot = 0;
+      let bsx = 1;
+      let bsy = 1;
+      let petX = 0;
+      let petY = 0;
+      let petRot = 0;
+      let petSx = 1;
+      let petSy = 1;
+      let shScale = 1;
+      let shOp = 0.90;
+
+      resetDuetMesh();
+      duetMesh.active = true;
+
+      if (kind === 'cat-laser-pounce') {
+        if (p < 0.14) {
+          const u = duetSeg(p, 0, 0.14);
+          bx = duetLerp(0, -46, u);
+          by = duetLerp(0, -44, u);
+          bRot = -14 * u;
+          duetMesh.lookX = 0.72 * u;
+          duetMesh.lookY = 0.85 * u;
+          duetMesh.lookStrength = u;
+          duetMesh.earFoldBias = -0.58 * u;
+          duetMesh.earRateMult = 1 + 1.1 * u;
+          duetMesh.tailSpeedMult = 1 + 1.0 * u;
+        } else if (p < 0.44) {
+          const u = (p - 0.14) / 0.30;
+          bx = -72 + 26 * Math.cos(u * Math.PI * 2);
+          by = -44 + 6.5 * Math.sin(u * Math.PI * 4);
+          bRot = 18 * Math.sin(u * Math.PI * 4);
+          bsx = 1 + 0.06 * Math.cos(u * Math.PI * 4);
+          bsy = 1 - 0.06 * Math.cos(u * Math.PI * 4);
+          const crouch = Math.sin(u * Math.PI);
+          petY = 2.4 * crouch;
+          petSx = 1 + 0.042 * crouch;
+          petSy = 1 - 0.046 * crouch;
+          petRot = ((bx + 72) / 26) * 2.4;
+          duetMesh.lookX = Math.max(-1, Math.min(1, (bx + 76) / 30));
+          duetMesh.lookY = 0.88;
+          duetMesh.lookStrength = 1;
+          duetMesh.earFoldBias = -0.70;
+          duetMesh.earRateMult = 2.3;
+          duetMesh.tailSpeedMult = 2.4;
+          duetMesh.touchMode = 3;
+          duetMesh.touchX = duetMesh.lookX * 0.6;
+          duetMesh.touchY = -0.85;
+          duetMesh.touchStrength = 0.78 * crouch;
+          fireOnce('laser-glint', () => {
+            buddyBtn.classList.add('face-happy', 'duet-glint');
+            duet.changedFamiliar = true;
+          });
+        } else if (p < 0.62) {
+          const u = (p - 0.44) / 0.18;
+          const arc = Math.sin(u * Math.PI);
+          petX = 5.2 * arc;
+          petY = -10.5 * arc;
+          petRot = 3.6 * arc;
+          petSx = 1 - 0.032 * arc;
+          petSy = 1 + 0.048 * arc;
+          shScale = 1 - 0.24 * arc;
+          shOp = 0.90 - 0.34 * arc;
+          const dodge = duetSmooth(u);
+          bx = duetLerp(-46, 2, dodge);
+          by = duetLerp(-44, -24, dodge) - 7 * arc;
+          bRot = 360 * dodge;
+          bsx = 0.94 + 0.12 * arc;
+          bsy = 1.08 - 0.08 * arc;
+          duetMesh.lookX = 0.85;
+          duetMesh.lookY = 0.65 * (1 - u * 0.4);
+          duetMesh.lookStrength = 1;
+          duetMesh.earFoldBias = -0.78;
+          duetMesh.tailSpeedMult = 2.6;
+          duetMesh.touchMode = 3;
+          duetMesh.touchX = 0.8;
+          duetMesh.touchY = 1.0;
+          duetMesh.touchStrength = arc;
+          fireOnce('pounce-dodge', () => {
+            duet.changedFamiliar = true;
+            setFamiliarShape(false, 'warn', false);
+            triggerDuetSparkBurst(false);
+            spawnTouchParticles(0.66, 0.22, ['✦', '✧', '⚡'], 4);
+          });
+        } else if (p < 0.78) {
+          const u = (p - 0.62) / 0.16;
+          const land = Math.sin(u * Math.PI);
+          petY = 1.6 * land;
+          petSx = 1 + 0.03 * land;
+          petSy = 1 - 0.032 * land;
+          bx = duetLerp(2, -6, land);
+          by = -24 - 9 * Math.sin(u * Math.PI);
+          bRot = 360 - 12 * land;
+          duetMesh.lookX = 0.82 * (1 - u * 0.4);
+          duetMesh.lookY = 0.35 * (1 - u * 0.4);
+          duetMesh.lookStrength = 1 - u * 0.4;
+          duetMesh.tailSpeedMult = 1.7;
+          fireOnce('pounce-giggle', () => {
+            duet.changedFamiliar = true;
+            setFamiliarShape(false, 'happy', false);
+          });
+        } else {
+          const u = duetSeg(p, 0.78, 1.0);
+          bx = duetLerp(2, 0, u);
+          by = duetLerp(-24, 0, u);
+          bRot = 360;
+          duetMesh.lookX = 0.45 * (1 - u);
+          duetMesh.lookY = 0.18 * (1 - u);
+          duetMesh.lookStrength = 0.6 * (1 - u);
+        }
+      } else if (kind === 'cat-cheek-nuzzle') {
+        if (p < 0.24) {
+          const u = duetSeg(p, 0, 0.24);
+          bx = duetLerp(0, -45, u);
+          by = duetLerp(0, -23, u);
+          bRot = -12 * u;
+          duetMesh.lookX = 0.82 * u;
+          duetMesh.lookY = 0.22 * u;
+          duetMesh.lookStrength = u;
+          if (p >= 0.10) {
+            fireOnce('nuzzle-soft', () => {
+              duet.changedFamiliar = true;
+              setFamiliarShape(true, 'happy', false);
+            });
+          }
+        } else if (p < 0.74) {
+          const u = (p - 0.24) / 0.50;
+          const env = Math.sin(u * Math.PI);
+          const rub = Math.sin(u * Math.PI * 3);
+          bx = -45 - 4.2 * rub;
+          by = -23 + 2.4 * Math.cos(u * Math.PI * 3);
+          bRot = -14 + 7.5 * rub;
+          bsx = 0.94 + 0.06 * rub;
+          bsy = 1.06 - 0.06 * rub;
+          petX = 3.6 * env;
+          petY = 1.0 * env;
+          petRot = 4.2 * env + 0.8 * rub * env;
+          petSx = 1 + 0.02 * env;
+          petSy = 1 - 0.02 * env;
+          duetMesh.lookX = 0.85;
+          duetMesh.lookY = 0.20;
+          duetMesh.lookStrength = env;
+          duetMesh.earFoldBias = 0.58 * env;
+          duetMesh.purrBoost = 0.0024 * env;
+          duetMesh.tailSpeedMult = 0.72;
+          duetMesh.touchMode = 1;
+          duetMesh.touchX = 0.82;
+          duetMesh.touchY = -0.1;
+          duetMesh.touchStrength = 0.92 * env;
+          fireOnce('nuzzle-blush', () => {
+            duet.changedFamiliar = true;
+            buddyBtn.classList.add('shy', 'show-hearts', 'duet-shimmer');
+            spawnTouchParticles(0.70, 0.36, ['♡', '✦', '💕'], 4);
+          });
+          if (p >= 0.54) {
+            fireOnce('nuzzle-hearts2', () => {
+              spawnTouchParticles(0.68, 0.30, ['♡', '✨', '♪'], 3);
+            });
+          }
+        } else {
+          const u = duetSeg(p, 0.74, 1.0);
+          bx = duetLerp(-45, 0, u);
+          by = duetLerp(-23, 0, u) - 4 * Math.sin(u * Math.PI);
+          bRot = duetLerp(-14, 0, u);
+          duetMesh.lookX = 0.5 * (1 - u);
+          duetMesh.lookStrength = 0.5 * (1 - u);
+          duetMesh.earFoldBias = 0.24 * (1 - u);
+          if (p >= 0.84) {
+            fireOnce('nuzzle-end', () => {
+              buddyBtn.classList.remove('shy', 'duet-shimmer');
+              setFamiliarShape(false, 'happy', false);
+            });
+          }
+        }
+      } else if (kind === 'cat-paw-swat') {
+        if (p < 0.18) {
+          const u = duetSeg(p, 0, 0.18);
+          bx = duetLerp(0, -48, u);
+          by = duetLerp(0, -28, u);
+          bRot = -10 * u;
+          duetMesh.lookX = 0.65 * u;
+          duetMesh.lookY = 0.35 * u;
+          duetMesh.lookStrength = u;
+        } else if (p < 0.36) {
+          const u = (p - 0.18) / 0.18;
+          bx = -48 - 3.5 * Math.sin(u * Math.PI * 2);
+          by = -28 - 5.5 * Math.abs(Math.sin(u * Math.PI * 2));
+          bRot = -12 * Math.sin(u * Math.PI * 2);
+          duetMesh.lookX = 0.65;
+          duetMesh.lookY = 0.35;
+          duetMesh.lookStrength = 1;
+          duetMesh.earFoldBias = 0.86 * duetSeg(p, 0.20, 0.36);
+          duetMesh.tailSpeedMult = 1.65;
+          fireOnce('swat-tease', () => {
+            duet.changedFamiliar = true;
+            setFamiliarShape(false, 'happy', false);
+          });
+        } else if (p < 0.48) {
+          const u = (p - 0.36) / 0.12;
+          if (u < 0.40) {
+            const w = duetSmooth(u / 0.40);
+            petX = -2.4 * w;
+            petRot = -2.6 * w;
+            bx = -48;
+            by = -28;
+            duetMesh.earFoldBias = 0.92;
+            duetMesh.lookX = 0.65;
+            duetMesh.lookY = 0.35;
+            duetMesh.lookStrength = 1;
+          } else {
+            const s = duetSmooth((u - 0.40) / 0.60);
+            petX = duetLerp(-2.4, 6.4, s);
+            petRot = duetLerp(-2.6, 4.4, s);
+            bx = duetLerp(-48, -22, s);
+            by = duetLerp(-28, -42, s);
+            bRot = 110 * s;
+            bsx = 1.14 - 0.14 * s;
+            bsy = 0.86 + 0.14 * s;
+            duetMesh.lookX = 0.85;
+            duetMesh.lookY = 0.4;
+            duetMesh.lookStrength = 1;
+            duetMesh.earFoldBias = 0.90;
+            duetMesh.touchMode = 4;
+            duetMesh.touchX = 1.0;
+            duetMesh.touchY = 0.1;
+            duetMesh.touchStrength = Math.sin(s * Math.PI);
+            fireOnce('swat-hit', () => {
+              duet.changedFamiliar = true;
+              setFamiliarShape(false, 'warn', false);
+              triggerDuetSparkBurst(false);
+              spawnTouchParticles(0.68, 0.34, ['✦', '💢', '✧'], 4);
+            });
+          }
+        } else if (p < 0.78) {
+          const u = (p - 0.48) / 0.30;
+          const recov = duetSeg(p, 0.48, 0.62);
+          petX = 6.4 * (1 - recov);
+          petRot = 4.4 * (1 - recov);
+          if (u < 0.38) {
+            const k = duetSmooth(u / 0.38);
+            bx = duetLerp(-22, 3, k);
+            by = duetLerp(-42, -50, Math.sin(k * Math.PI * 0.5)) + 16 * k * k;
+            bRot = duetLerp(110, 420, k);
+          } else if (u < 0.72) {
+            const k = (u - 0.38) / 0.34;
+            bx = duetLerp(3, -12, Math.sin(k * Math.PI));
+            by = duetLerp(-34, -14, k) - 10 * Math.sin(k * Math.PI);
+            bRot = duetLerp(420, 660, k);
+          } else {
+            const k = (u - 0.72) / 0.28;
+            bx = duetLerp(3, 1, k);
+            by = -14 - 8 * Math.sin(k * Math.PI);
+            bRot = duetLerp(660, 720, k);
+          }
+          duetMesh.lookX = duetLerp(0.92, 0.55, u);
+          duetMesh.lookY = 0.25 * (1 - u);
+          duetMesh.lookStrength = 1 - u * 0.35;
+          duetMesh.earFoldBias = 0.62 * (1 - u);
+        } else {
+          const u = (p - 0.78) / 0.22;
+          const shake = u < 0.38 ? Math.sin((u / 0.38) * Math.PI * 3) * 14 : 0;
+          bx = duetLerp(1, 0, duetSmooth(u));
+          by = duetLerp(-14, 0, duetSmooth(u));
+          bRot = 720 + shake;
+          duetMesh.lookX = 0.45 * (1 - u);
+          duetMesh.lookStrength = 0.5 * (1 - u);
+          if (p >= 0.84) {
+            fireOnce('swat-sheepish', () => {
+              setFamiliarShape(false, 'happy', false);
+            });
+          }
+        }
+      } else if (kind === 'cat-ear-radar') {
+        if (p < 0.34) {
+          const u = duetSeg(p, 0, 0.16);
+          const hover = p >= 0.16 ? Math.sin(((p - 0.16) / 0.18) * Math.PI * 2) : 0;
+          bx = duetLerp(0, -50, u);
+          by = duetLerp(0, -46, u) - 3.5 * hover;
+          bRot = -10 * u + 8 * hover;
+          petRot = 2.8 * u;
+          duetMesh.lookX = 0.92 * u;
+          duetMesh.lookY = 0.90 * u;
+          duetMesh.lookStrength = u;
+          duetMesh.earFoldBias = -0.36 * u;
+          duetMesh.earRateMult = 1 + 1.6 * u;
+          if (p >= 0.18) {
+            fireOnce('radar-r', () => {
+              buddyBtn.classList.add('duet-glint');
+              spawnTouchParticles(0.72, 0.16, ['✦', '✧'], 2);
+            });
+          }
+        } else if (p < 0.70) {
+          const zip = duetSeg(p, 0.34, 0.48);
+          const hover = p >= 0.48 ? Math.sin(((p - 0.48) / 0.22) * Math.PI * 2) : 0;
+          bx = duetLerp(-50, -98, zip);
+          by = duetLerp(-46, -45, zip) - 5 * Math.sin(zip * Math.PI) - 3.5 * hover;
+          bRot = duetLerp(-10, -346, zip) + 9 * hover;
+          petRot = duetLerp(2.8, -3.4, zip);
+          duetMesh.lookX = duetLerp(0.92, -0.95, zip);
+          duetMesh.lookY = 0.90;
+          duetMesh.lookStrength = 1;
+          duetMesh.earFoldBias = -0.42;
+          duetMesh.earRateMult = 2.6;
+          duetMesh.tailSpeedMult = 1.65;
+          if (p >= 0.50) {
+            fireOnce('radar-l', () => {
+              duet.changedFamiliar = true;
+              setFamiliarShape(false, 'happy', false);
+              spawnTouchParticles(0.26, 0.16, ['✧', '✦'], 2);
+            });
+          }
+        } else {
+          const u = duetSeg(p, 0.70, 1.0);
+          bx = duetLerp(-98, 0, u);
+          by = duetLerp(-45, 0, u) - 18 * Math.sin(u * Math.PI);
+          bRot = duetLerp(-346, -360, u) + 14 * Math.sin(u * Math.PI);
+          petRot = -3.4 * (1 - u);
+          duetMesh.lookX = duetLerp(-0.95, 0.55, u) * (1 - u * 0.5);
+          duetMesh.lookY = 0.85 * (1 - u);
+          duetMesh.lookStrength = 1 - u;
+          fireOnce('radar-caught', () => {
+            triggerDuetSparkBurst(true);
+          });
+        }
+      } else if (kind === 'cat-star-juggle') {
+        if (p < 0.14) {
+          const u = duetSeg(p, 0, 0.14);
+          bx = duetLerp(0, -44, u);
+          by = duetLerp(0, -24, u);
+          duetMesh.lookX = 0.78 * u;
+          duetMesh.lookY = 0.55 * u;
+          duetMesh.lookStrength = u;
+          duetMesh.earFoldBias = -0.58 * u;
+        } else if (p < 0.78) {
+          const totalU = (p - 0.14) / 0.64;
+          const bounceIdx = totalU < 0.5 ? 0 : 1;
+          const bU = (totalU * 2) % 1;
+          const loft = Math.sin(bU * Math.PI);
+          bx = (bounceIdx === 0 ? -44 : -50) + (bounceIdx === 0 ? -6 : 8) * bU;
+          by = -22 - 28 * loft;
+          bRot = bounceIdx * 360 + 360 * bU;
+          bsx = bU < 0.14 ? 1.14 : (0.96 + 0.06 * loft);
+          bsy = bU < 0.14 ? 0.86 : (1.06 - 0.06 * loft);
+          const boop = bU < 0.24 ? Math.sin((bU / 0.24) * Math.PI) : 0;
+          petY = -6.2 * boop;
+          petX = 2.8 * boop;
+          petRot = 2.6 * boop;
+          petSx = 1 - 0.025 * boop;
+          petSy = 1 + 0.04 * boop;
+          shScale = 1 - 0.16 * boop;
+          shOp = 0.90 - 0.20 * boop;
+          duetMesh.lookX = 0.72;
+          duetMesh.lookY = 0.5 + 0.45 * loft;
+          duetMesh.lookStrength = 1;
+          duetMesh.earFoldBias = -0.66;
+          duetMesh.earRateMult = 2.2;
+          duetMesh.tailSpeedMult = 2.4;
+          duetMesh.touchMode = 3;
+          duetMesh.touchX = 0.6;
+          duetMesh.touchY = boop > 0.01 ? 0.9 : -0.25;
+          duetMesh.touchStrength = Math.max(0.25, boop);
+          fireOnce(`juggle-${bounceIdx}`, () => {
+            duet.changedFamiliar = true;
+            setFamiliarShape(false, 'happy', false);
+            spawnTouchParticles(0.66, 0.24, ['✦', '♪', '✧'], 3);
+          });
+        } else {
+          const u = duetSeg(p, 0.78, 1.0);
+          bx = duetLerp(-42, 0, u);
+          by = duetLerp(-22, 0, u) - 8 * Math.sin(u * Math.PI);
+          bRot = 720;
+          duetMesh.lookX = 0.65 * (1 - u);
+          duetMesh.lookY = 0.35 * (1 - u);
+          duetMesh.lookStrength = 1 - u;
+        }
+      } else if (kind === 'claude-astrolabe-orbit') {
+        if (p < 0.16) {
+          const u = duetSeg(p, 0, 0.16);
+          bx = duetLerp(0, -24, u);
+          by = duetLerp(0, -34, u);
+          bRot = -8 * u;
+          duetMesh.lookX = 0.65 * u;
+          duetMesh.lookY = 0.55 * u;
+          duetMesh.lookStrength = u * 0.85;
+        } else if (p < 0.82) {
+          const u = (p - 0.16) / 0.66;
+          const angle = u * Math.PI * 1.12;
+          bx = -62 + 38 * Math.cos(angle);
+          by = -34 - 16 * Math.sin(u * Math.PI);
+          bRot = -8 * Math.cos(u * Math.PI * 2);
+          const poise = Math.sin(u * Math.PI);
+          petRot = ((bx + 62) / 38) * 1.6;
+          petY = -1.2 * poise;
+          duetMesh.lookX = Math.max(-0.85, Math.min(0.85, (bx + 72) / 42));
+          duetMesh.lookY = 0.75 * poise;
+          duetMesh.lookStrength = 0.85;
+          duetMesh.touchMode = 5;
+          duetMesh.touchX = duetMesh.lookX * 0.5;
+          duetMesh.touchY = 0;
+          duetMesh.touchStrength = 0.85 * poise;
+          if (p >= 0.42) {
+            fireOnce('opus-apex', () => {
+              duet.changedFamiliar = true;
+              setFamiliarShape(false, 'happy', false);
+              spawnTouchParticles(0.50, 0.14, ['✳', '✧', '✨'], 3);
+            });
+          }
+        } else {
+          const u = duetSeg(p, 0.82, 1.0);
+          bx = duetLerp(-97, 0, u);
+          by = duetLerp(-34, 0, u) - 10 * Math.sin(u * Math.PI);
+          bRot = -8 * (1 - u);
+          duetMesh.lookX = duetLerp(-0.6, 0.2, u) * (1 - u);
+          duetMesh.lookStrength = 0.65 * (1 - u);
+        }
+      } else if (kind === 'claude-waltz-glide') {
+        if (p < 0.84) {
+          const u = p / 0.84;
+          const env = Math.sin(u * Math.PI);
+          bx = -56 * env - 26 * Math.sin(u * Math.PI * 2);
+          by = -34 * env - 12 * Math.sin(u * Math.PI * 2);
+          bRot = 16 * Math.cos(u * Math.PI * 2);
+          bsx = 1 + 0.04 * env;
+          bsy = 1 + 0.04 * env;
+          petRot = 2.2 * Math.sin(u * Math.PI * 2) * env;
+          petY = -2.2 * Math.abs(Math.sin(u * Math.PI * 2)) * env;
+          duetMesh.lookX = Math.max(-0.85, Math.min(0.85, (bx + 68) / 44));
+          duetMesh.lookY = 0.65 * env;
+          duetMesh.lookStrength = 0.85 * env;
+          duetMesh.touchMode = 5;
+          duetMesh.touchX = Math.sin(u * Math.PI * 2) * 0.6;
+          duetMesh.touchY = 0;
+          duetMesh.touchStrength = 0.9 * env;
+          fireOnce('sonnet-waltz-1', () => {
+            duet.changedFamiliar = true;
+            setFamiliarShape(false, 'happy', false);
+          });
+          if (p >= 0.26) {
+            fireOnce('sonnet-note-1', () => {
+              spawnTouchParticles(0.68, 0.22, ['♪', '✳', '✧'], 3);
+            });
+          }
+          if (p >= 0.56) {
+            fireOnce('sonnet-note-2', () => {
+              spawnTouchParticles(0.36, 0.20, ['✳', '♪', '✨'], 3);
+            });
+          }
+        } else {
+          const u = duetSeg(p, 0.84, 1.0);
+          bx = duetLerp(-2, 0, u);
+          by = duetLerp(-4, 0, u);
+          bRot = 16 * (1 - u);
+          duetMesh.lookStrength = 0.3 * (1 - u);
+        }
+      } else if (kind === 'react-poke-dart') {
+        const env = Math.sin(p * Math.PI);
+        if (duet.combo) {
+          bx = -44 * env - 14 * Math.sin(p * Math.PI * 2);
+          by = -38 * env - 8 * Math.sin(p * Math.PI * 2);
+          bRot = 360 * duetSmooth(p);
+        } else {
+          bx = -36 * env;
+          by = -32 * env;
+          bRot = -18 * env + 12 * Math.sin(p * Math.PI * 2);
+        }
+        bsx = 1 + 0.08 * env;
+        bsy = 1 + 0.08 * env;
+        duetMesh.lookX = 0.85 * env;
+        duetMesh.lookY = 0.65 * env;
+        duetMesh.lookStrength = env;
+        duetMesh.earFoldBias = -0.45 * env;
+        fireOnce('poke-dart', () => {
+          duet.changedFamiliar = true;
+          setFamiliarShape(false, 'happy', duet.combo);
+          triggerDuetSparkBurst(true);
+        });
+      } else if (kind === 'react-poke-nuzzle') {
+        const env = Math.sin(p * Math.PI);
+        bx = (duet.combo ? -44 : -32) * env;
+        by = (duet.combo ? -24 : -20) * env;
+        bRot = -14 * env;
+        bsx = 1 - 0.06 * env;
+        bsy = 1 + 0.06 * env;
+        duetMesh.lookX = 0.8 * env;
+        duetMesh.lookY = 0.25 * env;
+        duetMesh.lookStrength = env;
+        fireOnce('poke-nuzzle', () => {
+          duet.changedFamiliar = true;
+          setFamiliarShape(duet.combo, 'happy', duet.combo);
+          if (duet.combo) buddyBtn.classList.add('shy');
+          triggerDuetSparkBurst(true);
+        });
+      } else if (kind === 'react-poke-swat') {
+        if (p < 0.36) {
+          const u = duetSeg(p, 0, 0.36);
+          bx = duetLerp(0, -32, u);
+          by = duetLerp(0, -24, u);
+          bRot = -12 * u;
+          duetMesh.lookX = 0.72 * u;
+          duetMesh.lookY = 0.32 * u;
+          duetMesh.lookStrength = u;
+          duetMesh.earFoldBias = 0.65 * u;
+        } else {
+          const u = (p - 0.36) / 0.64;
+          const arc = Math.sin(u * Math.PI);
+          bx = duetLerp(-32, 0, duetSmooth(u)) + 4 * arc;
+          by = duetLerp(-24, 0, duetSmooth(u)) - (duet.combo ? 24 : 14) * arc;
+          bRot = duet.combo ? 360 * duetSmooth(u) : 28 * arc;
+          duetMesh.lookX = 0.75 * (1 - u);
+          duetMesh.lookStrength = 1 - u;
+          duetMesh.earFoldBias = 0.65 * (1 - u);
+          fireOnce('poke-swat-hit', () => {
+            duet.changedFamiliar = true;
+            setFamiliarShape(false, 'warn', false);
+            triggerDuetSparkBurst(false);
+          });
+        }
+      } else if (kind === 'react-poke-chime') {
+        const env = Math.sin(p * Math.PI);
+        const reachX = currentPersona === 'sonnet' ? -32 : -20;
+        const reachY = currentPersona === 'sonnet' ? -34 : -26;
+        bx = reachX * env;
+        by = reachY * env;
+        bRot = (duet.combo ? 180 : 22) * env;
+        bsx = 1 + 0.08 * env;
+        bsy = 1 + 0.08 * env;
+        duetMesh.lookX = 0.68 * env;
+        duetMesh.lookY = 0.55 * env;
+        duetMesh.lookStrength = 0.85 * env;
+        fireOnce('poke-chime', () => {
+          duet.changedFamiliar = true;
+          setFamiliarShape(false, 'happy', duet.combo);
+          triggerDuetSparkBurst(false);
+        });
+      } else if (kind === 'react-pet-snuggle') {
+        const reachX = currentPersona === 'carbon' ? -34 : -42;
+        const reachY = currentPersona === 'carbon' ? -22 : -24;
+        const env = p < 0.22
+          ? duetSeg(p, 0, 0.22)
+          : p < 0.76
+            ? 1
+            : 1 - duetSeg(p, 0.76, 1.0);
+        const rub = p >= 0.22 && p <= 0.76 ? Math.sin(((p - 0.22) / 0.54) * Math.PI * 2.5) : 0;
+        bx = reachX * env - 3.5 * rub;
+        by = reachY * env + 2.0 * Math.abs(rub);
+        bRot = -14 * env + 7 * rub;
+        bsx = 1 - 0.05 * env + 0.04 * rub;
+        bsy = 1 + 0.05 * env - 0.04 * rub;
+        duetMesh.lookX = 0.82 * env;
+        duetMesh.lookY = 0.22 * env;
+        duetMesh.lookStrength = env;
+        duetMesh.purrBoost = 0.0020 * env;
+        fireOnce('pet-snuggle', () => {
+          duet.changedFamiliar = true;
+          buddyBtn.classList.add('shy', 'duet-shimmer');
+          setFamiliarShape(true, 'happy', true);
+          triggerDuetSparkBurst(true);
+        });
+      } else if (kind === 'react-pet-claude') {
+        const env = p < 0.22
+          ? duetSeg(p, 0, 0.22)
+          : p < 0.76
+            ? 1
+            : 1 - duetSeg(p, 0.76, 1.0);
+        const sway = p >= 0.22 && p <= 0.76 ? Math.sin(((p - 0.22) / 0.54) * Math.PI * 2) : 0;
+        bx = -28 * env + 3 * sway;
+        by = -28 * env - 3 * Math.abs(sway);
+        bRot = 16 * sway;
+        bsx = 1 + 0.06 * env;
+        bsy = 1 + 0.06 * env;
+        duetMesh.lookX = 0.65 * env;
+        duetMesh.lookY = 0.45 * env;
+        duetMesh.lookStrength = 0.8 * env;
+        fireOnce('pet-claude', () => {
+          duet.changedFamiliar = true;
+          setFamiliarShape(false, 'happy', true);
+          triggerDuetSparkBurst(false);
+        });
+      } else if (kind === 'react-star-click') {
+        const env = Math.sin(p * Math.PI);
+        duetMesh.lookX = 0.92 * env;
+        duetMesh.lookY = 0.25 * env;
+        duetMesh.lookStrength = env;
+        if (!isClaude) {
+          duetMesh.earFoldBias = duet.combo ? 0.45 * env : -0.52 * env;
+          duetMesh.earRateMult = 1.9;
+        }
+      }
+
+      if (controlsStar) {
+        // Strictly clamp star flight inside stage/overlay safe bounds so zero clipping ever occurs
+        const safeBx = Math.max(-110, Math.min(4, bx));
+        const safeBy = Math.max(-52, Math.min(12, by));
+        bfCarrier.style.transform = `translate3d(${safeBx.toFixed(1)}px, ${safeBy.toFixed(1)}px, 0)`;
+        bfWrap.style.transform = `rotate(${bRot.toFixed(1)}deg) scale(${bsx.toFixed(3)}, ${bsy.toFixed(3)})`;
+      }
+      if (drivesBody) {
+        petTouchWrap.style.transform = `translate3d(${petX.toFixed(1)}px, ${petY.toFixed(1)}px, 0) rotate(${petRot.toFixed(2)}deg) scale(${petSx.toFixed(3)}, ${petSy.toFixed(3)})`;
+        if (gaitRaf === null) {
+          petShadow.style.transform = `translate3d(${(petX * 0.75).toFixed(1)}px, 0, 0) scaleX(${shScale.toFixed(3)})`;
+          petShadow.style.opacity = shOp.toFixed(2);
+        }
+      }
+
+      duet.rafId = requestAnimationFrame(tick);
+    };
+    duet.rafId = requestAnimationFrame(tick);
+  }
+
+  function pickNextIdleDuet(pid: PersonaId): StarDuetKind {
+    const pool = IDLE_DUET_POOLS[pid] || IDLE_DUET_POOLS.neon;
+    const distinct = Array.from(new Set(pool));
+    let choice = pool[Math.floor(Math.random() * pool.length)];
+    if (choice === lastIdleDuetKind && distinct.length > 1) {
+      const others = pool.filter((k) => k !== lastIdleDuetKind);
+      choice = others[Math.floor(Math.random() * others.length)];
+    }
+    lastIdleDuetKind = choice;
+    return choice;
+  }
+
+  function playIdleDuetNow(): void {
+    if (paused || collapsed || document.hidden || lastMood !== 'idle') return;
+    if (cardOpen || wheelOpen || isDraggingState || buddyHovered) return;
+    const choice = pickNextIdleDuet(currentPersona);
+    playStarDuet(choice, { isIdleSkit: true });
+    scheduleBuddyIdleTrick();
+  }
+
+  function scheduleBuddyIdleTrick(initial = false): void {
     if (buddyTrickTimer !== null) {
       window.clearTimeout(buddyTrickTimer);
       buddyTrickTimer = null;
     }
     if (paused || collapsed || document.hidden || lastMood !== 'idle') return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-    const delay = 5800 + Math.random() * 4600;
+    const delay = initial
+      ? (lastPreviewMode ? (1500 + Math.random() * 650) : (4200 + Math.random() * 2600))
+      : (lastPreviewMode ? (4600 + Math.random() * 2600) : (6400 + Math.random() * 4200));
     buddyTrickTimer = window.setTimeout(() => {
       buddyTrickTimer = null;
       if (lastMood !== 'idle' || paused || collapsed || document.hidden) return;
-      if (!buddyBtn.classList.contains('spinning')) {
-        let idx = Math.floor(Math.random() * BUDDY_IDLE_TRICKS.length);
-        if (idx === lastBuddyTrickIdx && BUDDY_IDLE_TRICKS.length > 1) {
-          idx = (idx + 1 + Math.floor(Math.random() * (BUDDY_IDLE_TRICKS.length - 1))) % BUDDY_IDLE_TRICKS.length;
-        }
-        lastBuddyTrickIdx = idx;
-        clearBuddyTrick();
-        void buddyBtn.offsetWidth;
-        buddyBtn.classList.add(BUDDY_IDLE_TRICKS[idx]);
-        buddyTrickClearTimer = window.setTimeout(() => {
-          buddyTrickClearTimer = null;
-          buddyBtn.classList.remove(...BUDDY_IDLE_TRICKS);
-        }, 1200);
+      if (!buddyBtn.classList.contains('spinning') && !activeDuet && !cardOpen && !wheelOpen && !isDraggingState && !buddyHovered) {
+        const choice = pickNextIdleDuet(currentPersona);
+        playStarDuet(choice, { isIdleSkit: true });
       }
-      scheduleBuddyIdleTrick();
+      scheduleBuddyIdleTrick(false);
     }, delay);
   }
 
@@ -4201,11 +5117,15 @@ export function createPetWidget(
   function resetActorAndBuddyTransforms(): void {
     actor.classList.remove('raf-motion');
     actor.style.transform = '';
+    petTouchWrap.classList.remove('duet-active');
+    petTouchWrap.style.transform = '';
     petFlip.style.transform = '';
     petShadow.style.transform = '';
     petShadow.style.opacity = '';
-    buddyBtn.classList.remove('is-following');
+    buddyBtn.classList.remove('is-following', 'duet-active', 'duet-shimmer', 'duet-glint');
     buddyBtn.style.transform = '';
+    bfCarrier.style.transform = '';
+    bfWrap.style.transform = '';
     buddyFollowInit = false;
   }
 
@@ -4447,23 +5367,27 @@ export function createPetWidget(
   // Live interactive touch impulse fed into WebGL feline mesh shader
   let meshTouchX = 0;
   let meshTouchY = 0;
-  let meshTouchMode = 0; // 0=none, 1=pet, 2=poke
+  let meshTouchMode = 0; // 0=none, 1=pet, 2=poke, 5=Claude poise nod
   let meshTouchStartAt = 0;
   let meshTouchDurMs = 1200;
 
-  function triggerMeshTouch(mode: 1 | 2, relX: number, relY: number, durMs: number): void {
-    meshTouchX = Math.max(-1, Math.min(1, (relX - 0.5) * 2));
-    meshTouchY = Math.max(-1, Math.min(1, (relY - 0.5) * 2));
-    meshTouchMode = mode;
-    meshTouchStartAt = performance.now();
-    meshTouchDurMs = durMs;
-    // Immediately wake any low-FPS idle/sleepy sleep timer so touch feedback is instant at 60-120fps
+  function wakeClipLoop(): void {
     if (clipSleepTimer !== null && clipWakeFn) {
       window.clearTimeout(clipSleepTimer);
       clipSleepTimer = null;
       const wake = clipWakeFn;
       wake();
     }
+  }
+
+  function triggerMeshTouch(mode: 1 | 2 | 5, relX: number, relY: number, durMs: number): void {
+    meshTouchX = Math.max(-1, Math.min(1, (relX - 0.5) * 2));
+    meshTouchY = Math.max(-1, Math.min(1, (relY - 0.5) * 2));
+    meshTouchMode = mode;
+    meshTouchStartAt = performance.now();
+    meshTouchDurMs = durMs;
+    // Immediately wake any low-FPS idle/sleepy sleep timer so touch feedback is instant at 60-120fps
+    wakeClipLoop();
   }
 
   // Per-persona temperament speed & energy multipliers:
@@ -4489,6 +5413,10 @@ export function createPetWidget(
     tailSpeedMult: 1,
     earRateMult: 1,
     headBobMult: 0.55,
+    lookX: 0,
+    lookY: 0,
+    lookStrength: 0,
+    purrBoost: 0,
   };
 
   function buildMeshDynamic(profileKey: string): typeof meshDynamicScratch {
@@ -4504,23 +5432,31 @@ export function createPetWidget(
         meshTouchMode = 0;
       }
     }
+    const useDuetTouch = touchStrength <= 0.002 && duetMesh.active && duetMesh.touchMode > 0 && duetMesh.touchStrength > 0.002;
     meshDynamicScratch.isCatgirl = isCatgirl;
-    meshDynamicScratch.touchX = meshTouchX;
-    meshDynamicScratch.touchY = meshTouchY;
-    meshDynamicScratch.touchStrength = touchStrength;
-    meshDynamicScratch.touchMode = touchStrength > 0.002 ? meshTouchMode : 0;
-    meshDynamicScratch.earFoldBias = (currentPersona === 'hydrogen' && profileKey === 'thinking') ? 0.65 : 0.0;
-    meshDynamicScratch.tailSpeedMult = currentPersona === 'hydrogen' ? 1.80
+    meshDynamicScratch.touchX = useDuetTouch ? duetMesh.touchX : meshTouchX;
+    meshDynamicScratch.touchY = useDuetTouch ? duetMesh.touchY : meshTouchY;
+    meshDynamicScratch.touchStrength = useDuetTouch ? duetMesh.touchStrength : touchStrength;
+    meshDynamicScratch.touchMode = useDuetTouch ? duetMesh.touchMode : (touchStrength > 0.002 ? meshTouchMode : 0);
+    const baseEarFold = (currentPersona === 'hydrogen' && profileKey === 'thinking') ? 0.65 : 0.0;
+    const baseTailSpeed = currentPersona === 'hydrogen' ? 1.80
       : currentPersona === 'helium' ? 1.65
         : currentPersona === 'neon' ? 0.78
           : currentPersona === 'carbon' ? 0.62
             : 1.0;
-    meshDynamicScratch.earRateMult = currentPersona === 'hydrogen' ? 1.85
+    const baseEarRate = currentPersona === 'hydrogen' ? 1.85
       : currentPersona === 'helium' ? 1.65
         : currentPersona === 'neon' ? 0.76
           : currentPersona === 'carbon' ? 0.60
             : 1.0;
+    meshDynamicScratch.earFoldBias = baseEarFold + (duetMesh.active && isCatgirl ? duetMesh.earFoldBias : 0.0);
+    meshDynamicScratch.tailSpeedMult = baseTailSpeed * (duetMesh.active && isCatgirl ? duetMesh.tailSpeedMult : 1.0);
+    meshDynamicScratch.earRateMult = baseEarRate * (duetMesh.active && isCatgirl ? duetMesh.earRateMult : 1.0);
     meshDynamicScratch.headBobMult = tCfg.tier === 'turbo' ? 1.55 : (tCfg.tier === 'titan' ? 0.42 : 0.55);
+    meshDynamicScratch.lookX = duetMesh.active ? duetMesh.lookX : 0;
+    meshDynamicScratch.lookY = duetMesh.active ? duetMesh.lookY : 0;
+    meshDynamicScratch.lookStrength = duetMesh.active ? duetMesh.lookStrength : 0;
+    meshDynamicScratch.purrBoost = (duetMesh.active && isCatgirl) ? duetMesh.purrBoost : 0;
     return meshDynamicScratch;
   }
 
@@ -4534,7 +5470,7 @@ export function createPetWidget(
     if (!meshRenderer.supported) return false;
     const profile = MESH_PROFILES[profileKey] || MESH_PROFILES.idle;
     const dyn = buildMeshDynamic(profileKey);
-    const damp = (totalCols >= 15 && dyn.touchStrength <= 0.001) ? 0.35 : 1.0;
+    const damp = (totalCols >= 15 && dyn.touchStrength <= 0.001 && dyn.lookStrength <= 0.005) ? 0.35 : 1.0;
     let effProfile = profile;
     if (damp < 1.0) {
       const cacheKey = profileKey in MESH_PROFILES ? profileKey : 'idle';
@@ -4868,6 +5804,9 @@ export function createPetWidget(
   function getAdaptiveFrameIntervalMs(profileOrAction: string | null, now: number): number {
     if (meshTouchMode > 0 && meshTouchStartAt > 0 && (now - meshTouchStartAt) < Math.max(1500, meshTouchDurMs)) {
       return 0;
+    }
+    if (duetMesh.active) {
+      return 16;
     }
     const effMood = lastMood || profileOrAction || 'idle';
     if (effMood === 'sleepy' || profileOrAction === 'sleepy') {
@@ -5932,7 +6871,7 @@ export function createPetWidget(
         setPetFrame(openIdle);
         if (blinkSrc) scheduleIdleChoreo(pack);
       }
-      scheduleBuddyIdleTrick();
+      scheduleBuddyIdleTrick(true);
       return;
     }
     if (mood === 'sleepy') {
@@ -6085,6 +7024,16 @@ export function createPetWidget(
     window.setTimeout(() => buddyBtn.classList.remove('spinning', 'burst', 'shy'), 750);
   }
 
+  function notifyPetStarClicked(shy = false): void {
+    if (paused || collapsed || lastMood === 'exploring') return;
+    if (isClaudePersona(currentPersona)) {
+      triggerMeshTouch(5, 0.78, 0.36, 650);
+    } else {
+      triggerMeshTouch(shy ? 1 : 2, 0.78, 0.35, shy ? 720 : 540);
+    }
+    playStarDuet('react-star-click', { combo: shy });
+  }
+
   function setShowBubble(val: boolean, cfg?: { fromHost?: boolean; silent?: boolean }): void {
     showBubble = Boolean(val);
     buddyBtn.classList.toggle('bubble-muted', !showBubble);
@@ -6113,6 +7062,7 @@ export function createPetWidget(
     isDraggingState = next;
     stage.classList.toggle('is-dragging', isDraggingState);
     if (isDraggingState) {
+      clearBuddyTrick();
       actorPressDown = false;
       actorPressTravel = 0;
     }
@@ -6282,7 +7232,12 @@ export function createPetWidget(
     opts?.onToggleAlwaysOnTop?.(next);
   });
 
+  buddyBtn.addEventListener('pointerenter', () => {
+    buddyHovered = true;
+    if (activeDuet?.isIdleSkit) clearBuddyTrick();
+  });
   buddyBtn.addEventListener('pointerdown', (e) => {
+    if (activeDuet?.isIdleSkit) clearBuddyTrick();
     if (e.button !== 0) return;
     starLongFired = false;
     starDownPt = { x: e.clientX, y: e.clientY };
@@ -6306,8 +7261,14 @@ export function createPetWidget(
     }
   };
   buddyBtn.addEventListener('pointerup', cancelStarLong);
-  buddyBtn.addEventListener('pointercancel', cancelStarLong);
-  buddyBtn.addEventListener('pointerleave', cancelStarLong);
+  buddyBtn.addEventListener('pointercancel', () => {
+    buddyHovered = false;
+    cancelStarLong();
+  });
+  buddyBtn.addEventListener('pointerleave', () => {
+    buddyHovered = false;
+    cancelStarLong();
+  });
 
   buddyBtn.addEventListener('contextmenu', (e) => {
     e.preventDefault();
@@ -6328,6 +7289,7 @@ export function createPetWidget(
       const next = !showBubble;
       setShowBubble(next, { fromHost: false, silent: true });
       playBuddyFx(true);
+      notifyPetStarClicked(true);
       showBuddyToast(next ? UI_STRINGS[currentLang].toastBubbleOn : UI_STRINGS[currentLang].toastBubbleOff, 1400);
       opts?.onBuddyToggleBubble?.(next);
       return;
@@ -6336,6 +7298,7 @@ export function createPetWidget(
     starClickTimer = window.setTimeout(() => {
       starClickTimer = null;
       playBuddyFx(false);
+      notifyPetStarClicked(false);
       if (wheelOpen) {
         closeBuddyWheel();
       } else {
@@ -6459,6 +7422,26 @@ export function createPetWidget(
     }, useCelebrate ? 1800 : 1650);
   }
 
+  function playPokeStarReaction(combo: boolean): void {
+    const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const blockedMood = lastMood === 'exploring'
+      || lastMood === 'handoff_commander'
+      || lastMood === 'handoff_executor'
+      || (lastMood === 'drawing' && !isClaudePersona(currentPersona));
+    if (reduced || blockedMood) {
+      playBuddyFx(combo);
+      return;
+    }
+    const kind: StarDuetKind = isClaudePersona(currentPersona)
+      ? 'react-poke-chime'
+      : currentPersona === 'carbon'
+        ? 'react-poke-swat'
+        : currentPersona === 'neon'
+          ? 'react-poke-nuzzle'
+          : 'react-poke-dart';
+    playStarDuet(kind, { combo });
+  }
+
   function triggerPetInteraction(kind: 'pet' | 'poke', relX = 0.5, relY = 0.34, leanDir = 1): void {
     if (collapsed) return;
     const rx = Math.max(0.12, Math.min(0.88, relX));
@@ -6470,7 +7453,7 @@ export function createPetWidget(
     const prevBond = getBondInfo(localAffection, currentLang);
 
     if (kind === 'poke') {
-      triggerMeshTouch(2, rx, ry, 750);
+      triggerMeshTouch(isClaude ? 5 : 2, rx, ry, 750);
       pokeStreak += 1;
       if (pokeStreakTimer !== null) window.clearTimeout(pokeStreakTimer);
       pokeStreakTimer = window.setTimeout(() => { pokeStreak = 0; }, 1600);
@@ -6490,13 +7473,13 @@ export function createPetWidget(
       spawnTouchRipple(rx, ry, leveledUp ? '#FBBF24' : (combo ? '#F472B6' : (isClaude ? '#F6C177' : '#8B7CFF')));
       if (leveledUp) {
         spawnTouchParticles(rx, ry, ['🎉', nextBond.icon, isClaude ? '✳' : '✦', '✨', '💖'], 10);
-        playBuddyFx(true);
+        playPokeStarReaction(true);
         brieflyFlashHappyPose(true);
         flashTouchBubble(levelUpMessage(nextBond, isClaude, currentLang), 3600);
       } else {
         const fx = bondParticlesForLevel(nextBond.level, isClaude, combo);
         spawnTouchParticles(rx, ry, fx.glyphs, fx.count);
-        playBuddyFx(combo);
+        playPokeStarReaction(combo);
         brieflyFlashHappyPose(combo && nextBond.level >= 5);
         const baseMsg = combo
           ? lines.pokeCombo
@@ -6513,7 +7496,7 @@ export function createPetWidget(
     }
 
     // Explicit pat action (via starlight quick menu / stage pat button)
-    triggerMeshTouch(1, rx, ry, 1450);
+    triggerMeshTouch(isClaude ? 5 : 1, rx, ry, 1450);
     strokeStreak += 1;
     if (strokeStreakTimer !== null) window.clearTimeout(strokeStreakTimer);
     strokeStreakTimer = window.setTimeout(() => { strokeStreak = 0; }, 2200);
@@ -6530,7 +7513,8 @@ export function createPetWidget(
     void petTouchWrap.offsetWidth;
     petTouchWrap.classList.add('pet-purr', 'pet-blush');
     window.setTimeout(() => petTouchWrap.classList.remove('pet-blush'), 900);
-    setFamiliarShape(true, 'happy', true);
+    setFamiliarShape(!isClaude, 'happy', true);
+    playStarDuet(isClaude ? 'react-pet-claude' : 'react-pet-snuggle', { combo: sustained || leveledUp });
     if (leveledUp) {
       spawnTouchParticles(rx, ry, ['🎉', nextBond.icon, isClaude ? '✳' : '✦', '✨', '💖'], 10);
       brieflyFlashHappyPose(true);
@@ -8133,6 +9117,7 @@ export function createPetWidget(
     isCardOpen: () => cardOpen,
     setShowBubble,
     cycleBubble: () => cycleBubble(true),
+    playIdleDuet: playIdleDuetNow,
     isBubbleVisible: () => showBubble,
     setLang,
     getLang: () => currentLang,
