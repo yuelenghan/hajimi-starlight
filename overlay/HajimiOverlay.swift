@@ -2013,13 +2013,13 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func fileMtimeNs(_ url: URL) -> Int64 {
         var st: Darwin.stat = .init()
-        guard Darwin.stat(url.path, &st) == 0 else { return 0 }
+        guard stat(url.path, &st) == 0 else { return 0 }
         return Int64(st.st_mtimespec.tv_sec) &* 1_000_000_000 &+ Int64(st.st_mtimespec.tv_nsec)
     }
 
     private func fileSig(_ url: URL) -> String {
         var st: Darwin.stat = .init()
-        guard Darwin.stat(url.path, &st) == 0 else { return "" }
+        guard stat(url.path, &st) == 0 else { return "" }
         return "\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec):\(st.st_size):\(st.st_ino)"
     }
 
@@ -2152,7 +2152,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
     private func rebindTranscriptFileWatcher(tp: URL) {
         var st: Darwin.stat = .init()
-        let curInode: UInt64 = (Darwin.stat(tp.path, &st) == 0) ? UInt64(st.st_ino) : 0
+        let curInode: UInt64 = (stat(tp.path, &st) == 0) ? UInt64(st.st_ino) : 0
         if transcriptWatcher != nil && curInode != 0 && curInode == watchedTranscriptInode {
             return
         }
