@@ -206,13 +206,15 @@ def read_annotation_metadata(
     return is_pe, title
 
 
-def detect_transcript_phase(tp: Path | None, tail_bytes: int = 131072) -> tuple[bool | None, bool, int]:
-    """Scan tail of transcript.jsonl for Plan-Execute phase marker & latest planner step.
+def detect_transcript_phase_details(
+    tp: Path | None, tail_bytes: int = 131072
+) -> tuple[bool | None, bool, int, bool, str]:
+    """Scan tail of transcript.jsonl for Plan-Execute phase marker, latest planner step & post-phase response.
 
-    Returns (plan_mode_marker, has_any_plan_system_msg, latest_planner_step).
+    Returns (plan_mode_marker, has_any_plan_system_msg, latest_planner_step, has_planner_after_phase, phase_planner_model).
     """
     if not tp or not tp.is_file():
-        return None, False, -1
+        return None, False, -1, False, ""
     try:
         size = tp.stat().st_size
         with tp.open("rb") as f:
@@ -225,6 +227,8 @@ def detect_transcript_phase(tp: Path | None, tail_bytes: int = 131072) -> tuple[
         plan_mode: bool | None = None
         has_any_plan_sys = False
         latest_planner_step = -1
+        has_planner_after_phase = False
+        phase_planner_model = ""
         for line in lines:
             if not (
                 '"USER_INPUT"' in line
@@ -243,25 +247,57 @@ def detect_transcript_phase(tp: Path | None, tail_bytes: int = 131072) -> tuple[
             c = str(obj.get("content") or "")
             if t == "USER_INPUT":
                 plan_mode = True
+                has_planner_after_phase = False
+                phase_planner_model = ""
             elif t == "SYSTEM_MESSAGE":
                 if "Plan mode is on" in c or "Plan mode is off" in c:
                     has_any_plan_sys = True
                 if "[plan review due]" in c or "Plan mode is off" in c:
                     plan_mode = False
+                    has_planner_after_phase = False
+                    phase_planner_model = ""
                 elif "Plan mode is on" in c:
                     plan_mode = True
+                    has_planner_after_phase = False
+                    phase_planner_model = ""
             elif t == "GENERIC":
                 cs = c.rstrip()
                 if cs.endswith("Plan mode is off."):
                     has_any_plan_sys = True
                     plan_mode = False
+                    has_planner_after_phase = False
+                    phase_planner_model = ""
                 elif cs.endswith("Plan mode is on."):
                     has_any_plan_sys = True
                     plan_mode = True
+                    has_planner_after_phase = False
+                    phase_planner_model = ""
             elif t == "PLANNER_RESPONSE":
                 si = obj.get("step_index")
                 if isinstance(si, int) and si > latest_planner_step:
                     latest_planner_step = si
-        return (plan_mode if has_any_plan_sys else None), has_any_plan_sys, latest_planner_step
+                if has_any_plan_sys:
+                    has_planner_after_phase = True
+                    m = str(obj.get("model") or "").strip()
+                    if m:
+                        phase_planner_model = m
+        return (
+            (plan_mode if has_any_plan_sys else None),
+            has_any_plan_sys,
+            latest_planner_step,
+            has_planner_after_phase,
+            phase_planner_model,
+        )
     except Exception:
-        return None, False, -1
+        return None, False, -1, False, ""
+
+
+def detect_transcript_phase(tp: Path | None, tail_bytes: int = 131072) -> tuple[bool | None, bool, int]:
+    """Scan tail of transcript.jsonl for Plan-Execute phase marker & latest planner step.
+
+    Returns (plan_mode_marker, has_any_plan_system_msg, latest_planner_step).
+    """
+    plan_mode, has_any_plan_sys, latest_planner_step, _, _ = detect_transcript_phase_details(
+        tp, tail_bytes=tail_bytes
+    )
+    return plan_mode, has_any_plan_sys, latest_planner_step

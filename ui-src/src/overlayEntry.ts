@@ -16,7 +16,8 @@ declare global {
     __HAJIMI_SET_ALWAYS_ON_TOP__?: (val: boolean) => void;
     __HAJIMI_SET_THEME__?: (mode: 'auto' | 'system' | 'dark' | 'light') => void;
     __HAJIMI_SET_PAUSED__?: (paused: boolean) => void;
-    __HAJIMI_SET_EDGE_LAYOUT__?: (cardBelow: boolean, bubbleBelow: boolean, cardShiftX: number) => void;
+    __HAJIMI_SET_EDGE_LAYOUT__?: (cardBelow: boolean, bubbleBelow: boolean, cardShiftX: number, tipAbove?: boolean) => void;
+    __HAJIMI_SET_CACHE_HOVER__?: (zone: 'perch' | 'card' | '') => void;
     webkit?: {
       messageHandlers?: {
         hajimi?: {
@@ -81,23 +82,30 @@ function reportHitRects(): void {
     const r = pet.orb.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) rects.push({ x: r.left, y: r.top, w: r.width, h: r.height, kind: 'orb' });
   } else {
+    // Anchor visualInsets base bounds to the non-animating .pet-stage frame so
+    // star spins, hover highlights, or actor bounces never jitter window clamping.
+    const sr = pet.root.getBoundingClientRect();
+    if (sr.width > 0 && sr.height > 0) {
+      const stageCx = sr.left + sr.width * 0.5;
+      minLeft = Math.min(minLeft, stageCx - 96);
+      maxRight = Math.max(maxRight, stageCx + 103);
+      minTop = Math.min(minTop, sr.bottom - 150);
+      maxBottom = Math.max(maxBottom, sr.bottom);
+    }
     const br = pet.buddy.getBoundingClientRect();
     if (br.width > 0 && br.height > 0) {
       rects.push({ x: br.left, y: br.top, w: br.width, h: br.height, kind: 'buddy' });
-      expandBounds(br, 4);
     }
     const actorEl = pet.root.querySelector('#petActor') as HTMLElement | null;
     if (actorEl) {
       const ar = actorEl.getBoundingClientRect();
       if (ar.width > 0 && ar.height > 0) {
         rects.push({ x: ar.left, y: ar.top, w: ar.width, h: ar.height, kind: 'actor' });
-        expandBounds(ar, 0);
       }
     }
     const pr = pet.perch.getBoundingClientRect();
     if (pr.width > 0 && pr.height > 0) {
       rects.push({ x: pr.left, y: pr.top, w: pr.width, h: pr.height, kind: 'perch' });
-      expandBounds(pr, 0);
     }
     pet.root.querySelectorAll('.pet-clone').forEach((clone) => {
       if (clone.classList.contains('leaving')) return;
@@ -153,7 +161,22 @@ function reportHitRects(): void {
       }
     });
   }
-  postToHost({ type: 'hitRects', rects });
+  const cacheHoverRects: Array<{ x: number; y: number; w: number; h: number; kind: 'perch' | 'card' }> = [];
+  if (!pet.isCollapsed() && !pet.isCardOpen()) {
+    const pcc = pet.root.querySelector('#perchCacheCell') as HTMLElement | null;
+    if (pcc) {
+      const r = pcc.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) cacheHoverRects.push({ x: r.left, y: r.top, w: r.width, h: r.height, kind: 'perch' });
+    }
+  }
+  if (pet.isCardOpen()) {
+    const hcw = pet.root.querySelector('#hcCacheWrap') as HTMLElement | null;
+    if (hcw) {
+      const r = hcw.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) cacheHoverRects.push({ x: r.left, y: r.top, w: r.width, h: r.height, kind: 'card' });
+    }
+  }
+  postToHost({ type: 'hitRects', rects, cacheHoverRects });
 
   if (!pet.isCollapsed() && Number.isFinite(minLeft) && Number.isFinite(maxRight)) {
     const left = Math.max(4, Math.floor(minLeft));
@@ -271,9 +294,13 @@ window.__HAJIMI_SET_PAUSED__ = (paused: boolean) => {
   pet.setPaused(Boolean(paused));
 };
 
-window.__HAJIMI_SET_EDGE_LAYOUT__ = (cardBelow: boolean, bubbleBelow: boolean, cardShiftX: number) => {
-  pet.setEdgeLayout(Boolean(cardBelow), Boolean(bubbleBelow), Number(cardShiftX) || 0);
+window.__HAJIMI_SET_EDGE_LAYOUT__ = (cardBelow: boolean, bubbleBelow: boolean, cardShiftX: number, tipAbove = false) => {
+  pet.setEdgeLayout(Boolean(cardBelow), Boolean(bubbleBelow), Number(cardShiftX) || 0, Boolean(tipAbove));
   reportHitRects();
+};
+
+window.__HAJIMI_SET_CACHE_HOVER__ = (zone: 'perch' | 'card' | '') => {
+  pet.setCacheHover(zone === 'perch' || zone === 'card' ? zone : '');
 };
 
 reportHitRects();

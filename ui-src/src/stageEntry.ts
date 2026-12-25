@@ -29,6 +29,7 @@ import {
   type Lang,
 } from './i18n';
 import {
+  cacheRateTier,
   createPetWidget,
   fmtTokens,
   MOOD_LABELS,
@@ -36,6 +37,8 @@ import {
   PERSONA_META,
   PERSONA_ORDER,
   PERSONA_TEMPERAMENT,
+  resolveCacheHealth,
+  type CacheModelMetric,
   type FestivalId,
   type FestivalPackMap,
   type OutfitMode,
@@ -104,6 +107,22 @@ function makeEmptyPreviewSnap(): TelemetrySnapshot {
       model: '',
       source: STAGE_I18N[currentLang].disconnectedSource,
       isReferenceLimit: false,
+      cache: {
+        available: false,
+        sessionHitRatio: 0,
+        sessionHitPercent: 0,
+        sessionCacheReadTokens: 0,
+        sessionTotalInputTokens: 0,
+        turnCount: 0,
+        latestAvailable: false,
+        latestHitRatio: 0,
+        latestHitPercent: 0,
+        latestCacheReadTokens: 0,
+        latestTotalInputTokens: 0,
+        latestModel: '',
+        subagentCount: 0,
+        byModel: [],
+      },
     },
     quota: {
       available: false,
@@ -329,6 +348,12 @@ root.innerHTML = `
             <div class="kpi-val" id="kCtxVal">--</div>
             <div class="kpi-sub" id="kCtxSrc">--</div>
           </div>
+          <div class="kpi kpi-cache" id="kCacheCard">
+            <div class="kpi-top"><span class="k-name" id="kCacheName"></span><span class="k-pct mint" id="kCachePct">--</span></div>
+            <div class="kpi-val" id="kCacheVal">--</div>
+            <div class="kpi-sub" id="kCacheSub">--</div>
+            <div class="kpi-cache-tip" id="kCacheTip" role="tooltip"></div>
+          </div>
           <div class="kpi">
             <div class="kpi-top"><span class="k-name" id="kGemName"></span><span class="k-pct" id="kGemPct">--</span></div>
             <div class="kpi-val" id="kGemVal">--</div>
@@ -453,6 +478,12 @@ const lblPersonaSwitch = document.getElementById('lblPersonaSwitch')!;
 const lblActionPreview = document.getElementById('lblActionPreview')!;
 const lblWardrobeTitle = document.getElementById('lblWardrobeTitle')!;
 const kCtxName = document.getElementById('kCtxName')!;
+const kCacheCard = document.getElementById('kCacheCard')!;
+const kCacheName = document.getElementById('kCacheName')!;
+const kCachePct = document.getElementById('kCachePct')!;
+const kCacheVal = document.getElementById('kCacheVal')!;
+const kCacheSub = document.getElementById('kCacheSub')!;
+const kCacheTip = document.getElementById('kCacheTip')!;
 const kGemName = document.getElementById('kGemName')!;
 const kClaName = document.getElementById('kClaName')!;
 const kCtxPct = document.getElementById('kCtxPct')!;
@@ -1177,6 +1208,7 @@ function applyStageLang(): void {
   lblActionPreview.textContent = st.actionPreviewTitle;
   lblWardrobeTitle.textContent = st.wardrobeTitle;
   kCtxName.textContent = st.kpiContext;
+  kCacheName.textContent = st.kpiCache;
   kGemName.textContent = isZh ? 'Gemini 5h/周' : 'Gemini 5h / Wk';
   kClaName.textContent = isZh ? 'Claude 5h/周' : 'Claude 5h / Wk';
   galleryTitle.textContent = st.galleryTitle;
@@ -1187,6 +1219,8 @@ function applyStageLang(): void {
   if (!latestSnap) {
     modelTag.textContent = st.detecting;
     kCtxSrc.textContent = isZh ? '等待会话数据' : 'Waiting for session';
+    kCacheSub.textContent = isZh ? '等待会话数据' : 'Waiting for session';
+    kCacheTip.innerHTML = `<div class="kt-head"><span>${esc(ui.cacheTipTitle)}</span></div><div class="kt-empty">${esc(ui.cacheWaiting)}</div>`;
     kGemSub.textContent = isZh ? '配额池未加载' : 'Quota pool pending';
     kClaSub.textContent = isZh ? '配额池未加载' : 'Quota pool pending';
     histList.innerHTML = `<li class="empty">${esc(st.historyEmpty)}</li>`;
@@ -1393,7 +1427,7 @@ function renderGroupKpi(
   const bw = group.buckets?.weekly;
   const p5 = b5?.available ? `${b5.remainingPercent}%` : '--';
   const pw = bw?.available ? `${bw.remainingPercent}%` : '--';
-  const low = Boolean((b5?.available && b5.remainingFraction < 0.25) || (bw?.available && bw.remainingPercent <= 5));
+  const low = Boolean((b5?.available && b5.remainingFraction < 0.25) || (bw?.available && bw.remainingPercent <= 10));
   pctEl.textContent = p5;
   pctEl.style.color = low ? '#FB7185' : normalColor;
   valEl.textContent = `5h ${p5} · ${ui.wkShort} ${pw}`;
@@ -1421,6 +1455,62 @@ function renderKpisAndHistory(snap: TelemetrySnapshot): void {
   kCtxPct.style.color = pct !== null && pct >= 90 ? '#F472B6' : pct !== null && pct >= 75 ? '#F6C177' : '#8B7CFF';
   kCtxVal.textContent = ctx?.available ? `${fmtTokens(ctx.usedTokens)} / ${fmtTokens(ctx.limitTokens)}` : ui.noData;
   kCtxSrc.textContent = ctx?.source || (isZh ? '未检测到会话日志' : 'No session transcript');
+
+  const cache = ctx?.cache;
+  if (cache?.available) {
+    const health = resolveCacheHealth(cache);
+    const sessPct = Math.max(0, Math.min(100, Math.round(cache.sessionHitPercent)));
+    const lastAvail = Boolean(cache.latestAvailable);
+    const lastPct = lastAvail ? Math.max(0, Math.min(100, Math.round(cache.latestHitPercent))) : 0;
+    const sessCachedStr = fmtTokens(cache.sessionCacheReadTokens);
+    const sessTotalStr = fmtTokens(cache.sessionTotalInputTokens);
+    const lastCachedStr = fmtTokens(cache.latestCacheReadTokens);
+    const lastTotalStr = fmtTokens(cache.latestTotalInputTokens);
+    const sessCls = health === 'low' ? ' low' : health === 'warn' ? ' warn' : '';
+    const lastMiss = Boolean(lastAvail && cache.turnCount >= 2 && lastPct === 0);
+    const lastWarn = Boolean(lastAvail && !lastMiss && cache.latestHitRatio < 0.5);
+    const lastCls = !lastAvail ? ' dim' : lastMiss ? ' low' : lastWarn ? ' warn' : '';
+    const subCnt = Math.max(0, Math.round(Number(cache.subagentCount || 0)));
+    const byModel: CacheModelMetric[] = Array.isArray(cache.byModel) ? cache.byModel : [];
+    const callsMeta = subCnt > 0
+      ? `${ui.cacheCallsFmt(cache.turnCount)} · ${ui.cacheSubagentsFmt(subCnt)}`
+      : ui.cacheCallsFmt(cache.turnCount);
+    const subParts = [`${sessCachedStr} / ${sessTotalStr}`];
+    if (byModel.length >= 2) subParts.push(ui.cacheModelsFmt(byModel.length));
+    if (subCnt > 0) subParts.push(ui.cacheSubagentsFmt(subCnt));
+    const modelsHtml = byModel.length > 0
+      ? `<div class="kt-models">${byModel.map((m) => {
+          const mpct = Math.max(0, Math.min(100, Math.round(m.sessionHitPercent)));
+          const mlpct = Math.max(0, Math.min(100, Math.round(m.latestHitPercent)));
+          const mTier = cacheRateTier(m.sessionHitRatio, m.turnCount, false);
+          const mlTier = cacheRateTier(m.latestHitRatio, m.turnCount, true);
+          const dotColor = (m.model === 'compaction' || m.model === 'unknown')
+            ? '#94A3B8'
+            : ((m.personaId && PERSONA_META[m.personaId as PersonaId]?.color) || '#8B7CFF');
+          const mTok = `${fmtTokens(m.sessionCacheReadTokens)} / ${fmtTokens(m.sessionTotalInputTokens)}`;
+          return `<div class="kt-m">`
+            + `<div class="kt-m-top"><span class="kt-m-dot" style="background:${dotColor};"></span><span class="kt-m-id">${esc(m.model)}</span><span class="kt-pct${mTier ? ` ${mTier}` : ''}">${mpct}%</span></div>`
+            + `<div class="kt-m-sub"><span>${esc(ui.cacheModelCallsShortFmt(m.turnCount))} · ${esc(mTok)}</span><span class="kt-m-last${mlTier ? ` ${mlTier}` : ''}">${esc(ui.cacheLastPrefix)} ${mlpct}%</span></div>`
+            + `</div>`;
+        }).join('')}</div>`
+      : '';
+    kCachePct.textContent = `${sessPct}%`;
+    kCachePct.className = 'k-pct ' + (health === 'low' ? 'low' : health === 'warn' ? 'warn' : 'mint');
+    kCacheVal.textContent = `${ui.cacheLastPrefix} ${lastAvail ? `${lastPct}%` : '--'} · ${ui.cacheCallsFmt(cache.turnCount)}`;
+    kCacheSub.textContent = subParts.join(' · ');
+    kCacheTip.innerHTML = `<div class="kt-head"><span>${esc(ui.cacheTipTitle)}</span><span class="kt-calls">${esc(callsMeta)}</span></div>`
+      + `<div class="kt-row"><span class="kt-k">${esc(ui.cacheSessionLabel)}</span><span class="kt-tok">${esc(sessCachedStr)} / ${esc(sessTotalStr)}</span><span class="kt-pct${sessCls}">${sessPct}%</span></div>`
+      + `<div class="kt-row"><span class="kt-k">${esc(ui.cacheLatestLabel)}</span><span class="kt-tok">${lastAvail ? `${esc(lastCachedStr)} / ${esc(lastTotalStr)}` : esc(ui.cachePending)}</span><span class="kt-pct${lastCls}">${lastAvail ? `${lastPct}%` : '--'}</span></div>`
+      + modelsHtml;
+    kCacheCard.removeAttribute('title');
+  } else {
+    kCachePct.textContent = '--';
+    kCachePct.className = 'k-pct mint';
+    kCacheVal.textContent = ui.noData;
+    kCacheSub.textContent = isZh ? '等待会话数据' : 'Waiting for session';
+    kCacheTip.innerHTML = `<div class="kt-head"><span>${esc(ui.cacheTipTitle)}</span></div><div class="kt-empty">${esc(ui.cacheWaiting)}</div>`;
+    kCacheCard.removeAttribute('title');
+  }
 
   const groups = snap.quota?.allGroups || [];
   const gemGroup = groups.find((g) => g.name.toLowerCase().includes('gemini'))

@@ -43,6 +43,7 @@ from shared_io import (  # noqa: E402
     atomic_write_json,
     derive_antigravity_home,
     detect_transcript_phase as _detect_transcript_phase,
+    detect_transcript_phase_details as _detect_transcript_phase_details,
     fetch_conversation_title_via_ls as _fetch_title_via_ls,
     is_cli_data_dir,
     is_default_host_data_dir,
@@ -66,7 +67,7 @@ WORK_LATCH_SECONDS = 0.6
 SUBAGENTS_CACHE_NAME = "subagents_cache.json"
 VIEW_FOCUS_CACHE_NAME = "view_focus.json"
 FIVE_HOUR_LOW_THRESHOLD = 0.25
-WEEKLY_LOW_THRESHOLD_PCT = 5
+WEEKLY_LOW_THRESHOLD_PCT = 10
 
 DEFAULT_CONTEXT_LIMITS: dict[str, int] = {
     "gemini": 512_000,
@@ -801,8 +802,6 @@ def _fallback_sub_model(type_name: str, model_arg: str, fallback_model: str) -> 
     if arg and low != "inherit":
         return arg
     t_low = (type_name or "").strip().lower()
-    if t_low in {"image-generator", "research"}:
-        return "gemini-hydrogen"
     if t_low == "browser":
         return "gemini-helium"
     return fallback_model
@@ -816,6 +815,7 @@ def _inspect_child_subagent(
     cache: dict[str, Any],
     lang: str = "en",
     brain_dir: Path | None = None,
+    hook_model: str = "",
 ) -> tuple[str, str, str, float, bool]:
     """Read child subagent's own transcript.jsonl for exact live model, state, actionLabel & mtime."""
     is_zh = lang == "zh"
@@ -823,7 +823,7 @@ def _inspect_child_subagent(
     lbl_draw = "绘图中" if is_zh else "Drawing"
     lbl_start = "启动中" if is_zh else "Starting"
     lbl_work = "工作中" if is_zh else "Working"
-    fb_model = _fallback_sub_model(type_name, model_arg, fallback_model)
+    fb_model = _fallback_sub_model(type_name, hook_model or model_arg, fallback_model)
     tp = _find_latest_transcript("", sid, brain_dir=brain_dir)
     is_img_gen = (type_name or "").strip().lower() == "image-generator"
     if not tp or not tp.is_file():
@@ -833,9 +833,9 @@ def _inspect_child_subagent(
         ckey = f"child:{sid}"
         sig = f"{st.st_size}:{st.st_mtime_ns}:{lang}"
         cached = cache.get(ckey)
-        if isinstance(cached, dict) and cached.get("sig") == sig:
+        if isinstance(cached, dict) and cached.get("sig") == sig and "transcriptModel" in cached:
             return (
-                str(cached.get("model") or fb_model),
+                str(cached.get("transcriptModel") or fb_model),
                 str(cached.get("state") or "working"),
                 str(cached.get("label") or lbl_work),
                 float(st.st_mtime),
@@ -869,7 +869,7 @@ def _inspect_child_subagent(
             if child_model:
                 break
         final_model = child_model or fb_model
-        cache[ckey] = {"sig": sig, "model": final_model, "state": child_state, "label": child_label}
+        cache[ckey] = {"sig": sig, "transcriptModel": child_model, "state": child_state, "label": child_label}
         return final_model, child_state, child_label, float(st.st_mtime), True
     except Exception:
         return fb_model, "working", lbl_work, 0.0, False
@@ -1218,6 +1218,8 @@ def _resolve_orchestrator_info(
     hook_model: str,
     active_model: str,
     lang: str = "en",
+    has_planner_after_phase: bool | None = None,
+    phase_planner_model: str = "",
 ) -> dict[str, Any]:
     hm_low = (hook_model or "").strip().lower()
     sel_low = (selected_model or "").strip().lower()
@@ -1234,11 +1236,14 @@ def _resolve_orchestrator_info(
             or bool(entry.get("orchestratorEnabled") and ann_pe is not False)
         )
 
+    is_handoff_exec = (hook_event == "PostToolUse" and hook_tool == "exit_plan_mode") or str(entry.get("state") or "") == "handoff_executor"
+    is_handoff_cmd = (hook_event == "PostToolUse" and hook_tool == "enter_plan_mode") or str(entry.get("state") or "") == "handoff_commander"
+
     if not orch_enabled:
         plan_mode = False
-    elif (hook_event == "PostToolUse" and hook_tool == "exit_plan_mode") or str(entry.get("state") or "") == "handoff_executor":
+    elif is_handoff_exec:
         plan_mode = False
-    elif (hook_event == "PostToolUse" and hook_tool == "enter_plan_mode") or str(entry.get("state") or "") == "handoff_commander":
+    elif is_handoff_cmd:
         plan_mode = True
     elif plan_mode_marker is not None:
         plan_mode = plan_mode_marker
@@ -1258,8 +1263,44 @@ def _resolve_orchestrator_info(
         if role == "commander"
         else (("执行者 · 落地执行" if is_zh else "Executor · Execute") if role == "executor" else "")
     )
-    planner_model = str(entry.get("plannerModel") or (active_model if role == "commander" else ""))
-    executor_model = str(entry.get("executorModel") or (active_model if role == "executor" else ""))
+
+    tp_confirms_role = (
+        has_planner_after_phase is True
+        and bool(phase_planner_model)
+        and (
+            (role == "executor" and plan_mode_marker is False)
+            or (role == "commander" and plan_mode_marker is True)
+        )
+    )
+    entry_planner = str(entry.get("plannerModel") or "")
+    entry_executor = str(entry.get("executorModel") or "")
+    raw_pending_flag = bool(entry.get("handoffPendingModel"))
+
+    awaiting_exec_model = (
+        orch_enabled
+        and role == "executor"
+        and not tp_confirms_role
+        and not entry_executor
+        and (is_handoff_exec or raw_pending_flag or has_planner_after_phase is False)
+    )
+    awaiting_cmd_model = (
+        orch_enabled
+        and role == "commander"
+        and not tp_confirms_role
+        and not entry_planner
+        and (is_handoff_cmd or raw_pending_flag or has_planner_after_phase is False)
+    )
+
+    if tp_confirms_role and role == "commander":
+        planner_model = entry_planner or phase_planner_model
+    else:
+        planner_model = entry_planner or ("" if awaiting_cmd_model else (active_model if role == "commander" else ""))
+
+    if tp_confirms_role and role == "executor":
+        executor_model = entry_executor or phase_planner_model
+    else:
+        executor_model = entry_executor or ("" if awaiting_exec_model else (active_model if role == "executor" else ""))
+
     return {
         "enabled": bool(orch_enabled),
         "role": role,
@@ -1267,6 +1308,7 @@ def _resolve_orchestrator_info(
         "roleLabel": role_label,
         "plannerModel": planner_model,
         "executorModel": executor_model,
+        "modelPending": bool(awaiting_exec_model or awaiting_cmd_model),
     }
 
 
@@ -1666,6 +1708,422 @@ def _read_initial_context_head(tp: Path, cp_raw_step: int, limit: int) -> tuple[
 
 _CONTEXT_METRICS_CACHE: dict[tuple[str, int, int, str, int], dict[str, Any]] = {}
 _CONTEXT_METRICS_CACHE_MAX = 64
+_SESSION_CACHE_STATS: dict[str, dict[str, Any]] = {}
+_SESSION_CACHE_STATS_MAX = 128
+_CACHE_SPAWN_RE = re.compile(
+    r"\ACreated At:[^\n]*\nCompleted At:[^\n]*\nCreated the following (?:subagent|worker|agent)[^\{]*\{[\s\S]*?\"conversationId\"\s*:\s*\"([0-9a-fA-F-]{32,48})\"",
+    re.IGNORECASE,
+)
+_NON_MODEL_ENTRY_TYPES = {"GENERIC", "USER_INPUT", "SYSTEM_MESSAGE"}
+
+
+def _empty_cache_metrics() -> dict[str, Any]:
+    return {
+        "available": False,
+        "sessionHitRatio": 0.0,
+        "sessionHitPercent": 0,
+        "sessionCacheReadTokens": 0,
+        "sessionTotalInputTokens": 0,
+        "turnCount": 0,
+        "latestAvailable": False,
+        "latestHitRatio": 0.0,
+        "latestHitPercent": 0,
+        "latestCacheReadTokens": 0,
+        "latestTotalInputTokens": 0,
+        "latestModel": "",
+        "subagentCount": 0,
+        "byModel": [],
+    }
+
+
+def _read_session_cache_stats(
+    tp: Path, size: int, mtime_ns: int, inode: int
+) -> dict[str, Any]:
+    """Incrementally aggregate all model token usage (exact model ID) & spawned subagent IDs for one transcript."""
+    key = str(tp)
+    prev = _SESSION_CACHE_STATS.get(key)
+    if (
+        prev is not None
+        and prev["inode"] == inode
+        and prev["size"] == size
+        and prev["mtime_ns"] == mtime_ns
+    ):
+        return prev
+
+    use_incremental = False
+    if (
+        prev is not None
+        and prev["inode"] == inode
+        and prev["offset"] > 0
+        and size >= prev["offset"]
+        and size >= prev["size"]
+    ):
+        sig: bytes = prev["tail_sig"]
+        if sig:
+            try:
+                with tp.open("rb") as f:
+                    f.seek(prev["offset"] - len(sig))
+                    if f.read(len(sig)) == sig:
+                        use_incremental = True
+            except Exception:
+                use_incremental = False
+
+    if use_incremental and prev is not None:
+        start_offset = int(prev["offset"])
+        sess_cache = int(prev["session_cache"])
+        sess_total = int(prev["session_total"])
+        turn_count = int(prev["turn_count"])
+        latest_cache = int(prev["latest_cache"])
+        latest_total = int(prev["latest_total"])
+        latest_model = str(prev["latest_model"])
+        latest_ts = float(prev["latest_ts"])
+        last_seen_model = str(prev["last_seen_model"])
+        by_model: dict[str, dict[str, Any]] = {
+            mk: dict(mv) for mk, mv in prev["by_model"].items()
+        }
+        child_ids: list[str] = list(prev["child_ids"])
+        child_seen: set[str] = set(child_ids)
+        tail_sig: bytes = prev["tail_sig"]
+    else:
+        start_offset = 0
+        sess_cache = 0
+        sess_total = 0
+        turn_count = 0
+        latest_cache = 0
+        latest_total = 0
+        latest_model = ""
+        latest_ts = 0.0
+        last_seen_model = ""
+        by_model = {}
+        child_ids = []
+        child_seen = set()
+        tail_sig = b""
+
+    def _add_child(cid_val: str) -> None:
+        c = cid_val.strip()
+        if c and c not in child_seen:
+            child_seen.add(c)
+            child_ids.append(c)
+
+    next_offset = start_offset
+    try:
+        with tp.open("rb") as f:
+            if start_offset > 0:
+                f.seek(start_offset)
+            chunk = f.read()
+        if chunk:
+            last_nl = chunk.rfind(b"\n")
+            if last_nl >= 0:
+                complete = chunk[: last_nl + 1]
+                next_offset = start_offset + last_nl + 1
+                tail = chunk[last_nl + 1 :]
+                tail_sig = complete[-64:] if len(complete) >= 64 else (tail_sig + complete)[-64:]
+            else:
+                complete = b""
+                tail = chunk
+            lines_to_scan = complete.splitlines()
+            trailing_valid = False
+            if tail.strip() and (
+                b'"input_tokens"' in tail
+                or b"Created the following" in tail
+                or b'"CHECKPOINT"' in tail
+                or (b"[Message]" in tail and b"sender=" in tail)
+            ):
+                try:
+                    t_obj = json.loads(tail.decode("utf-8", errors="ignore"))
+                    if isinstance(t_obj, dict) and t_obj.get("type"):
+                        lines_to_scan.append(tail)
+                        trailing_valid = True
+                except Exception:
+                    pass
+            for raw_line in lines_to_scan:
+                has_tok = b'"input_tokens"' in raw_line
+                has_spawn = b"Created the following" in raw_line
+                has_cp = b'"CHECKPOINT"' in raw_line
+                has_msg = b"[Message]" in raw_line and b"sender=" in raw_line
+                if not (has_tok or has_spawn or has_cp or has_msg):
+                    continue
+                try:
+                    obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+                except Exception:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                otype = str(obj.get("type") or "")
+
+                # 1. Discover child subagent transcripts from authoritative runtime entries
+                if otype == "GENERIC" and has_spawn:
+                    m_sp = _CACHE_SPAWN_RE.search(str(obj.get("content") or ""))
+                    if m_sp:
+                        _add_child(m_sp.group(1))
+                elif otype == "CHECKPOINT":
+                    c_str = str(obj.get("content") or "")
+                    if "# Subagents" in c_str:
+                        sec = c_str.split("# Subagents", 1)[1]
+                        for stop_hdr in ("# Conversation Logs", "# Running Background Tasks"):
+                            if stop_hdr in sec:
+                                sec = sec.split(stop_hdr, 1)[0]
+                        for m_cid in re.findall(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{32,48})"', sec):
+                            _add_child(m_cid)
+                elif otype == "SYSTEM_MESSAGE" and has_msg:
+                    for m_sd in _SUB_SENDER_RE.findall(str(obj.get("content") or "")):
+                        _add_child(m_sd)
+
+                # 2. Aggregate every real model call (PLANNER_RESPONSE, CHECKPOINT compaction, etc.)
+                if otype in _NON_MODEL_ENTRY_TYPES or "input_tokens" not in obj:
+                    continue
+                raw_in = obj.get("input_tokens")
+                if not isinstance(raw_in, (int, float)):
+                    continue
+                in_tok = max(0, int(raw_in))
+                cr_tok = max(0, int(obj.get("cache_read_tokens") or 0))
+                tot_in = in_tok + cr_tok
+                if tot_in <= 0:
+                    continue
+                if otype == "CHECKPOINT" and str(obj.get("status") or "").upper() == "RUNNING":
+                    continue
+
+                raw_model = str(obj.get("model") or "").strip()
+                if raw_model:
+                    model_id = raw_model
+                    last_seen_model = raw_model
+                elif otype == "CHECKPOINT":
+                    model_id = last_seen_model or "compaction"
+                else:
+                    model_id = last_seen_model or "unknown"
+
+                ts = _parse_iso_timestamp(obj.get("created_at"))
+                sess_cache += cr_tok
+                sess_total += tot_in
+                turn_count += 1
+                latest_cache = cr_tok
+                latest_total = tot_in
+                latest_model = model_id
+                latest_ts = ts
+
+                mb = by_model.get(model_id)
+                if mb is None:
+                    by_model[model_id] = {
+                        "cache": cr_tok,
+                        "total": tot_in,
+                        "turns": 1,
+                        "last_cache": cr_tok,
+                        "last_total": tot_in,
+                        "last_ts": ts,
+                    }
+                else:
+                    mb["cache"] = int(mb["cache"]) + cr_tok
+                    mb["total"] = int(mb["total"]) + tot_in
+                    mb["turns"] = int(mb["turns"]) + 1
+                    mb["last_cache"] = cr_tok
+                    mb["last_total"] = tot_in
+                    mb["last_ts"] = ts
+
+            if trailing_valid:
+                next_offset = start_offset + len(chunk)
+                tail_sig = chunk[-64:] if len(chunk) >= 64 else (tail_sig + chunk)[-64:]
+    except Exception:
+        pass
+
+    entry: dict[str, Any] = {
+        "inode": inode,
+        "size": size,
+        "mtime_ns": mtime_ns,
+        "offset": next_offset,
+        "tail_sig": tail_sig,
+        "session_cache": sess_cache,
+        "session_total": sess_total,
+        "turn_count": turn_count,
+        "latest_cache": latest_cache,
+        "latest_total": latest_total,
+        "latest_model": latest_model,
+        "latest_ts": latest_ts,
+        "last_seen_model": last_seen_model,
+        "by_model": by_model,
+        "child_ids": child_ids,
+    }
+    if len(_SESSION_CACHE_STATS) >= _SESSION_CACHE_STATS_MAX and key not in _SESSION_CACHE_STATS:
+        _SESSION_CACHE_STATS.pop(next(iter(_SESSION_CACHE_STATS)), None)
+    _SESSION_CACHE_STATS[key] = entry
+    return entry
+
+
+def _infer_brain_dir_from_transcript(tp: Path, brain_dir: Path | None) -> Path | None:
+    if brain_dir is not None:
+        return brain_dir
+    if (
+        tp.name == "transcript.jsonl"
+        and tp.parent.name == "logs"
+        and tp.parent.parent.name == ".system_generated"
+    ):
+        return tp.parent.parent.parent.parent
+    return None
+
+
+def _collect_session_cache_metrics(
+    root_tp: Path,
+    root_conv_id: str,
+    brain_dir: Path | None = None,
+    raw_subagents: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Aggregate cache metrics across parent transcript and all spawned child subagent transcripts (recursively)."""
+    eff_brain = _infer_brain_dir_from_transcript(root_tp, brain_dir)
+    queue: list[tuple[Path, int, bool]] = [(root_tp, 0, True)]
+    visited_paths: set[str] = set()
+    visited_cids: set[str] = set()
+    if root_conv_id:
+        visited_cids.add(root_conv_id)
+
+    def _enqueue_child_id(cid_val: str, depth: int) -> None:
+        if depth > 4 or len(visited_paths) >= 65 or eff_brain is None:
+            return
+        cid_clean = str(cid_val or "").strip()
+        if not cid_clean or cid_clean in visited_cids:
+            return
+        visited_cids.add(cid_clean)
+        ctp = eff_brain / cid_clean / ".system_generated/logs/transcript.jsonl"
+        if ctp.is_file() and _is_subagent_transcript(ctp):
+            queue.append((ctp, depth, False))
+
+    if isinstance(raw_subagents, dict) and root_conv_id:
+        for scid, sentry in raw_subagents.items():
+            if not isinstance(sentry, dict):
+                continue
+            sroot = str(sentry.get("rootConversationId") or "")
+            if sroot == root_conv_id:
+                _enqueue_child_id(str(scid), 1)
+
+    total_cache = 0
+    total_input = 0
+    total_turns = 0
+    subagent_count = 0
+    best_latest_ts = -1.0
+    best_latest_cache = 0
+    best_latest_total = 0
+    best_latest_model = ""
+    merged_models: dict[str, dict[str, Any]] = {}
+
+    while queue:
+        cur_tp, depth, is_root = queue.pop(0)
+        try:
+            rkey = str(cur_tp.resolve())
+        except Exception:
+            rkey = str(cur_tp)
+        if rkey in visited_paths:
+            continue
+        visited_paths.add(rkey)
+        try:
+            st = cur_tp.stat()
+            stats = _read_session_cache_stats(
+                cur_tp,
+                int(st.st_size),
+                int(st.st_mtime_ns),
+                int(getattr(st, "st_ino", 0) or 0),
+            )
+        except Exception:
+            continue
+
+        t_turns = int(stats.get("turn_count") or 0)
+        if t_turns > 0:
+            total_cache += int(stats.get("session_cache") or 0)
+            total_input += int(stats.get("session_total") or 0)
+            total_turns += t_turns
+            if not is_root:
+                subagent_count += 1
+
+            l_ts = float(stats.get("latest_ts") or 0.0)
+            l_tot = int(stats.get("latest_total") or 0)
+            l_cr = int(stats.get("latest_cache") or 0)
+            l_mod = str(stats.get("latest_model") or "")
+            if l_tot > 0 and (best_latest_total == 0 or l_ts > best_latest_ts):
+                best_latest_ts = l_ts
+                best_latest_cache = l_cr
+                best_latest_total = l_tot
+                best_latest_model = l_mod
+
+            for mid, mb in (stats.get("by_model") or {}).items():
+                mc = int(mb.get("cache") or 0)
+                mt = int(mb.get("total") or 0)
+                mn = int(mb.get("turns") or 0)
+                mlc = int(mb.get("last_cache") or 0)
+                mlt = int(mb.get("last_total") or 0)
+                mlts = float(mb.get("last_ts") or 0.0)
+                if mt <= 0 or mn <= 0:
+                    continue
+                cur_m = merged_models.get(mid)
+                if cur_m is None:
+                    merged_models[mid] = {
+                        "cache": mc,
+                        "total": mt,
+                        "turns": mn,
+                        "last_cache": mlc,
+                        "last_total": mlt,
+                        "last_ts": mlts,
+                    }
+                else:
+                    cur_m["cache"] = int(cur_m["cache"]) + mc
+                    cur_m["total"] = int(cur_m["total"]) + mt
+                    cur_m["turns"] = int(cur_m["turns"]) + mn
+                    if mlt > 0 and (mlts > float(cur_m["last_ts"]) or (mlts == float(cur_m["last_ts"]) and mlts > 0)):
+                        cur_m["last_cache"] = mlc
+                        cur_m["last_total"] = mlt
+                        cur_m["last_ts"] = mlts
+
+        for cid_child in stats.get("child_ids") or []:
+            _enqueue_child_id(str(cid_child), depth + 1)
+
+    available = total_turns > 0 and total_input > 0
+    sess_ratio = round(min(1.0, max(0.0, total_cache / total_input)), 4) if available else 0.0
+    sess_pct = round(sess_ratio * 100) if available else 0
+
+    latest_avail = available and best_latest_total > 0
+    latest_ratio = round(min(1.0, max(0.0, best_latest_cache / best_latest_total)), 4) if latest_avail else 0.0
+    latest_pct = round(latest_ratio * 100) if latest_avail else 0
+
+    by_model_out: list[dict[str, Any]] = []
+    for mid, mb in sorted(
+        merged_models.items(),
+        key=lambda kv: (-int(kv[1]["total"]), kv[0]),
+    ):
+        mc = int(mb["cache"])
+        mt = int(mb["total"])
+        mn = int(mb["turns"])
+        mlc = int(mb["last_cache"])
+        mlt = int(mb["last_total"])
+        mr = round(min(1.0, max(0.0, mc / mt)), 4) if mt > 0 else 0.0
+        mlr = round(min(1.0, max(0.0, mlc / mlt)), 4) if mlt > 0 else 0.0
+        by_model_out.append(
+            {
+                "model": mid,
+                "personaId": _resolve_persona_id(mid),
+                "sessionHitRatio": mr,
+                "sessionHitPercent": round(mr * 100),
+                "sessionCacheReadTokens": mc,
+                "sessionTotalInputTokens": mt,
+                "turnCount": mn,
+                "latestHitRatio": mlr,
+                "latestHitPercent": round(mlr * 100),
+                "latestCacheReadTokens": mlc,
+                "latestTotalInputTokens": mlt,
+            }
+        )
+
+    return {
+        "available": available,
+        "sessionHitRatio": sess_ratio,
+        "sessionHitPercent": sess_pct,
+        "sessionCacheReadTokens": total_cache,
+        "sessionTotalInputTokens": total_input,
+        "turnCount": total_turns,
+        "latestAvailable": latest_avail,
+        "latestHitRatio": latest_ratio,
+        "latestHitPercent": latest_pct,
+        "latestCacheReadTokens": best_latest_cache if latest_avail else 0,
+        "latestTotalInputTokens": best_latest_total if latest_avail else 0,
+        "latestModel": best_latest_model if latest_avail else "",
+        "subagentCount": subagent_count,
+        "byModel": by_model_out,
+    }
 
 
 def _scan_transcript_tail(tp: Path, size: int, tail_bytes: int) -> dict[str, Any]:
@@ -1760,7 +2218,10 @@ def _scan_transcript_tail(tp: Path, size: int, tail_bytes: int) -> dict[str, Any
 
 
 def read_context_metrics(
-    hook_state: dict[str, Any], config: dict[str, Any], brain_dir: Path | None = None
+    hook_state: dict[str, Any],
+    config: dict[str, Any],
+    brain_dir: Path | None = None,
+    raw_subagents: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     tp = _find_latest_transcript(
         hook_state.get("transcriptPath", ""),
@@ -1781,6 +2242,7 @@ def read_context_metrics(
             "checkpointStep": 0,
             "checkpointStatus": "",
             "hasStepAfterCheckpoint": False,
+            "cache": _empty_cache_metrics(),
         }
 
     try:
@@ -1795,11 +2257,27 @@ def read_context_metrics(
             int(config.get("contextLimitTokens") or 0),
         )
         now = time.time()
+        root_cid = str(hook_state.get("conversationId") or "").strip()
+        if (
+            not root_cid
+            and tp.name == "transcript.jsonl"
+            and tp.parent.name == "logs"
+            and tp.parent.parent.name == ".system_generated"
+        ):
+            root_cid = tp.parent.parent.parent.name
+        # Always refresh session+subagent cache tree (O(1) stat hit per unchanged transcript, live updates for active subagents)
+        cache_metrics = _collect_session_cache_metrics(
+            tp,
+            root_cid,
+            brain_dir=brain_dir,
+            raw_subagents=raw_subagents,
+        )
         cached = _CONTEXT_METRICS_CACHE.get(cache_key)
         if cached is not None:
             res = dict(cached)
             c_at = float(res.get("compactedAt") or 0.0)
             res["compactAgeSeconds"] = round(max(0.0, now - c_at), 1) if c_at > 0 else None
+            res["cache"] = cache_metrics
             return res
 
         # Read tail (up to 128 KiB), expanding to 1 MiB if a giant single tool output truncated all usage lines
@@ -1902,6 +2380,7 @@ def read_context_metrics(
                 "latestEntryType": latest_entry_type,
                 "latestEntryAt": round(latest_entry_at, 3),
                 "latestPlannerHasTools": latest_planner_has_tools,
+                "cache": cache_metrics,
             }
         elif not latest_usage:
             result = {
@@ -1920,6 +2399,7 @@ def read_context_metrics(
                 "latestEntryType": latest_entry_type,
                 "latestEntryAt": round(latest_entry_at, 3),
                 "latestPlannerHasTools": latest_planner_has_tools,
+                "cache": cache_metrics,
             }
         else:
             input_tok = int(latest_usage.get("input_tokens") or 0)
@@ -1949,6 +2429,7 @@ def read_context_metrics(
                 "latestEntryType": latest_entry_type,
                 "latestEntryAt": round(latest_entry_at, 3),
                 "latestPlannerHasTools": latest_planner_has_tools,
+                "cache": cache_metrics,
             }
 
         if len(_CONTEXT_METRICS_CACHE) >= _CONTEXT_METRICS_CACHE_MAX:
@@ -1970,6 +2451,7 @@ def read_context_metrics(
             "checkpointStep": 0,
             "checkpointStatus": "",
             "hasStepAfterCheckpoint": False,
+            "cache": _empty_cache_metrics(),
         }
 
 
@@ -2559,7 +3041,13 @@ def build_snapshot(
     raw_state_file = chosen["rawStateFile"]
 
     hook_state = _compute_hook_state_from_record(active_raw, now, lang=lang)
-    context = read_context_metrics(hook_state, config, brain_dir=active_brain_dir)
+    raw_subs_for_cache = raw_state_file.get("subagents") if isinstance(raw_state_file.get("subagents"), dict) else None
+    context = read_context_metrics(
+        hook_state,
+        config,
+        brain_dir=active_brain_dir,
+        raw_subagents=raw_subs_for_cache,
+    )
 
     # Reconcile stale active state against ground-truth transcript.jsonl:
     # If the very last transcript entry is a final PLANNER_RESPONSE with zero tool calls
@@ -2649,7 +3137,13 @@ def build_snapshot(
     selected_model, selected_step, m_dirty = _extract_selected_model_from_transcript(active_tp, model_cache)
     if m_dirty:
         model_cache_dirty = True
-    plan_mode_marker, has_any_plan_sys, latest_planner_step = _detect_transcript_phase(active_tp)
+    (
+        plan_mode_marker,
+        has_any_plan_sys,
+        latest_planner_step,
+        has_planner_after_phase,
+        phase_planner_model,
+    ) = _detect_transcript_phase_details(active_tp)
     active_ann = ann_map.get(active_conv_id)
     ann_pe, ann_title = (
         (active_ann[0], active_ann[1])
@@ -2717,7 +3211,9 @@ def build_snapshot(
         if hook_state["effectiveState"] == "bg_tasks":
             hook_state["actionLabel"] = f"后台 ×{bg_task_count}" if is_zh else f"BG ×{bg_task_count}"
             hook_state["bubble"] = f"{bg_task_count} 个后台任务运行中 ⚙️" if is_zh else f"{bg_task_count} background task(s) running ⚙️"
-        elif hook_state["effectiveState"] in {"idle", "sleepy"}:
+        elif hook_state["effectiveState"] in {"idle", "sleepy"} or (
+            hook_state["effectiveState"] == "celebrate" and bg_finite_count > 0
+        ):
             if bg_finite_count > 0:
                 hook_state["effectiveState"] = "bg_tasks"
                 hook_state["actionLabel"] = f"后台 ×{bg_task_count}" if is_zh else f"BG ×{bg_task_count}"
@@ -2752,10 +3248,33 @@ def build_snapshot(
         hook_model=hook_state.get("modelName", ""),
         active_model=active_model,
         lang=lang,
+        has_planner_after_phase=has_planner_after_phase,
+        phase_planner_model=phase_planner_model,
     )
-    if orch_info["enabled"] and not _is_valid_concrete_model(active_model):
+    if orch_info.get("modelPending") and hook_state["ageSeconds"] > 10.0:
+        orch_info["modelPending"] = False
+    if orch_info["enabled"]:
         role_model = orch_info["plannerModel"] if orch_info["role"] == "commander" else orch_info["executorModel"]
-        if _is_valid_concrete_model(role_model):
+        is_outgoing_handoff = (
+            (
+                hook_state.get("event") in {"PostToolUse", "PostInvocation"}
+                and hook_state.get("rawState") in {"handoff_executor", "handoff_commander"}
+            )
+            or (
+                hook_state.get("event") == "PostToolUse"
+                and hook_state.get("toolName") in {"exit_plan_mode", "enter_plan_mode"}
+            )
+        )
+        entry_role_model = str(
+            (active_raw.get("plannerModel") if orch_info["role"] == "commander" else active_raw.get("executorModel"))
+            or ""
+        )
+        tp_role_fresher = bool(phase_planner_model) and not entry_role_model and role_model == phase_planner_model
+        if _is_valid_concrete_model(role_model) and (
+            not _is_valid_concrete_model(active_model)
+            or is_outgoing_handoff
+            or tp_role_fresher
+        ):
             active_model = role_model
     ctx_model = str(context.get("model") or "")
     quota_model = ctx_model if ctx_model and _model_group_type(ctx_model) == _model_group_type(active_model) else active_model
@@ -2784,7 +3303,11 @@ def build_snapshot(
         s_started = float(item.get("startedAt") or 0.0)
         if hook_ent.get("active") is False and float(hook_ent.get("endedAt") or 0.0) >= s_started:
             continue
-        merged_subs[sid] = dict(item)
+        merged_item = dict(item)
+        hook_m = str(hook_ent.get("modelName") or "").strip()
+        if hook_m:
+            merged_item["hookModel"] = hook_m
+        merged_subs[sid] = merged_item
 
     for sid, hook_ent in raw_subs_dict.items():
         if not (sid and isinstance(hook_ent, dict) and hook_ent.get("active") is True):
@@ -2798,7 +3321,8 @@ def build_snapshot(
                 "conversationId": str(sid),
                 "typeName": str(hook_ent.get("typeName") or ""),
                 "role": str(hook_ent.get("role") or ""),
-                "modelArg": str(hook_ent.get("modelArg") or hook_ent.get("modelName") or ""),
+                "modelArg": str(hook_ent.get("modelArg") or ""),
+                "hookModel": str(hook_ent.get("modelName") or ""),
                 "startedAt": started,
                 "updatedAt": float(hook_ent.get("updatedAt") or started),
             }
@@ -2808,8 +3332,9 @@ def build_snapshot(
         s_type = str(sentry.get("typeName") or "")
         s_role = str(sentry.get("role") or "")
         s_marg = str(sentry.get("modelArg") or "")
+        s_hmod = str(sentry.get("hookModel") or "")
         s_model, s_state, s_label, child_mtime, ch_dirty = _inspect_child_subagent(
-            sid, s_type, s_marg, active_model, sub_cache, lang=lang, brain_dir=active_brain_dir
+            sid, s_type, s_marg, active_model, sub_cache, lang=lang, brain_dir=active_brain_dir, hook_model=s_hmod
         )
         if ch_dirty:
             sub_cache_dirty = True
@@ -2840,7 +3365,7 @@ def build_snapshot(
     if (
         newest_sub_started > 0.0
         and 0.0 <= (now - newest_sub_started) <= 3.0
-        and hook_state["effectiveState"] in {"thinking", "working", "exploring", "idle"}
+        and hook_state["effectiveState"] in {"thinking", "working", "exploring", "idle", "celebrate"}
     ):
         hook_state["effectiveState"] = "summoning"
         hook_state["actionLabel"] = "召唤分身" if is_zh else "Summoning"
@@ -2848,6 +3373,13 @@ def build_snapshot(
         mood = "summoning"
         hook_state["settleState"] = "working"
         hook_state["settleAfterSeconds"] = round(max(0.3, 3.0 - (now - newest_sub_started)), 2)
+    elif sub_candidates and hook_state["effectiveState"] == "celebrate":
+        hook_state["effectiveState"] = "working"
+        hook_state["actionLabel"] = f"分身 ×{len(sub_candidates)}" if is_zh else f"Clones ×{len(sub_candidates)}"
+        bubble = bubbles_map["working"]
+        mood = "working"
+        hook_state["settleState"] = ""
+        hook_state["settleAfterSeconds"] = 0.0
 
     active_subagents = sub_candidates[:8]
     for item in active_subagents:

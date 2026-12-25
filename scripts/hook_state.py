@@ -241,7 +241,7 @@ def _extract_spawned_subagents(payload: dict, parent_id: str, now: float) -> lis
                 "actionLabel": "Drawing" if is_img_gen else (role_str[:10] or "Starting"),
                 "toolName": "",
                 "modelArg": model_arg,
-                "modelName": model_arg,
+                "modelName": "",
             }
         )
     return out
@@ -422,22 +422,8 @@ def main() -> None:
             if event_name == "PreToolUse":
                 tool_count += 1
 
-            history = prev_sess.get("history")
-            if not isinstance(history, list):
-                history = []
-            history.append(
-                {
-                    "ts": round(now, 3),
-                    "state": state,
-                    "event": event_name,
-                    "toolName": tool_name,
-                    "actionLabel": action_label,
-                    "bubble": bubble,
-                }
-            )
-            history = history[-8:]
-
-            model_name = str(payload.get("modelName") or "").strip()[:64] or str(prev_sess.get("modelName") or "")
+            raw_payload_model = str(payload.get("modelName") or "").strip()[:64]
+            model_name = raw_payload_model or str(prev_sess.get("modelName") or "")
 
             ann_pe, ann_title = _read_annotation_plan_execute(conv_id, annotations_dir=ann_dir)
 
@@ -474,20 +460,70 @@ def main() -> None:
                 else:
                     prev_phase = "solo"
             orch_phase = prev_phase
+            prev_state = str(prev_sess.get("state") or "")
+            prev_handoff_at = float(
+                prev_sess.get("handoffAt")
+                or (prev_sess.get("updatedAt") or 0.0 if prev_state in {"handoff_executor", "handoff_commander"} else 0.0)
+            )
+            prev_handoff_pending = bool(prev_sess.get("handoffPendingModel"))
+            handoff_at = prev_handoff_at if (prev_handoff_at > 0.0 and (now - prev_handoff_at) <= 5.0) else 0.0
+            handoff_pending_model = prev_handoff_pending if handoff_at > 0.0 else False
+
+            planner_model = str(prev_sess.get("plannerModel") or "")
+            executor_model = str(prev_sess.get("executorModel") or "")
+
+            is_exit_handoff = event_name == "PostToolUse" and raw_tool_name == "exit_plan_mode" and not payload.get("error")
+            is_enter_handoff = event_name == "PostToolUse" and raw_tool_name == "enter_plan_mode" and not payload.get("error")
+            is_trailing_handoff_post_inv = (
+                event_name == "PostInvocation"
+                and prev_state in {"handoff_executor", "handoff_commander"}
+                and str(prev_sess.get("event") or "") == "PostToolUse"
+                and str(prev_sess.get("toolName") or "") in {"exit_plan_mode", "enter_plan_mode"}
+                and prev_handoff_at > 0.0
+                and (now - prev_handoff_at) <= 3.0
+                and state != "error"
+            )
+            is_immediate_handoff_pre_inv = (
+                event_name == "PreInvocation"
+                and prev_state in {"handoff_executor", "handoff_commander"}
+                and prev_handoff_at > 0.0
+                and (now - prev_handoff_at) <= 2.5
+                and state not in {"error", "compacting"}
+            )
+
             if event_name == "SessionStart":
                 orch_phase = "commander" if orch_enabled else "solo"
-            elif event_name == "PostToolUse" and raw_tool_name == "exit_plan_mode" and not payload.get("error"):
+                handoff_at = 0.0
+                handoff_pending_model = False
+            elif is_exit_handoff:
                 orch_phase = "executor"
                 orch_enabled = True
                 state = "handoff_executor"
                 bubble = "Handing off to Executor ⚡"
                 action_label = "To Executor"
-            elif event_name == "PostToolUse" and raw_tool_name == "enter_plan_mode" and not payload.get("error"):
+                handoff_at = now
+                # exit_plan_mode was executed by Commander — record as plannerModel, never pollute executorModel!
+                if model_name:
+                    planner_model = model_name
+                handoff_pending_model = not bool(executor_model)
+            elif is_enter_handoff:
                 orch_phase = "commander"
                 orch_enabled = True
                 state = "handoff_commander"
                 bubble = "Handing off to Commander 🎖️"
                 action_label = "To Commander"
+                handoff_at = now
+                # enter_plan_mode was executed by Executor — record as executorModel, never pollute plannerModel!
+                if model_name:
+                    executor_model = model_name
+                handoff_pending_model = not bool(planner_model)
+            elif is_trailing_handoff_post_inv:
+                # Trailing PostInvocation (~55ms after exit/enter_plan_mode) closes the outgoing turn:
+                # preserve the handoff state & avoid writing the outgoing turn's model into the new role.
+                state = prev_state
+                bubble = str(prev_sess.get("bubble") or bubble)
+                action_label = str(prev_sess.get("actionLabel") or action_label)
+                tool_name = str(prev_sess.get("toolName") or tool_name)
             elif event_name == "PreInvocation":
                 tp_pm = _scan_transcript_plan_mode(transcript_path)
                 if orch_enabled:
@@ -499,15 +535,54 @@ def main() -> None:
                         orch_phase = "commander"
                 else:
                     orch_phase = "solo"
+                if is_immediate_handoff_pre_inv:
+                    state = prev_state
+                    bubble = str(prev_sess.get("bubble") or bubble)
+                    action_label = str(prev_sess.get("actionLabel") or action_label)
+                if raw_payload_model:
+                    if orch_phase == "commander":
+                        if not (handoff_pending_model and raw_payload_model == executor_model and not planner_model):
+                            planner_model = raw_payload_model
+                            handoff_pending_model = False
+                    elif orch_phase == "executor":
+                        if not (handoff_pending_model and raw_payload_model == planner_model and not executor_model):
+                            executor_model = raw_payload_model
+                            handoff_pending_model = False
             elif not orch_enabled:
                 orch_phase = "solo"
+                handoff_at = 0.0
+                handoff_pending_model = False
+            else:
+                if event_name == "Stop":
+                    handoff_at = 0.0
+                    handoff_pending_model = False
+                elif event_name in {"PreToolUse", "PostToolUse"}:
+                    handoff_pending_model = False
+                if raw_payload_model:
+                    if orch_phase == "commander":
+                        planner_model = raw_payload_model
+                    elif orch_phase == "executor":
+                        executor_model = raw_payload_model
+                elif not handoff_pending_model and model_name:
+                    if orch_phase == "commander" and not planner_model:
+                        planner_model = model_name
+                    elif orch_phase == "executor" and not executor_model:
+                        executor_model = model_name
 
-            planner_model = str(prev_sess.get("plannerModel") or "")
-            executor_model = str(prev_sess.get("executorModel") or "")
-            if orch_phase == "commander" and model_name:
-                planner_model = model_name
-            elif orch_phase == "executor" and model_name:
-                executor_model = model_name
+            history = prev_sess.get("history")
+            if not isinstance(history, list):
+                history = []
+            history.append(
+                {
+                    "ts": round(now, 3),
+                    "state": state,
+                    "event": event_name,
+                    "toolName": tool_name,
+                    "actionLabel": action_label,
+                    "bubble": bubble,
+                }
+            )
+            history = history[-8:]
 
             # Latch concrete work state per session so concurrent windows never overwrite each other
             last_work_state = str(prev_sess.get("lastWorkState") or "")
@@ -640,6 +715,8 @@ def main() -> None:
                 "orchestratorPhase": orch_phase,
                 "plannerModel": planner_model,
                 "executorModel": executor_model,
+                "handoffAt": round(handoff_at, 3),
+                "handoffPendingModel": bool(handoff_pending_model),
                 "conversationId": conv_id,
                 "rootConversationId": root_id or conv_id,
                 "workspaceName": ws_label,

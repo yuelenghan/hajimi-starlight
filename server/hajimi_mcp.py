@@ -83,21 +83,41 @@ def open_hajimi_stage(previewState: str | None = None) -> types.CallToolResult:
         preview_state=previewState,
     )
     ctx = snap.get("context") or {}
+    cache = ctx.get("cache") or {}
     five = (snap.get("quota") or {}).get("fiveHour") or {}
     wk = (snap.get("quota") or {}).get("weekly") or {}
     ctx_str = f"{round(ctx['usedRatio'] * 100)}%" if ctx.get("available") else "--"
+    if cache.get("available"):
+        by_model = cache.get("byModel") if isinstance(cache.get("byModel"), list) else []
+        zh_parts: list[str] = []
+        en_parts: list[str] = []
+        if cache.get("latestAvailable"):
+            zh_parts.append(f"上次 {cache['latestHitPercent']}%")
+            en_parts.append(f"last {cache['latestHitPercent']}%")
+        if by_model:
+            zh_models = "、".join(f"{m['model']} {m['sessionHitPercent']}%" for m in by_model[:6] if m.get("model"))
+            en_models = ", ".join(f"{m['model']} {m['sessionHitPercent']}%" for m in by_model[:6] if m.get("model"))
+            if zh_models:
+                zh_parts.append(zh_models)
+            if en_models:
+                en_parts.append(en_models)
+        cache_zh = f"{cache['sessionHitPercent']}%（{'；'.join(zh_parts)}）" if zh_parts else f"{cache['sessionHitPercent']}%"
+        cache_en = f"{cache['sessionHitPercent']}% ({'; '.join(en_parts)})" if en_parts else f"{cache['sessionHitPercent']}%"
+    else:
+        cache_zh = "--"
+        cache_en = "--"
     h5_str = f"{five['remainingPercent']}%" if five.get("available") else "--"
     wk_str = f"{wk['remainingPercent']}%" if wk.get("available") else "--"
     lang = str((snap.get("profile") or {}).get("lang") or "en")
     if lang == "zh":
         summary = (
             f"哈基米星夜已打开。状态：{snap['mood']}（{snap['bubble']}）；"
-            f"上下文已用 {ctx_str}，5h 配额剩 {h5_str}，周配额剩 {wk_str}。"
+            f"上下文已用 {ctx_str}，缓存命中 {cache_zh}，5h 配额剩 {h5_str}，周配额剩 {wk_str}。"
         )
     else:
         summary = (
             f"Hajimi Starlight opened. State: {snap['mood']} ({snap['bubble']}); "
-            f"Context used {ctx_str}, 5h quota {h5_str} left, weekly quota {wk_str} left."
+            f"Context used {ctx_str}, cache hit {cache_en}, 5h quota {h5_str} left, weekly quota {wk_str} left."
         )
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=summary)],

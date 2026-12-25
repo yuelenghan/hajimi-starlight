@@ -175,6 +175,8 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private let panelSize = NSSize(width: 364, height: 980)
     private let petBottomPadDelta: CGFloat = 380
     private var hitRects: [HitRect] = []
+    private var cacheHoverRects: [HitRect] = []
+    private var hoveredCacheZone: String = ""
     private var cachedWindowFrame: NSRect = .zero
     private var cachedHitBoundsInScreen: NSRect = .zero
     private var lastGlobalMoveCheckAt: CFAbsoluteTime = 0
@@ -857,8 +859,10 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         let sf = screen.frame
         let vf = screen.visibleFrame
         let petTop = w.frame.minY + ins.top
+        let petBottom = w.frame.minY + ins.bottom
         let cardBelow = (petTop + 405) > vf.maxY
         let bubbleBelow = !isCollapsed && ((petTop + 48) > vf.maxY)
+        let tipAbove = !isCollapsed && ((petBottom - sf.minY) < 220)
         var shiftX: CGFloat = 0
         if w.frame.minX + 298 > sf.maxX - 8 {
             shiftX = (sf.maxX - 8) - (w.frame.minX + 298)
@@ -866,12 +870,13 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             shiftX = (sf.minX + 8) - (w.frame.minX + 66)
         }
         let shiftInt = Int(round(shiftX))
-        let sig = "\(cardBelow)|\(bubbleBelow)|\(shiftInt)"
+        let sig = "\(cardBelow)|\(bubbleBelow)|\(shiftInt)|\(tipAbove)"
         if force || sig != lastEdgeSig {
             lastEdgeSig = sig
             let cb = cardBelow ? "true" : "false"
             let bb = bubbleBelow ? "true" : "false"
-            webView.evaluateJavaScript("window.__HAJIMI_SET_EDGE_LAYOUT__ && window.__HAJIMI_SET_EDGE_LAYOUT__(\(cb), \(bb), \(shiftInt));", completionHandler: nil)
+            let ta = tipAbove ? "true" : "false"
+            webView.evaluateJavaScript("window.__HAJIMI_SET_EDGE_LAYOUT__ && window.__HAJIMI_SET_EDGE_LAYOUT__(\(cb), \(bb), \(shiftInt), \(ta));", completionHandler: nil)
         }
     }
 
@@ -979,13 +984,16 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         guard wf.contains(mouseScreen) else { return nil }
         let localX = mouseScreen.x - wf.origin.x
         let localY = wf.height - (mouseScreen.y - wf.origin.y)
-        // Strict z-priority so open cards & the 4-point star hub stay clickable over the pet body
-        let priority = ["card", "buddy", "actor", "perch", "orb", "clone"]
-        for wanted in priority {
-            for r in hitRects where r.kind == wanted {
-                if localX >= r.x - 6 && localX <= r.x + r.w + 6 &&
-                   localY >= r.y - 6 && localY <= r.y + r.h + 6 {
-                    return r.kind
+        // Strict z-priority matching CSS stacking order (card > buddy > perch[z6] > actor[z3] > orb > clone).
+        // Two-pass test (exact bounds first, then +6pt forgiving halo) ensures no element's halo steals an exact hit.
+        let priority = ["card", "buddy", "perch", "actor", "orb", "clone"]
+        for pad in [CGFloat(0), CGFloat(6)] {
+            for wanted in priority {
+                for r in hitRects where r.kind == wanted {
+                    if localX >= r.x - pad && localX <= r.x + r.w + pad &&
+                       localY >= r.y - pad && localY <= r.y + r.h + pad {
+                        return r.kind
+                    }
                 }
             }
         }
@@ -1001,6 +1009,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func beginDrag(at mouseScreen: NSPoint) {
+        setCacheHoverZone("")
         mouseDownActive = true
         isDragging = false
         mouseDownScreen = mouseScreen
@@ -1011,7 +1020,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         guard mouseDownActive else { return false }
         let dx = mouseScreen.x - mouseDownScreen.x
         let dy = mouseScreen.y - mouseDownScreen.y
-        if !isDragging && hypot(dx, dy) > 3.0 {
+        if !isDragging && hypot(dx, dy) > 5.0 {
             isDragging = true
             webView.evaluateJavaScript("window.__HAJIMI_SET_DRAGGING__ && window.__HAJIMI_SET_DRAGGING__(true);", completionHandler: nil)
         }
@@ -1036,13 +1045,46 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         return wasDragging
     }
 
+    private func setCacheHoverZone(_ zone: String) {
+        guard hoveredCacheZone != zone else { return }
+        hoveredCacheZone = zone
+        webView.evaluateJavaScript("window.__HAJIMI_SET_CACHE_HOVER__ && window.__HAJIMI_SET_CACHE_HOVER__('\(zone)');", completionHandler: nil)
+    }
+
+    private func updateCacheHover(at mouseScreen: NSPoint) {
+        guard window.isVisible, !userHidden, !isDragging, !mouseDownActive, !isCollapsed else {
+            setCacheHoverZone("")
+            return
+        }
+        let wf = cachedWindowFrame.width > 0 ? cachedWindowFrame : window.frame
+        guard wf.contains(mouseScreen) else {
+            setCacheHoverZone("")
+            return
+        }
+        let localX = mouseScreen.x - wf.origin.x
+        let localY = wf.height - (mouseScreen.y - wf.origin.y)
+        let wantedKind = isCardOpen ? "card" : "perch"
+        for r in cacheHoverRects where r.kind == wantedKind {
+            if localX >= r.x && localX <= r.x + r.w &&
+               localY >= r.y && localY <= r.y + r.h {
+                setCacheHoverZone(wantedKind)
+                return
+            }
+        }
+        setCacheHoverZone("")
+    }
+
     private func updateMousePassthrough(at mouseScreen: NSPoint) {
-        guard window.isVisible, !isDragging, !mouseDownActive else { return }
+        guard window.isVisible, !isDragging, !mouseDownActive else {
+            setCacheHoverZone("")
+            return
+        }
         let wf = cachedWindowFrame.width > 0 ? cachedWindowFrame : window.frame
         if !wf.contains(mouseScreen) {
             if !window.ignoresMouseEvents {
                 window.ignoresMouseEvents = true
             }
+            setCacheHoverZone("")
             return
         }
         let shouldIgnore = (cachedHitBoundsInScreen.width > 0 && !cachedHitBoundsInScreen.contains(mouseScreen))
@@ -1050,6 +1092,20 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             : !isPointInHitRects(mouseScreen)
         if window.ignoresMouseEvents != shouldIgnore {
             window.ignoresMouseEvents = shouldIgnore
+        }
+        updateCacheHover(at: mouseScreen)
+    }
+
+    private func handleClickRelease(hadMouseDown: Bool, downKind: String?, clickCount: Int) {
+        if hadMouseDown && downKind == "orb" && clickCount == 1 {
+            self.toggleCollapse()
+        } else if hadMouseDown && downKind == "perch" && clickCount == 1 {
+            self.pendingSingleClick?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.webView.evaluateJavaScript("window.__HAJIMI_TOGGLE_CARD__ && window.__HAJIMI_TOGGLE_CARD__();", completionHandler: nil)
+            }
+            self.pendingSingleClick = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
         }
     }
 
@@ -1100,16 +1156,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 if self.endDrag() {
                     return nil
                 }
-                if hadMouseDown && downKind == "orb" && event.clickCount == 1 {
-                    self.toggleCollapse()
-                } else if hadMouseDown && downKind == "perch" && event.clickCount == 1 {
-                    self.pendingSingleClick?.cancel()
-                    let work = DispatchWorkItem { [weak self] in
-                        self?.webView.evaluateJavaScript("window.__HAJIMI_TOGGLE_CARD__ && window.__HAJIMI_TOGGLE_CARD__();", completionHandler: nil)
-                    }
-                    self.pendingSingleClick = work
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
-                }
+                self.handleClickRelease(hadMouseDown: hadMouseDown, downKind: downKind, clickCount: event.clickCount)
                 return event
             default:
                 return event
@@ -1130,7 +1177,10 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 self.updateMousePassthrough(at: loc)
             case .leftMouseUp:
                 if self.mouseDownActive {
-                    _ = self.endDrag()
+                    let downKind = self.lastMouseDownKind
+                    if !self.endDrag() {
+                        self.handleClickRelease(hadMouseDown: true, downKind: downKind, clickCount: event.clickCount)
+                    }
                     return
                 }
                 self.updateMousePassthrough(at: loc)
@@ -1168,13 +1218,20 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             case .leftMouseDown:
                 if self.window.isVisible && !self.isPointInHitRects(loc) {
                     self.isCardOpen = false
+                    self.setCacheHoverZone("")
                     self.webView.evaluateJavaScript("window.__HAJIMI_CLOSE_OVERLAYS__ && window.__HAJIMI_CLOSE_OVERLAYS__();", completionHandler: nil)
                 } else if self.window.isVisible && self.window.ignoresMouseEvents,
                           let kind = self.hitRectKind(loc) {
-                    // Immediate grab support if pointer was stationary over pet before mouse / 3-finger drag started
+                    // Immediate grab/click support if pointer was stationary or moved quickly before ignoresMouseEvents flipped
                     self.window.ignoresMouseEvents = false
                     self.lastMouseDownKind = kind
-                    if self.isDraggableKind(kind) {
+                    if kind == "perch" && event.clickCount == 2 {
+                        self.pendingSingleClick?.cancel()
+                        self.pendingSingleClick = nil
+                        self.mouseDownActive = false
+                        self.isDragging = false
+                        self.toggleCollapse()
+                    } else if self.isDraggableKind(kind) {
                         self.beginDrag(at: loc)
                     }
                 }
@@ -1186,8 +1243,12 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     }
                     return
                 }
-                guard !self.userHidden, self.window.isVisible else { return }
+                guard !self.userHidden, self.window.isVisible else {
+                    self.setCacheHoverZone("")
+                    return
+                }
                 if self.window.ignoresMouseEvents && !self.cachedHitBoundsInScreen.contains(loc) {
+                    self.setCacheHoverZone("")
                     return
                 }
                 if self.window.ignoresMouseEvents {
@@ -1748,6 +1809,21 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 }
             }
             self.hitRects = next
+            if let rawCacheRects = body["cacheHoverRects"] as? [[String: Any]] {
+                var nextCache: [HitRect] = []
+                for r in rawCacheRects {
+                    if let x = r["x"] as? Double,
+                       let y = r["y"] as? Double,
+                       let w = r["w"] as? Double,
+                       let h = r["h"] as? Double,
+                       let kind = r["kind"] as? String {
+                        nextCache.append(HitRect(x: CGFloat(x), y: CGFloat(y), w: CGFloat(w), h: CGFloat(h), kind: kind))
+                    }
+                }
+                self.cacheHoverRects = nextCache
+            } else {
+                self.cacheHoverRects = []
+            }
             self.recomputeCachedHitGeometry()
             self.isCardOpen = next.contains { $0.kind == "card" }
             self.updateMousePassthrough(at: NSEvent.mouseLocation)
@@ -1772,6 +1848,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             persistInteraction(action)
         } else if type == "closeOverlays" {
             self.isCardOpen = false
+            self.setCacheHoverZone("")
             self.webView.evaluateJavaScript("window.__HAJIMI_CLOSE_OVERLAYS__ && window.__HAJIMI_CLOSE_OVERLAYS__();", completionHandler: nil)
         } else if type == "collapsedChanged" {
             self.isCollapsed = (body["collapsed"] as? Bool) ?? false
@@ -2376,11 +2453,23 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 ]
                 self.recomputeCachedHitGeometry()
                 let actorOnlyPt = NSPoint(x: wf.origin.x + 124, y: wf.origin.y + (wf.height - 460))
+                let actorJustAbovePerchPt = NSPoint(x: wf.origin.x + 182, y: wf.origin.y + (wf.height - 516))
+                let perchUpperOverlapPt = NSPoint(x: wf.origin.x + 182, y: wf.origin.y + (wf.height - 524))
+                let perchMidPt = NSPoint(x: wf.origin.x + 182, y: wf.origin.y + (wf.height - 532))
                 let overlapCardPt = NSPoint(x: wf.origin.x + 180, y: wf.origin.y + (wf.height - 440))
                 let kActor = self.hitRectKind(actorOnlyPt)
+                let kActorAbove = self.hitRectKind(actorJustAbovePerchPt)
+                let kPerchOverlap = self.hitRectKind(perchUpperOverlapPt)
+                let kPerchMid = self.hitRectKind(perchMidPt)
                 let kCard = self.hitRectKind(overlapCardPt)
-                guard kActor == "actor", self.isDraggableKind("actor"), kCard == "card", !self.isDraggableKind("card") else {
-                    fputs("DRAG_TEST_FAIL hit_priority kActor=\(String(describing: kActor)) kCard=\(String(describing: kCard))\n", stderr)
+                guard kActor == "actor",
+                      kActorAbove == "actor",
+                      kPerchOverlap == "perch",
+                      kPerchMid == "perch",
+                      self.isDraggableKind("actor"),
+                      kCard == "card",
+                      !self.isDraggableKind("card") else {
+                    fputs("DRAG_TEST_FAIL hit_priority kActor=\(String(describing: kActor)) kActorAbove=\(String(describing: kActorAbove)) kPerchOverlap=\(String(describing: kPerchOverlap)) kPerchMid=\(String(describing: kPerchMid)) kCard=\(String(describing: kCard))\n", stderr)
                     exit(1)
                 }
                 print("DRAG_BOUNDS_TEST_OK top=\(Int(petTop))/\(Int(expTop)) right=\(Int(petRight))/\(Int(expRight)) left=\(Int(petLeft))/\(Int(expLeft)) bottom=\(Int(petBottom))/\(Int(expBottom)) mid=(\(Int(cur.x)),\(Int(cur.y))) CLONE_BOUNDS_OK ACTOR_DRAG_OK")

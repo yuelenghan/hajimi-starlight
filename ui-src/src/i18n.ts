@@ -2165,6 +2165,29 @@ export const UI_STRINGS: Record<Lang, {
   closeLabel: string;
   closeTitle: string;
   contextLabel: string;
+  cacheLabel: string;
+  cacheShort: string;
+  cacheLastPrefix: string;
+  cacheSessionLabel: string;
+  cacheLatestLabel: string;
+  cacheTipTitle: string;
+  cacheWaiting: string;
+  cachePending: string;
+  cacheCallsFmt: (n: number) => string;
+  cacheSubagentsFmt: (n: number) => string;
+  cacheModelsFmt: (n: number) => string;
+  cacheModelCallsShortFmt: (n: number) => string;
+  cacheByModelTitle: string;
+  cacheTooltipFmt: (
+    sessPct: number,
+    sessCached: string,
+    sessTotal: string,
+    turns: number,
+    lastAvail: boolean,
+    lastPct: number,
+    lastCached: string,
+    lastTotal: string,
+  ) => string;
   noData: string;
   autoBtn: string;
   autoModelTitle: string;
@@ -2238,6 +2261,22 @@ export const UI_STRINGS: Record<Lang, {
     closeLabel: 'Close details',
     closeTitle: 'Close',
     contextLabel: 'Context',
+    cacheLabel: 'Cache',
+    cacheShort: 'Hit',
+    cacheLastPrefix: 'Last',
+    cacheSessionLabel: 'Session',
+    cacheLatestLabel: 'Last call',
+    cacheTipTitle: 'Cache Hit',
+    cacheWaiting: 'Waiting for session data',
+    cachePending: 'Pending next call',
+    cacheCallsFmt: (n) => `${n} ${n === 1 ? 'call' : 'calls'}`,
+    cacheSubagentsFmt: (n) => `+${n} sub`,
+    cacheModelsFmt: (n) => `${n} ${n === 1 ? 'model' : 'models'}`,
+    cacheModelCallsShortFmt: (n) => `${n}×`,
+    cacheByModelTitle: 'By Model',
+    cacheTooltipFmt: (sessPct, sessCached, sessTotal, turns, lastAvail, lastPct, lastCached, lastTotal) =>
+      `Cache Hit · Session ${sessPct}% (${sessCached} / ${sessTotal}, ${turns} ${turns === 1 ? 'call' : 'calls'})`
+      + (lastAvail ? ` · Last call ${lastPct}% (${lastCached} / ${lastTotal})` : ' · Last call pending'),
     noData: 'No data',
     autoBtn: 'Auto',
     autoModelTitle: 'Follow active model automatically',
@@ -2319,6 +2358,22 @@ export const UI_STRINGS: Record<Lang, {
     closeLabel: '收起详情',
     closeTitle: '关闭',
     contextLabel: '上下文',
+    cacheLabel: '缓存',
+    cacheShort: '缓',
+    cacheLastPrefix: '上次',
+    cacheSessionLabel: '会话累计',
+    cacheLatestLabel: '上次请求',
+    cacheTipTitle: '缓存命中',
+    cacheWaiting: '等待会话数据',
+    cachePending: '待下次请求',
+    cacheCallsFmt: (n) => `共 ${n} 次`,
+    cacheSubagentsFmt: (n) => `含 ${n} 子代理`,
+    cacheModelsFmt: (n) => `${n} 模型`,
+    cacheModelCallsShortFmt: (n) => `${n}次`,
+    cacheByModelTitle: '按模型明细',
+    cacheTooltipFmt: (sessPct, sessCached, sessTotal, turns, lastAvail, lastPct, lastCached, lastTotal) =>
+      `缓存命中 · 会话累计 ${sessPct}%（${sessCached} / ${sessTotal}，共 ${turns} 次请求）`
+      + (lastAvail ? ` · 上次请求 ${lastPct}%（${lastCached} / ${lastTotal}）` : ' · 上次请求待生成'),
     noData: '暂无数据',
     autoBtn: '自动',
     autoModelTitle: '随当前模型自动切换',
@@ -2408,6 +2463,7 @@ export const STAGE_I18N: Record<Lang, {
   bgPreviewBtn: string;
   wardrobeTitle: string;
   kpiContext: string;
+  kpiCache: string;
   kpiFiveHour: string;
   kpiWeekly: string;
   kpiAffection: string;
@@ -2442,6 +2498,7 @@ export const STAGE_I18N: Record<Lang, {
     bgPreviewBtn: '⚙ ×3 BG',
     wardrobeTitle: 'Wardrobe · Commander & Festival Outfits',
     kpiContext: 'Context',
+    kpiCache: 'Cache Hit',
     kpiFiveHour: '5h Quota',
     kpiWeekly: 'Weekly Quota',
     kpiAffection: 'Affection',
@@ -2511,6 +2568,7 @@ export const STAGE_I18N: Record<Lang, {
     bgPreviewBtn: '⚙ 后台×3 预览',
     wardrobeTitle: '星夜衣橱 · 指挥官与节日自动换装',
     kpiContext: '上下文',
+    kpiCache: '缓存命中',
     kpiFiveHour: '5h 配额',
     kpiWeekly: '周配额',
     kpiAffection: '好感度',

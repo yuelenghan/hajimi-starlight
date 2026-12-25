@@ -8,6 +8,7 @@ import {
   computeOutfitHandoffState,
   drawHandoffCharacter,
   drawHandoffParticleLayer,
+  type HandoffFramePlan,
   type HandoffPersonaId,
 } from './handoffFx';
 import {
@@ -202,6 +203,56 @@ export interface BackgroundTaskItem {
   createdAt?: number;
 }
 
+export interface CacheModelMetric {
+  model: string;
+  personaId?: PersonaId | string;
+  sessionHitRatio: number;
+  sessionHitPercent: number;
+  sessionCacheReadTokens: number;
+  sessionTotalInputTokens: number;
+  turnCount: number;
+  latestHitRatio: number;
+  latestHitPercent: number;
+  latestCacheReadTokens: number;
+  latestTotalInputTokens: number;
+}
+
+export interface CacheMetrics {
+  available: boolean;
+  sessionHitRatio: number;
+  sessionHitPercent: number;
+  sessionCacheReadTokens: number;
+  sessionTotalInputTokens: number;
+  turnCount: number;
+  latestAvailable: boolean;
+  latestHitRatio: number;
+  latestHitPercent: number;
+  latestCacheReadTokens: number;
+  latestTotalInputTokens: number;
+  latestModel?: string;
+  subagentCount?: number;
+  byModel?: CacheModelMetric[];
+}
+
+export type CacheHealthTier = 'none' | 'mint' | 'warn' | 'low';
+
+export function cacheRateTier(ratio: number, turnCount: number, isLatest = false): '' | 'warn' | 'low' {
+  if (turnCount >= 2 && (isLatest ? Math.round(ratio * 100) === 0 : ratio < 0.2)) return 'low';
+  if (ratio < 0.5) return 'warn';
+  return '';
+}
+
+export function resolveCacheHealth(cache?: CacheMetrics | null): CacheHealthTier {
+  if (!cache?.available) return 'none';
+  if (cache.turnCount >= 2 && ((cache.latestAvailable && cache.latestHitPercent === 0) || cache.sessionHitRatio < 0.2)) {
+    return 'low';
+  }
+  if (cache.sessionHitRatio < 0.5 || (cache.latestAvailable && cache.latestHitRatio < 0.5)) {
+    return 'warn';
+  }
+  return 'mint';
+}
+
 export interface TelemetrySnapshot {
   state: string;
   effectiveState: string;
@@ -219,6 +270,7 @@ export interface TelemetrySnapshot {
     roleLabel: string;
     plannerModel?: string;
     executorModel?: string;
+    modelPending?: boolean;
   };
   personaId?: PersonaId;
   persona?: { id: string; name: string; subtitle: string; accent: string; accent2: string };
@@ -248,11 +300,15 @@ export interface TelemetrySnapshot {
   context: {
     available: boolean;
     usedTokens: number;
+    inputTokens?: number;
+    cacheReadTokens?: number;
+    outputTokens?: number;
     limitTokens: number;
     usedRatio: number;
     model: string;
     source: string;
     isReferenceLimit: boolean;
+    cache?: CacheMetrics;
   };
   quota: {
     available: boolean;
@@ -1895,18 +1951,24 @@ export const PET_SHARED_CSS = `
     border: 1px solid var(--p-border);
     box-shadow: 0 8px 20px rgba(6, 7, 18, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.10);
     display: grid;
-    grid-template-columns: 1fr 1px 1fr;
+    grid-template-columns: 1fr 1px 1fr 1px 1fr;
     align-items: center;
     overflow: visible;
     z-index: 6;
     cursor: pointer;
     pointer-events: auto;
-    transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.16s ease;
+    transform: translateZ(0);
+    backface-visibility: hidden;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
   }
-  .perch:hover {
+  .perch:hover,
+  .pet-stage.cache-hover-perch .perch {
     border-color: color-mix(in srgb, var(--p-accent) 72%, #FFFFFF 22%);
     box-shadow: 0 10px 22px rgba(6, 7, 18, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-    transform: translateY(-0.5px);
+  }
+  .pet-stage.cache-hover-perch:not(.show-card) .perch,
+  .pet-stage:not(.native-host):not(.show-card) .perch:has(#perchCacheCell:hover) {
+    z-index: 40;
   }
   .pet-stage.is-dragging .perch {
     cursor: grabbing;
@@ -1956,43 +2018,289 @@ export const PET_SHARED_CSS = `
   .q-cell {
     position: relative;
     height: 100%;
+    min-width: 0;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
-    padding: 0 8px;
-    font-size: 10.5px;
+    gap: 2.5px;
+    padding: 0 3px;
+    font-size: 10px;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
     color: #E8EAF6;
   }
   .pet-stage[data-theme="light"] .q-cell { color: #1E2242; }
   .q-dot {
-    width: 5.5px;
-    height: 5.5px;
+    width: 4.5px;
+    height: 4.5px;
     border-radius: 50%;
     flex-shrink: 0;
   }
   .q-dot.gold { background: #F6C177; box-shadow: 0 0 6px rgba(246, 193, 119, 0.7); }
   .q-dot.blue { background: #60A5FA; box-shadow: 0 0 6px rgba(96, 165, 250, 0.7); }
+  .q-dot.mint { background: #34D399; box-shadow: 0 0 6px rgba(52, 211, 153, 0.72); }
+  .q-dot.warn { background: #F6C177; box-shadow: 0 0 6px rgba(246, 193, 119, 0.75); }
+  .q-dot.dim  { background: #64748B; opacity: 0.55; }
   .q-dot.low  { background: #FB7185; box-shadow: 0 0 8px rgba(251, 113, 133, 0.9); }
-  .q-lbl { color: #949CC2; font-size: 9.5px; font-weight: 500; }
+  .q-lbl { color: #949CC2; font-size: 8.5px; font-weight: 500; }
   .pet-stage[data-theme="light"] .q-lbl { color: #64748B; }
-  .q-num { font-weight: 700; font-size: 11px; }
+  .q-num { font-weight: 700; font-size: 10px; letter-spacing: -0.2px; }
   .q-num.low { color: #FB7185; }
+  .pet-stage[data-theme="light"] .q-num.low { color: #E11D48; }
   .q-meter {
     position: absolute;
-    left: 6px; right: 6px; bottom: 2px;
+    left: 5px; right: 5px; bottom: 2px;
     height: 2px;
     border-radius: 999px;
     background: rgba(148, 156, 194, 0.14);
     overflow: hidden;
   }
+  .q-meter.q-meter-cache {
+    overflow: visible;
+  }
+  .q-cell:first-child .q-meter { left: 9px; }
+  .q-cell:last-child .q-meter { right: 9px; }
+
+  /* Custom frosted cache-hit hover popovers (work in macOS NonActivatingPanel & Stage WebView) */
+  .cache-tip {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border-radius: 10px;
+    background: linear-gradient(180deg, rgba(24, 27, 52, 0.98), rgba(16, 18, 36, 0.99));
+    border: 1px solid rgba(52, 211, 153, 0.44);
+    box-shadow: 0 12px 26px rgba(6, 7, 18, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    color: #E8EAF6;
+    font-size: 9.2px;
+    line-height: 1.38;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+    transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 45;
+  }
+  .pet-stage[data-theme="light"] .cache-tip {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.99), rgba(245, 247, 255, 0.98));
+    border-color: rgba(5, 150, 105, 0.34);
+    box-shadow: 0 10px 24px rgba(60, 65, 110, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    color: #1E2242;
+  }
+  .cache-tip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-weight: 700;
+    font-size: 9.2px;
+    padding-bottom: 3px;
+    margin-bottom: 3px;
+    border-bottom: 1px solid rgba(167, 155, 255, 0.18);
+  }
+  .pet-stage[data-theme="light"] .cache-tip-head { border-bottom-color: rgba(109, 92, 231, 0.14); }
+  .cache-tip-calls { font-weight: 500; color: #949CC2; font-size: 8.6px; }
+  .pet-stage[data-theme="light"] .cache-tip-calls { color: #64748B; }
+  .cache-tip-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 0;
+  }
+  .cache-tip-k { color: #949CC2; font-size: 8.8px; }
+  .pet-stage[data-theme="light"] .cache-tip-k { color: #64748B; }
+  .cache-tip-tok { text-align: right; color: #CBD5E1; font-size: 8.8px; }
+  .pet-stage[data-theme="light"] .cache-tip-tok { color: #334155; }
+  .cache-tip-pct { font-weight: 700; text-align: right; min-width: 26px; color: #6EE7B7; }
+  .cache-tip-pct.warn { color: #F6C177; }
+  .cache-tip-pct.low { color: #FB7185; }
+  .cache-tip-pct.dim { color: #949CC2; font-weight: 500; }
+  .pet-stage[data-theme="light"] .cache-tip-pct { color: #059669; }
+  .pet-stage[data-theme="light"] .cache-tip-pct.warn { color: #B45309; }
+  .pet-stage[data-theme="light"] .cache-tip-pct.low { color: #E11D48; }
+  .pet-stage[data-theme="light"] .cache-tip-pct.dim { color: #64748B; }
+  .cache-tip-empty { color: #949CC2; font-size: 8.8px; padding: 1px 0; }
+  .pet-stage[data-theme="light"] .cache-tip-empty { color: #64748B; }
+  .cache-tip-models {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid rgba(167, 155, 255, 0.16);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 152px;
+    overflow-y: auto;
+  }
+  .pet-stage[data-theme="light"] .cache-tip-models { border-top-color: rgba(109, 92, 231, 0.14); }
+  .cache-tip-m { display: flex; flex-direction: column; gap: 1px; }
+  .cache-tip-m-top {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px;
+  }
+  .cache-tip-m-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    box-shadow: 0 0 0 0.5px rgba(148, 156, 194, 0.45);
+  }
+  .cache-tip-m-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8.2px;
+    font-weight: 600;
+    letter-spacing: -0.2px;
+    color: #E8EAF6;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pet-stage[data-theme="light"] .cache-tip-m-id { color: #1E2242; }
+  .cache-tip-m-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-left: 9px;
+    font-size: 7.9px;
+    color: #949CC2;
+  }
+  .pet-stage[data-theme="light"] .cache-tip-m-sub { color: #64748B; }
+  .cache-tip-m-last { font-weight: 600; color: #6EE7B7; }
+  .cache-tip-m-last.warn { color: #F6C177; }
+  .cache-tip-m-last.low { color: #FB7185; }
+  .pet-stage[data-theme="light"] .cache-tip-m-last { color: #059669; }
+  .pet-stage[data-theme="light"] .cache-tip-m-last.warn { color: #B45309; }
+  .pet-stage[data-theme="light"] .cache-tip-m-last.low { color: #E11D48; }
+
+  .perch-cache-tip {
+    right: -21px;
+    top: calc(100% + 7px);
+    bottom: auto;
+    width: 232px;
+    transform: translateX(var(--card-shift-x, 0px)) translateY(-4px) scale(0.96);
+  }
+  .pet-stage.tip-above .perch-cache-tip {
+    top: auto;
+    bottom: 160px;
+    transform: translateX(var(--card-shift-x, 0px)) translateY(4px) scale(0.96);
+  }
+  .pet-stage.tip-above:not(.collapsed).has-clones .perch-cache-tip,
+  .pet-stage.tip-above:not(.collapsed).has-goal .perch-cache-tip {
+    bottom: 176px;
+  }
+  .pet-stage.tip-above:not(.collapsed).has-bg-tasks .perch-cache-tip {
+    bottom: calc(var(--bg-bubble-bottom, 175px) + 2px);
+  }
+  .pet-stage.tip-above:not(.collapsed).has-bubble .perch-cache-tip {
+    bottom: calc(160px + var(--bubble-h, 24px));
+  }
+  .pet-stage.tip-above:not(.collapsed).has-clones.has-bubble .perch-cache-tip,
+  .pet-stage.tip-above:not(.collapsed).has-goal.has-bubble .perch-cache-tip {
+    bottom: calc(182px + var(--bubble-h, 24px));
+  }
+  .pet-stage.tip-above:not(.collapsed).has-bg-tasks.has-bubble .perch-cache-tip {
+    bottom: calc(var(--bg-bubble-bottom, 175px) + var(--bubble-h, 24px) + 8px);
+  }
+  .pet-stage:not(.native-host):not(.show-card):not(.is-dragging):not(.collapsed) #perchCacheCell:hover .perch-cache-tip,
+  .pet-stage.cache-hover-perch:not(.show-card):not(.is-dragging):not(.collapsed) .perch-cache-tip {
+    opacity: 1;
+    transform: translateX(var(--card-shift-x, 0px)) translateY(0) scale(1);
+  }
+  .hc-cache-wrap { position: relative; }
+  .hc-cache-tip {
+    left: -4px;
+    right: -4px;
+    top: 26px;
+    transform: translateY(-4px) scale(0.96);
+  }
+  .hc-cache-tip .cache-tip-models {
+    max-height: 122px;
+  }
+  .pet-stage:not(.native-host) .hc-cache-wrap:hover .hc-cache-tip,
+  .pet-stage.show-card.cache-hover-card .hc-cache-tip {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  .hc-cache-models {
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    margin: -1px 0 4px;
+    padding: 3px 5px;
+    border-radius: 7px;
+    background: rgba(15, 17, 34, 0.42);
+    border: 1px solid rgba(167, 155, 255, 0.12);
+    max-height: 82px;
+    overflow-y: auto;
+  }
+  .hc-cache-models.show { display: flex; }
+  .pet-stage[data-theme="light"] .hc-cache-models {
+    background: rgba(109, 92, 231, 0.05);
+    border-color: rgba(109, 92, 231, 0.14);
+  }
+  .hc-cm-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 4px;
+    font-size: 8px;
+    line-height: 1.28;
+    font-variant-numeric: tabular-nums;
+  }
+  .hc-cm-dot {
+    width: 4.5px;
+    height: 4.5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    box-shadow: 0 0 0 0.5px rgba(148, 156, 194, 0.45);
+  }
+  .hc-cm-id {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.9px;
+    letter-spacing: -0.22px;
+    color: #CBD5E1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pet-stage[data-theme="light"] .hc-cm-id { color: #334155; }
+  .hc-cm-calls { color: #949CC2; font-size: 7.8px; white-space: nowrap; }
+  .pet-stage[data-theme="light"] .hc-cm-calls { color: #64748B; }
+  .hc-cm-pct { font-weight: 700; text-align: right; min-width: 22px; color: #6EE7B7; white-space: nowrap; }
+  .hc-cm-pct.warn { color: #F6C177; }
+  .hc-cm-pct.low { color: #FB7185; }
+  .pet-stage[data-theme="light"] .hc-cm-pct { color: #059669; }
+  .pet-stage[data-theme="light"] .hc-cm-pct.warn { color: #B45309; }
+  .pet-stage[data-theme="light"] .hc-cm-pct.low { color: #E11D48; }
   .q-meter > i {
     display: block;
     height: 100%;
     border-radius: 999px;
     transition: width 0.5s ease, background 0.3s ease;
   }
+  .q-tick {
+    display: none;
+    position: absolute;
+    top: -1px;
+    left: 0%;
+    width: 2px;
+    height: 4px;
+    border-radius: 1px;
+    transform: translateX(-50%);
+    background: #FFFFFF;
+    box-shadow: 0 0 4px rgba(255, 255, 255, 0.75);
+    pointer-events: none;
+    transition: left 0.45s ease, background 0.25s ease;
+  }
+  .q-tick.show { display: block; }
+  .q-tick.low { background: #FB7185; box-shadow: 0 0 5px rgba(251, 113, 133, 0.95); }
+  .q-tick.warn { background: #FDE68A; box-shadow: 0 0 4px rgba(246, 193, 119, 0.85); }
+  .pet-stage[data-theme="light"] .q-tick { background: #1E2242; box-shadow: 0 0 3px rgba(30, 34, 66, 0.35); }
+  .pet-stage[data-theme="light"] .q-tick.low { background: #E11D48; box-shadow: 0 0 4px rgba(225, 29, 72, 0.55); }
+  .pet-stage[data-theme="light"] .q-tick.warn { background: #B45309; box-shadow: 0 0 3px rgba(180, 83, 9, 0.45); }
 
   /* Collapsed orb */
   .pet-orb {
@@ -2222,9 +2530,9 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-theme="light"] .hc-close:hover { color: #1E2242; }
   .perch-aot-badge {
     position: absolute;
-    left: 4px;
-    top: 3px;
-    font-size: 7.5px;
+    left: 3px;
+    top: 2px;
+    font-size: 6.5px;
     line-height: 1;
     opacity: 0;
     transform: scale(0.68);
@@ -2281,6 +2589,44 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-theme="light"] .hc-ctx-model { color: #6D5CE7; }
   .hc-bar { height: 4px; border-radius: 999px; background: rgba(148, 156, 194, 0.18); overflow: hidden; margin: 2px 0 4px; }
   .hc-bar > i { display: block; height: 100%; border-radius: 999px; transition: width 0.4s ease; }
+  .hc-cache-row { margin-top: 1px; }
+  .hc-cache-last { font-size: 8.6px; font-weight: 600; color: #6EE7B7; }
+  .hc-cache-last.warn { color: #F6C177; }
+  .hc-cache-last.low { color: #FB7185; }
+  .hc-cache-last.dim { color: #949CC2; font-weight: 500; }
+  .pet-stage[data-theme="light"] .hc-cache-last { color: #059669; }
+  .pet-stage[data-theme="light"] .hc-cache-last.warn { color: #B45309; }
+  .pet-stage[data-theme="light"] .hc-cache-last.low { color: #E11D48; }
+  .pet-stage[data-theme="light"] .hc-cache-last.dim { color: #64748B; }
+  .hc-cache-pct { font-weight: 700; color: #6EE7B7; }
+  .hc-cache-pct.warn { color: #F6C177; }
+  .hc-cache-pct.low { color: #FB7185; }
+  .hc-cache-pct.dim { color: #949CC2; font-weight: 500; }
+  .pet-stage[data-theme="light"] .hc-sub.hc-cache-pct { color: #059669; }
+  .pet-stage[data-theme="light"] .hc-sub.hc-cache-pct.warn { color: #B45309; }
+  .pet-stage[data-theme="light"] .hc-sub.hc-cache-pct.low { color: #E11D48; }
+  .pet-stage[data-theme="light"] .hc-sub.hc-cache-pct.dim { color: #64748B; }
+  .hc-bar.hc-cache-bar { position: relative; overflow: visible; }
+  .hc-bar-tick {
+    display: none;
+    position: absolute;
+    top: -1px;
+    left: 0%;
+    width: 2px;
+    height: 6px;
+    border-radius: 1px;
+    transform: translateX(-50%);
+    background: #FFFFFF;
+    box-shadow: 0 0 4px rgba(255, 255, 255, 0.8);
+    pointer-events: none;
+    transition: left 0.4s ease, background 0.25s ease;
+  }
+  .hc-bar-tick.show { display: block; }
+  .hc-bar-tick.low { background: #FB7185; box-shadow: 0 0 5px rgba(251, 113, 133, 0.9); }
+  .hc-bar-tick.warn { background: #FDE68A; box-shadow: 0 0 4px rgba(246, 193, 119, 0.85); }
+  .pet-stage[data-theme="light"] .hc-bar-tick { background: #1E2242; box-shadow: 0 0 3px rgba(30, 34, 66, 0.35); }
+  .pet-stage[data-theme="light"] .hc-bar-tick.low { background: #E11D48; }
+  .pet-stage[data-theme="light"] .hc-bar-tick.warn { background: #B45309; }
 
   .hc-section {
     margin-top: 5px; padding-top: 4px;
@@ -2874,7 +3220,8 @@ export interface PetWidgetHandle {
   setPaused: (paused: boolean) => void;
   setFestival: (festival: FestivalId, outfitMode?: OutfitMode) => Promise<void>;
   getFestival: () => FestivalId;
-  setEdgeLayout: (cardBelow: boolean, bubbleBelow: boolean, cardShiftX: number) => void;
+  setEdgeLayout: (cardBelow: boolean, bubbleBelow: boolean, cardShiftX: number, tipAbove?: boolean) => void;
+  setCacheHover: (zone: 'perch' | 'card' | '') => void;
   handleExternalActorHover: (clientX: number, clientY: number) => void;
   closeBuddyWheel: () => void;
   isBuddyWheelOpen: () => boolean;
@@ -2923,6 +3270,17 @@ export function createPetWidget(
           <span class="hc-sub" id="hcCtxPct">--</span>
         </div>
         <div class="hc-bar"><i id="hcCtxBar" style="width:0%;background:#8B7CFF;"></i></div>
+
+        <div class="hc-cache-wrap" id="hcCacheWrap">
+          <div class="hc-row hc-cache-row" id="hcCacheRow">
+            <span class="hc-label"><span id="hcCacheLabel">Cache</span> <span class="hc-cache-last dim" id="hcCacheLast"></span></span>
+            <span class="hc-val" id="hcCacheVal">--</span>
+            <span class="hc-sub hc-cache-pct dim" id="hcCachePct">--</span>
+          </div>
+          <div class="hc-bar hc-cache-bar"><i id="hcCacheBar" style="width:0%;background:#34D399;"></i><span class="hc-bar-tick" id="hcCacheTick"></span></div>
+          <div class="hc-cache-models" id="hcCacheModels"></div>
+          <div class="cache-tip hc-cache-tip" id="hcCacheTip" role="tooltip"></div>
+        </div>
 
         <div class="hc-swatches">
           <span class="hc-sw-name" id="hcPersonaName">✦ Starlight Hajimi</span>
@@ -3167,6 +3525,14 @@ export function createPetWidget(
           <span class="q-num" id="numWk">--</span>
           <span class="q-meter"><i id="barWk" style="width:0%;background:#60A5FA;"></i></span>
         </div>
+        <div class="perch-sep"></div>
+        <div class="q-cell" id="perchCacheCell">
+          <span class="q-dot dim" id="dotCache"></span>
+          <span class="q-lbl" id="perchCacheLbl">Hit</span>
+          <span class="q-num" id="numCache">--</span>
+          <span class="q-meter q-meter-cache"><i id="barCache" style="width:0%;background:#34D399;"></i><span class="q-tick" id="tickCacheLast"></span></span>
+          <div class="cache-tip perch-cache-tip" id="perchCacheTip" role="tooltip"></div>
+        </div>
       </div>
 
       <!-- Collapsed Starlight Orb -->
@@ -3223,6 +3589,11 @@ export function createPetWidget(
   const dotWk = container.querySelector('#dotWk') as HTMLElement;
   const numWk = container.querySelector('#numWk') as HTMLElement;
   const barWk = container.querySelector('#barWk') as HTMLElement;
+  const dotCache = container.querySelector('#dotCache') as HTMLElement;
+  const numCache = container.querySelector('#numCache') as HTMLElement;
+  const barCache = container.querySelector('#barCache') as HTMLElement;
+  const tickCacheLast = container.querySelector('#tickCacheLast') as HTMLElement;
+  const perchCacheTip = container.querySelector('#perchCacheTip') as HTMLElement;
 
   const hcTitleText = container.querySelector('#hcTitleText') as HTMLElement;
   const hcRefreshBtn = container.querySelector('#hcRefreshBtn') as HTMLButtonElement;
@@ -3230,10 +3601,20 @@ export function createPetWidget(
   const hcBubbleBtn = container.querySelector('#hcBubbleBtn') as HTMLButtonElement;
   const hcTopPinBtn = container.querySelector('#hcTopPinBtn') as HTMLButtonElement;
   const hcCtxLabel = container.querySelector('#hcCtxLabel') as HTMLElement;
+  const hcCacheRow = container.querySelector('#hcCacheRow') as HTMLElement;
+  const hcCacheLabel = container.querySelector('#hcCacheLabel') as HTMLElement;
+  const hcCacheLast = container.querySelector('#hcCacheLast') as HTMLElement;
+  const hcCacheVal = container.querySelector('#hcCacheVal') as HTMLElement;
+  const hcCachePct = container.querySelector('#hcCachePct') as HTMLElement;
+  const hcCacheBar = container.querySelector('#hcCacheBar') as HTMLElement;
+  const hcCacheTick = container.querySelector('#hcCacheTick') as HTMLElement;
+  const hcCacheModels = container.querySelector('#hcCacheModels') as HTMLElement;
+  const hcCacheTip = container.querySelector('#hcCacheTip') as HTMLElement;
   const hcWbLbl = container.querySelector('#hcWbLbl') as HTMLElement;
   const hcPoolHead = container.querySelector('#hcPoolHead') as HTMLElement;
   const hoverCard = container.querySelector('#hoverCard') as HTMLElement;
   const perchWkLbl = container.querySelector('#perchWkLbl') as HTMLElement;
+  const perchCacheLbl = container.querySelector('#perchCacheLbl') as HTMLElement;
   const perchAotBadge = container.querySelector('#perchAotBadge') as HTMLElement;
   const hcAffection = container.querySelector('#hcAffection') as HTMLElement;
   const hcAffLv = container.querySelector('#hcAffLv') as HTMLElement;
@@ -3299,17 +3680,24 @@ export function createPetWidget(
   let handoffRaf: number | null = null;
   let handoffLoopTimer: number | null = null;
   let handoffGen = 0;
-  let activeHandoffTarget: { src: string; pid: PersonaId; nonDaily: boolean } | null = null;
+  let activeHandoffTarget: { src: string; pid: PersonaId; nonDaily: boolean; modelPending: boolean } | null = null;
   let lastLiveOrchRole: 'commander' | 'executor' | 'solo' | '' = '';
   let lastLiveConvId = '';
   let lastLiveRenderedSrc = '';
   let lastLivePersona: PersonaId = 'neon';
-  let pendingLiveHandoff: { fromSrc: string; fromPersona: PersonaId; fromFestival: FestivalId; dir: 'to-commander' | 'to-executor' } | null = null;
+  let pendingLiveHandoff: {
+    fromSrc: string;
+    fromPersona: PersonaId;
+    fromFestival: FestivalId;
+    dir: 'to-commander' | 'to-executor';
+    modelPending?: boolean;
+  } | null = null;
   let lastMood: PetMood | '' = '';
   let lastCustomBaseBubble = '';
   let lastPreviewMode = false;
   let poseStartedAt = 0;
   let pendingTransition: { mood: PetMood; snap: TelemetrySnapshot; bubble: string; previewMode: boolean } | null = null;
+  let postHandoffTransition: { mood: PetMood; snap: TelemetrySnapshot; bubble: string; previewMode: boolean } | null = null;
   let pendingTimer: number | null = null;
   let settleTimer: number | null = null;
   let settleSeq = 0;
@@ -3349,10 +3737,10 @@ export function createPetWidget(
     return pid === 'opus' || pid === 'sonnet';
   }
 
-  function getActiveSprites(personaId: PersonaId = currentPersona): Record<string, string> {
+  function getSpritesFor(personaId: PersonaId = currentPersona, fid: FestivalId = currentFestival): Record<string, string> {
     const base = PERSONA_SPRITES[personaId] || PERSONA_SPRITES.neon;
-    if (currentFestival !== 'normal') {
-      const fPack = festivalCache[currentFestival]?.[personaId] || window.__HAJIMI_FESTIVAL_PACKS__?.[currentFestival]?.[personaId];
+    if (fid !== 'normal') {
+      const fPack = festivalCache[fid]?.[personaId] || window.__HAJIMI_FESTIVAL_PACKS__?.[fid]?.[personaId];
       if (fPack) {
         return {
           ...base,
@@ -3366,6 +3754,10 @@ export function createPetWidget(
       }
     }
     return base;
+  }
+
+  function getActiveSprites(personaId: PersonaId = currentPersona): Record<string, string> {
+    return getSpritesFor(personaId, currentFestival);
   }
 
   function getFestivalOnlyPack(personaId: PersonaId = currentPersona): Record<string, string> | null {
@@ -3456,7 +3848,7 @@ export function createPetWidget(
       activeHandoffTarget.src = nextIdle;
       activeHandoffTarget.nonDaily = fid !== 'normal';
       getCachedImage(nextIdle);
-    } else if (reRenderPose) {
+    } else if (reRenderPose && !pendingLiveHandoff) {
       if (lastSnap && !collapsed) {
         applyStatePose((lastMood || 'idle') as PetMood, lastSnap);
       } else {
@@ -3594,7 +3986,18 @@ export function createPetWidget(
       stage.classList.remove('persona-swap');
     }
     applyPersonaUi(target);
-    if (reRenderPose) {
+    // If a live handoff spin is currently mid-flight (e.g. Commander->Executor model arrives
+    // shortly after exit_plan_mode), seamlessly redirect the landing persona & outfit!
+    if (handoffRaf !== null && activeHandoffTarget) {
+      const nextPack = getActiveSprites(target);
+      const nextIdle = nextPack.idle_open || nextPack.greet || nextPack.wink || SPRITES.wink;
+      activeHandoffTarget.pid = target;
+      activeHandoffTarget.src = nextIdle;
+      activeHandoffTarget.nonDaily = currentFestival !== 'normal';
+      activeHandoffTarget.modelPending = false;
+      getStripFor(target, 'spin', true);
+      getCachedImage(nextIdle);
+    } else if (reRenderPose && !pendingLiveHandoff) {
       if (snap && !collapsed) {
         applyStatePose((lastMood || 'idle') as PetMood, snap);
       } else if (!snap) {
@@ -4135,6 +4538,7 @@ export function createPetWidget(
     toPid: PersonaId = currentPersona,
     fromNonDaily?: boolean,
     toNonDaily?: boolean,
+    modelPending = false,
   ): void {
     const gen = ++handoffGen;
     if (handoffRaf !== null) {
@@ -4151,7 +4555,7 @@ export function createPetWidget(
     const effFromNonDaily = fromNonDaily ?? (currentFestival !== 'normal');
     const effToNonDaily = toNonDaily ?? (currentFestival !== 'normal');
     const effDur = durationMs ?? ((effFromNonDaily || effToNonDaily) ? HANDOFF_OUTFIT_DURATION_MS : HANDOFF_DURATION_MS);
-    activeHandoffTarget = { src: toSrc, pid: toPid, nonDaily: effToNonDaily };
+    activeHandoffTarget = { src: toSrc, pid: toPid, nonDaily: effToNonDaily, modelPending: Boolean(modelPending) };
     getStripFor(fromPid, 'spin', true);
     getStripFor(toPid, 'spin', true);
     getCachedImage(fromSrc);
@@ -4172,21 +4576,59 @@ export function createPetWidget(
       return;
     }
 
+    const HANDOFF_MODEL_WAIT_MAX_MS = 2200;
     const fxScale = 2;
     const fxCx = fxHandoffFront.width * 0.5;
     const fxFootY = (204 - 18 - 128 * (13 / 160)) * fxScale;
     const t0 = performance.now();
+    let effectiveStart = t0;
+    let holdStartAt: number | null = null;
 
     const step = (now: number) => {
       if (handoffGen !== gen || paused || collapsed || document.hidden || !petCtx) {
         if (handoffGen === gen) stopHandoffMorph();
         return;
       }
-      const p = Math.min(1, (now - t0) / effDur);
       const curToNonDaily = activeHandoffTarget?.nonDaily ?? effToNonDaily;
-      const plan = computeOutfitHandoffState(p, effFromNonDaily, curToNonDaily);
+      const curToPid = (activeHandoffTarget?.pid || toPid) as HandoffPersonaId;
       const curToSrc = activeHandoffTarget?.src || toSrc;
-      const activePid = (plan.swapped ? toPid : fromPid) as HandoffPersonaId;
+      const stillPendingModel = Boolean(activeHandoffTarget?.modelPending);
+      const holdP = curToNonDaily ? 0.74 : (effFromNonDaily ? 0.56 : 0.48);
+
+      let p = Math.min(1, (now - effectiveStart) / effDur);
+      let plan: HandoffFramePlan;
+      if (stillPendingModel && p >= holdP) {
+        if (holdStartAt === null) holdStartAt = now;
+        const heldMs = now - holdStartAt;
+        if (heldMs < HANDOFF_MODEL_WAIT_MAX_MS) {
+          // Stay spinning smoothly in pure glowing starlight silhouette while awaiting target model confirmation
+          effectiveStart = now - holdP * effDur;
+          p = holdP;
+          const basePlan = computeOutfitHandoffState(holdP, effFromNonDaily, curToNonDaily);
+          if (effFromNonDaily || curToNonDaily) {
+            const loopAngle = (basePlan.angleNorm + heldMs / 1050) % 1.0;
+            plan = {
+              angleNorm: loopAngle,
+              vel: 0.72,
+              swapped: loopAngle >= 0.50,
+              renderMode: 'silhouette',
+              weaveProgress: -1,
+              weaveTarget: 'spin',
+            };
+          } else {
+            plan = basePlan;
+          }
+        } else {
+          if (activeHandoffTarget) activeHandoffTarget.modelPending = false;
+          holdStartAt = null;
+          plan = computeOutfitHandoffState(p, effFromNonDaily, curToNonDaily);
+        }
+      } else {
+        holdStartAt = null;
+        plan = computeOutfitHandoffState(p, effFromNonDaily, curToNonDaily);
+      }
+
+      const activePid = (plan.swapped ? curToPid : fromPid) as HandoffPersonaId;
       const strip = getStripFor(activePid, 'spin', true);
 
       const cw = petCanvas.width;
@@ -4200,7 +4642,7 @@ export function createPetWidget(
         p,
         plan,
         fromPid: fromPid as HandoffPersonaId,
-        toPid: toPid as HandoffPersonaId,
+        toPid: curToPid,
         spinImg: (strip && strip.ready && !strip.failed) ? strip.img : null,
         spinCols: strip?.cols || 18,
         fromImg: getCachedImage(fromSrc),
@@ -4219,7 +4661,7 @@ export function createPetWidget(
           p,
           angleNorm: plan.angleNorm,
           fromPid: fromPid as HandoffPersonaId,
-          toPid: toPid as HandoffPersonaId,
+          toPid: curToPid,
           pass: 'back',
         });
       }
@@ -4234,7 +4676,7 @@ export function createPetWidget(
           p,
           angleNorm: plan.angleNorm,
           fromPid: fromPid as HandoffPersonaId,
-          toPid: toPid as HandoffPersonaId,
+          toPid: curToPid,
           pass: 'front',
           weaveProgress: plan.weaveProgress,
         });
@@ -4261,6 +4703,12 @@ export function createPetWidget(
           if (handoffGen !== gen) return;
           disableCanvasLayer();
           delete stage.dataset.handoffDir;
+          if (pendingTransition && pendingTimer === null) {
+            const nextP = pendingTransition;
+            pendingTransition = null;
+            commitMood(nextP.mood, nextP.snap, nextP.bubble, nextP.previewMode);
+            scheduleSettleAfter(nextP.snap, nextP.mood);
+          }
         };
         if (petImg.complete && petImg.naturalWidth > 0) {
           finish();
@@ -5289,8 +5737,10 @@ export function createPetWidget(
         const fromPid = pendingLiveHandoff?.fromPersona || lastLivePersona || currentPersona;
         const fromNonDaily = (pendingLiveHandoff?.fromFestival ?? currentFestival) !== 'normal';
         const toNonDaily = currentFestival !== 'normal';
+        const isModelPending = Boolean(pendingLiveHandoff?.modelPending ?? snap.orchestrator?.modelPending)
+          && fromPid === currentPersona;
         pendingLiveHandoff = null;
-        startHandoffMorph(fromSrc, openIdle, dir, undefined, fromPid, currentPersona, fromNonDaily, toNonDaily);
+        startHandoffMorph(fromSrc, openIdle, dir, undefined, fromPid, currentPersona, fromNonDaily, toNonDaily, isModelPending);
       }
       return;
     }
@@ -5567,6 +6017,7 @@ export function createPetWidget(
     hcClose.setAttribute('aria-label', ui.closeLabel);
     hcClose.title = ui.closeTitle;
     hcCtxLabel.textContent = ui.contextLabel;
+    hcCacheLabel.textContent = ui.cacheLabel;
     hcSwAuto.textContent = ui.autoBtn;
     hcSwAuto.title = ui.autoModelTitle;
     hcSwList.querySelectorAll<HTMLButtonElement>('.sw-dot').forEach((btn) => {
@@ -5596,6 +6047,7 @@ export function createPetWidget(
       : ui.bgPreviewBtn;
     perch.removeAttribute('title');
     perchWkLbl.textContent = ui.wkShort;
+    perchCacheLbl.textContent = ui.cacheShort;
     perchAotBadge.title = ui.perchAotTitle;
     anchor.removeAttribute('title');
     actor.removeAttribute('title');
@@ -5623,6 +6075,14 @@ export function createPetWidget(
     } else {
       hcGroups.innerHTML = `<div class="hc-g-row"><span class="g-lbl">--</span><span class="g-pct">--</span><span class="g-rst">${escHtml(ui.noQuotaData)}</span></div>`;
       hcCtxVal.textContent = ui.noData;
+      hcCacheVal.textContent = ui.noData;
+      hcCachePct.textContent = '--';
+      hcCacheLast.textContent = '';
+      hcCacheModels.innerHTML = '';
+      hcCacheModels.classList.remove('show');
+      const emptyTip = buildCacheTipHtml(null);
+      perchCacheTip.innerHTML = emptyTip;
+      hcCacheTip.innerHTML = emptyTip;
       hcSource.textContent = `${ui.sourcePrefix}transcript + agy`;
     }
     if (lastMood) {
@@ -6015,17 +6475,25 @@ export function createPetWidget(
     // Hover-to-pet intentionally disabled so moving cursor or dragging never inflates interactions.
   }
 
+  function isHandoffMood(m: PetMood | ''): boolean {
+    return m === 'handoff_commander' || m === 'handoff_executor';
+  }
+
   function clearPendingTransition(): void {
     if (pendingTimer !== null) {
       window.clearTimeout(pendingTimer);
       pendingTimer = null;
     }
     pendingTransition = null;
+    postHandoffTransition = null;
   }
 
   function commitMood(mood: PetMood, snap: TelemetrySnapshot, bubble: string, previewMode: boolean): void {
     clearPendingTransition();
     clearSettleTimer();
+    if (!isHandoffMood(mood)) {
+      pendingLiveHandoff = null;
+    }
     lastMood = mood;
     lastCustomBaseBubble = bubble;
     lastPreviewMode = previewMode;
@@ -6089,6 +6557,21 @@ export function createPetWidget(
 
   function applyMoodTransition(mood: PetMood, snap: TelemetrySnapshot, bubble: string, previewMode: boolean, forceImmediate = false): void {
     const nowMs = Date.now();
+    // Never let a quick post-handoff mood (e.g. thinking/coding arriving 100ms after exit_plan_mode)
+    // cancel or overwrite a queued handoff transformation waiting on the 3s floor!
+    if (!previewMode && !forceImmediate && pendingTransition && isHandoffMood(pendingTransition.mood) && !isHandoffMood(mood)) {
+      pendingTransition.snap = snap;
+      pendingTransition.bubble = localizedBubbleForMood(
+        pendingTransition.mood,
+        '',
+        '',
+        currentPersona,
+        false,
+        String(snap.activeConversationId || ''),
+      );
+      postHandoffTransition = { mood, snap, bubble, previewMode };
+      return;
+    }
     if (mood === lastMood) {
       clearPendingTransition();
       lastCustomBaseBubble = bubble;
@@ -6098,7 +6581,7 @@ export function createPetWidget(
     }
     const holdMs = lastMood === 'compacting' ? COMPACT_HOLD_MS : MIN_ACTION_MS;
     const elapsed = nowMs - poseStartedAt;
-    if (!lastMood || previewMode || forceImmediate || PASSIVE_MOODS.has(lastMood) || elapsed >= holdMs) {
+    if (!lastMood || previewMode || forceImmediate || PASSIVE_MOODS.has(lastMood) || (elapsed >= holdMs && handoffRaf === null)) {
       commitMood(mood, snap, bubble, previewMode);
       scheduleSettleAfter(snap, mood);
       return;
@@ -6111,11 +6594,18 @@ export function createPetWidget(
       const waitMs = Math.max(50, holdMs - elapsed);
       pendingTimer = window.setTimeout(() => {
         pendingTimer = null;
+        // Never truncate an in-flight handoff transformation mid-spin; finish() will flush pendingTransition.
+        if (handoffRaf !== null) return;
         if (pendingTransition) {
           const p = pendingTransition;
+          const post = isHandoffMood(p.mood) ? postHandoffTransition : null;
           pendingTransition = null;
+          postHandoffTransition = null;
           commitMood(p.mood, p.snap, p.bubble, p.previewMode);
           scheduleSettleAfter(p.snap, p.mood);
+          if (post && post.mood !== p.mood) {
+            applyMoodTransition(post.mood, post.snap, post.bubble, post.previewMode);
+          }
         }
       }, waitMs);
     }
@@ -6425,6 +6915,7 @@ export function createPetWidget(
   }
 
   const isNativeHost = Boolean((window as unknown as { webkit?: { messageHandlers?: { hajimi?: unknown } } }).webkit?.messageHandlers?.hajimi);
+  if (isNativeHost) stage.classList.add('native-host');
   let perchClickTimer: number | null = null;
 
   // Never collapse when rapidly tapping/poking the pet body! Only double-clicking the bottom grip bar collapses.
@@ -6754,6 +7245,7 @@ export function createPetWidget(
     el.className = `pet-clone entering slot-${Math.min(activeCloneDom.size, 7)}`;
     el.dataset.cid = cid;
     el.dataset.state = c.state;
+    el.dataset.pid = pid;
     el.style.setProperty('--c-color', meta.color);
     el.style.setProperty('--c-glow', `${meta.color}88`);
     el.innerHTML = `<span class="c-spark">${pid === 'opus' || pid === 'sonnet' ? '✳' : '✦'}</span>${cloneFxHtml(c.state, pid)}<img src="${frames[0]}" alt="${escHtml(meta.name)}" draggable="false" /><canvas class="c-cv" width="108" height="108" aria-hidden="true"></canvas>`;
@@ -6850,8 +7342,9 @@ export function createPetWidget(
             lastDrawKey: prevAnim && prevAnim.pid === pid && prevAnim.stripAction === stripAction ? prevAnim.lastDrawKey : '',
           });
         }
-        if (existing.dataset.state !== c.state) {
+        if (existing.dataset.state !== c.state || existing.dataset.pid !== pid) {
           existing.dataset.state = c.state;
+          existing.dataset.pid = pid;
           const oldFx = existing.querySelector('.c-fx');
           if (oldFx) oldFx.remove();
           const fxHtml = cloneFxHtml(c.state, pid);
@@ -6861,8 +7354,13 @@ export function createPetWidget(
         if (spark) spark.textContent = pid === 'opus' || pid === 'sonnet' ? '✳' : '✦';
         existing.style.setProperty('--c-color', meta.color);
         existing.style.setProperty('--c-glow', `${meta.color}88`);
-      } else if (!pendingSpawnQueue.some((q) => q.conversationId === c.conversationId)) {
-        fresh.push(c);
+      } else {
+        const qIdx = pendingSpawnQueue.findIndex((q) => q.conversationId === c.conversationId);
+        if (qIdx >= 0) {
+          pendingSpawnQueue[qIdx] = c;
+        } else {
+          fresh.push(c);
+        }
       }
     }
     updateClonePillsAndSlots(activeCloneDom.size);
@@ -6960,6 +7458,135 @@ export function createPetWidget(
     });
   }
 
+  function modelDotColor(m: CacheModelMetric): string {
+    if (m.model === 'compaction' || m.model === 'unknown') return '#94A3B8';
+    const pid = m.personaId as PersonaId | undefined;
+    return (pid && PERSONA_META[pid]?.color) || '#8B7CFF';
+  }
+
+  function buildCacheTipHtml(cache?: CacheMetrics | null): string {
+    const ui = UI_STRINGS[currentLang];
+    if (!cache?.available) {
+      return `<div class="cache-tip-head"><span>${escHtml(ui.cacheTipTitle)}</span></div><div class="cache-tip-empty">${escHtml(ui.cacheWaiting)}</div>`;
+    }
+    const health = resolveCacheHealth(cache);
+    const sessPct = Math.max(0, Math.min(100, Math.round(cache.sessionHitPercent)));
+    const lastAvail = Boolean(cache.latestAvailable);
+    const lastPct = lastAvail ? Math.max(0, Math.min(100, Math.round(cache.latestHitPercent))) : 0;
+    const lastMiss = Boolean(lastAvail && cache.turnCount >= 2 && lastPct === 0);
+    const lastWarn = Boolean(lastAvail && !lastMiss && cache.latestHitRatio < 0.5);
+    const sessCls = health === 'low' ? ' low' : health === 'warn' ? ' warn' : '';
+    const lastCls = !lastAvail ? ' dim' : lastMiss ? ' low' : lastWarn ? ' warn' : '';
+    const sessTok = `${fmtTokens(cache.sessionCacheReadTokens)} / ${fmtTokens(cache.sessionTotalInputTokens)}`;
+    const lastTok = lastAvail
+      ? `${fmtTokens(cache.latestCacheReadTokens)} / ${fmtTokens(cache.latestTotalInputTokens)}`
+      : ui.cachePending;
+    const subCnt = Math.max(0, Math.round(Number(cache.subagentCount || 0)));
+    const callsMeta = subCnt > 0
+      ? `${ui.cacheCallsFmt(cache.turnCount)} · ${ui.cacheSubagentsFmt(subCnt)}`
+      : ui.cacheCallsFmt(cache.turnCount);
+    const models = Array.isArray(cache.byModel) ? cache.byModel : [];
+    const modelsHtml = models.length > 0
+      ? `<div class="cache-tip-models">${models.map((m) => {
+          const mpct = Math.max(0, Math.min(100, Math.round(m.sessionHitPercent)));
+          const mlpct = Math.max(0, Math.min(100, Math.round(m.latestHitPercent)));
+          const mTier = cacheRateTier(m.sessionHitRatio, m.turnCount, false);
+          const mlTier = cacheRateTier(m.latestHitRatio, m.turnCount, true);
+          const mTok = `${fmtTokens(m.sessionCacheReadTokens)} / ${fmtTokens(m.sessionTotalInputTokens)}`;
+          return `<div class="cache-tip-m">`
+            + `<div class="cache-tip-m-top"><span class="cache-tip-m-dot" style="background:${modelDotColor(m)};"></span><span class="cache-tip-m-id">${escHtml(m.model)}</span><span class="cache-tip-pct${mTier ? ` ${mTier}` : ''}">${mpct}%</span></div>`
+            + `<div class="cache-tip-m-sub"><span>${escHtml(ui.cacheModelCallsShortFmt(m.turnCount))} · ${escHtml(mTok)}</span><span class="cache-tip-m-last${mlTier ? ` ${mlTier}` : ''}">${escHtml(ui.cacheLastPrefix)} ${mlpct}%</span></div>`
+            + `</div>`;
+        }).join('')}</div>`
+      : '';
+    return `<div class="cache-tip-head"><span>${escHtml(ui.cacheTipTitle)}</span><span class="cache-tip-calls">${escHtml(callsMeta)}</span></div>`
+      + `<div class="cache-tip-row"><span class="cache-tip-k">${escHtml(ui.cacheSessionLabel)}</span><span class="cache-tip-tok">${escHtml(sessTok)}</span><span class="cache-tip-pct${sessCls}">${sessPct}%</span></div>`
+      + `<div class="cache-tip-row"><span class="cache-tip-k">${escHtml(ui.cacheLatestLabel)}</span><span class="cache-tip-tok">${escHtml(lastTok)}</span><span class="cache-tip-pct${lastCls}">${lastAvail ? `${lastPct}%` : '--'}</span></div>`
+      + modelsHtml;
+  }
+
+  function setCacheHover(zone: 'perch' | 'card' | ''): void {
+    stage.classList.toggle('cache-hover-perch', zone === 'perch');
+    stage.classList.toggle('cache-hover-card', zone === 'card');
+  }
+
+  function renderCacheUi(snap: TelemetrySnapshot): void {
+    const ui = UI_STRINGS[currentLang];
+    const cache = snap.context?.cache;
+    const avail = Boolean(cache?.available);
+    const health = resolveCacheHealth(cache);
+    const sessPct = avail ? Math.max(0, Math.min(100, Math.round(cache!.sessionHitPercent))) : 0;
+    const lastAvail = Boolean(avail && cache!.latestAvailable);
+    const lastPct = lastAvail ? Math.max(0, Math.min(100, Math.round(cache!.latestHitPercent))) : 0;
+    const lastMiss = Boolean(lastAvail && cache!.turnCount >= 2 && lastPct === 0);
+    const lastWarn = Boolean(lastAvail && !lastMiss && cache!.latestHitRatio < 0.5);
+    const barColor = health === 'low' ? '#FB7185' : health === 'warn' ? '#F6C177' : '#34D399';
+    const tipHtml = buildCacheTipHtml(cache);
+    perchCacheTip.innerHTML = tipHtml;
+    hcCacheTip.innerHTML = tipHtml;
+
+    // Perch 3rd cell (exact 192px symmetrical triad)
+    dotCache.className = 'q-dot ' + (health === 'none' ? 'dim' : health);
+    numCache.textContent = avail ? `${sessPct}%` : '--';
+    numCache.classList.toggle('low', health === 'low');
+    barCache.style.width = `${sessPct}%`;
+    barCache.style.background = barColor;
+    tickCacheLast.style.left = `${lastPct}%`;
+    tickCacheLast.className = 'q-tick' + (lastAvail ? ' show' : '') + (lastMiss ? ' low' : lastWarn ? ' warn' : '');
+
+    // Hover detail card cache row + bar + per-model breakdown
+    if (!avail || !cache) {
+      hcCacheLast.textContent = '';
+      hcCacheLast.className = 'hc-cache-last dim';
+      hcCacheVal.textContent = ui.noData;
+      hcCachePct.textContent = '--';
+      hcCachePct.className = 'hc-sub hc-cache-pct dim';
+      hcCacheBar.style.width = '0%';
+      hcCacheBar.style.background = '#34D399';
+      hcCacheTick.className = 'hc-bar-tick';
+      hcCacheModels.innerHTML = '';
+      hcCacheModels.classList.remove('show');
+      hcCacheRow.removeAttribute('title');
+      return;
+    }
+
+    const sessCachedStr = fmtTokens(cache.sessionCacheReadTokens);
+    const sessTotalStr = fmtTokens(cache.sessionTotalInputTokens);
+    const lastCachedStr = fmtTokens(cache.latestCacheReadTokens);
+    const lastTotalStr = fmtTokens(cache.latestTotalInputTokens);
+    hcCacheLast.textContent = lastAvail
+      ? `· ${ui.cacheLastPrefix} ${lastPct}%`
+      : `· ${ui.cacheLastPrefix} --`;
+    hcCacheLast.className = 'hc-cache-last' + (!lastAvail ? ' dim' : lastMiss ? ' low' : lastWarn ? ' warn' : '');
+    hcCacheVal.textContent = `${sessCachedStr} / ${sessTotalStr}`;
+    hcCachePct.textContent = `${sessPct}%`;
+    hcCachePct.className = 'hc-sub hc-cache-pct' + (health === 'low' ? ' low' : health === 'warn' ? ' warn' : '');
+    hcCacheBar.style.width = `${sessPct}%`;
+    hcCacheBar.style.background = barColor;
+    hcCacheTick.style.left = `${lastPct}%`;
+    hcCacheTick.className = 'hc-bar-tick' + (lastAvail ? ' show' : '') + (lastMiss ? ' low' : lastWarn ? ' warn' : '');
+    const byModel = Array.isArray(cache.byModel) ? cache.byModel : [];
+    if (byModel.length > 0) {
+      hcCacheModels.innerHTML = byModel.map((m) => {
+        const mpct = Math.max(0, Math.min(100, Math.round(m.sessionHitPercent)));
+        const mTier = cacheRateTier(m.sessionHitRatio, m.turnCount, false);
+        return `<div class="hc-cm-row" title="${escHtml(m.model)}">`
+          + `<span class="hc-cm-dot" style="background:${modelDotColor(m)};"></span>`
+          + `<span class="hc-cm-id">${escHtml(m.model)}</span>`
+          + `<span class="hc-cm-calls">${escHtml(ui.cacheModelCallsShortFmt(m.turnCount))}</span>`
+          + `<span class="hc-cm-pct${mTier ? ` ${mTier}` : ''}">${mpct}%</span>`
+          + `</div>`;
+      }).join('');
+      hcCacheModels.classList.add('show');
+    } else {
+      hcCacheModels.innerHTML = '';
+      hcCacheModels.classList.remove('show');
+    }
+    hcCacheRow.removeAttribute('title');
+    void lastCachedStr;
+    void lastTotalStr;
+  }
+
   function renderGroupsFromSnap(snap: TelemetrySnapshot): void {
     const ui = UI_STRINGS[currentLang];
     const ctx = snap.context;
@@ -6971,6 +7598,7 @@ export function createPetWidget(
     hcCtxPct.textContent = ctx?.available ? `${Math.round(ctxRatio * 100)}%` : '--';
     hcCtxBar.style.width = `${Math.round(ctxRatio * 100)}%`;
     hcCtxBar.style.background = ctxHex;
+    renderCacheUi(snap);
 
     const rawGroups = snap.quota?.allGroups && snap.quota.allGroups.length > 0
       ? snap.quota.allGroups
@@ -6988,7 +7616,7 @@ export function createPetWidget(
           const b5Pct = b5?.available ? `${b5.remainingPercent}%` : '--';
           const b5Low = Boolean(b5?.available && b5.remainingFraction < 0.25);
           const bwPct = bw?.available ? `${bw.remainingPercent}%` : '--';
-          const bwLow = Boolean(bw?.available && bw.remainingPercent <= 5);
+          const bwLow = Boolean(bw?.available && bw.remainingPercent <= 10);
           return `<div class="hc-group-box${isCur ? ' active-group' : ''}">
             <div class="hc-g-head">
               <span><i class="hc-g-dot" style="background:${groupDotColor(g.name)}"></i>${escHtml(shortGroupTitle(g.name))}</span>
@@ -7083,12 +7711,50 @@ export function createPetWidget(
       setAlwaysOnTop(snap.profile.alwaysOnTop, { fromHost: true, silent: true });
     }
 
-    // Eagerly warm-load Commander outfit pack in Orchestrator sessions so role switches are instant
+    // Eagerly warm-load Commander and today's holiday outfit packs in Orchestrator sessions so role switches are instant
     if (snap.orchestrator?.enabled) {
       void ensureFestivalPack('commander');
+      const todayFest = snap.festival?.detectedToday;
+      if (todayFest && todayFest !== 'normal' && todayFest !== 'commander') {
+        void ensureFestivalPack(todayFest);
+      }
     }
 
     const prevFestivalBeforeUpdate = currentFestival;
+    const prevRole = lastLiveOrchRole;
+    const prevMoodBeforeUpdate = lastMood;
+    const prevPersona = lastLivePersona || currentPersona;
+    const prevPackBeforeUpdate = getSpritesFor(prevPersona, prevFestivalBeforeUpdate);
+    const prevIdleBeforeUpdate =
+      prevPackBeforeUpdate.idle_open || prevPackBeforeUpdate.greet || prevPackBeforeUpdate.wink || lastLiveRenderedSrc || currentFrameSrc || SPRITES.wink;
+    const nextRole = snap.orchestrator?.role || '';
+    const autoRoleFlip = !nextPreviewMode
+      && !switchedConversation
+      && Boolean(snap.orchestrator?.enabled)
+      && ((prevRole === 'commander' && nextRole === 'executor') || (prevRole === 'executor' && nextRole === 'commander'));
+    if (!nextPreviewMode && !switchedConversation && (mood === 'handoff_commander' || mood === 'handoff_executor' || autoRoleFlip)) {
+      const dir: 'to-commander' | 'to-executor' =
+        mood === 'handoff_commander' || nextRole === 'commander' ? 'to-commander' : 'to-executor';
+      const targetHandoffMood: PetMood = dir === 'to-commander' ? 'handoff_commander' : 'handoff_executor';
+      const sameHandoffActive = lastMood === targetHandoffMood && !autoRoleFlip;
+      if (!sameHandoffActive) {
+        if (!pendingLiveHandoff) {
+          pendingLiveHandoff = {
+            fromSrc: prevIdleBeforeUpdate,
+            fromPersona: prevPersona,
+            fromFestival: prevFestivalBeforeUpdate,
+            dir,
+            modelPending: Boolean(snap.orchestrator?.modelPending),
+          };
+        } else {
+          pendingLiveHandoff.dir = dir;
+          pendingLiveHandoff.modelPending = Boolean(snap.orchestrator?.modelPending);
+        }
+      }
+    } else if (pendingLiveHandoff && !snap.orchestrator?.modelPending) {
+      pendingLiveHandoff.modelPending = false;
+    }
+
     let festivalChangedSync = false;
     if (snap.festival && Date.now() >= localOutfitOverrideUntil) {
       const mode = (snap.festival.outfitMode || 'auto') as OutfitMode;
@@ -7107,33 +7773,16 @@ export function createPetWidget(
       }
     }
 
-    const prevRole = lastLiveOrchRole;
-    const prevRenderedSrc = lastLiveRenderedSrc || currentFrameSrc;
-    const prevMoodBeforeUpdate = lastMood;
-    const prevPersonaBeforeUpdate = currentPersona;
-    const nextRole = snap.orchestrator?.role || '';
-    const autoRoleFlip = !nextPreviewMode
-      && !switchedConversation
-      && Boolean(snap.orchestrator?.enabled)
-      && ((prevRole === 'commander' && nextRole === 'executor') || (prevRole === 'executor' && nextRole === 'commander'));
-    const prevPersona = lastLivePersona || currentPersona;
-    if (!nextPreviewMode && !switchedConversation && (mood === 'handoff_commander' || mood === 'handoff_executor' || autoRoleFlip)) {
-      const dir: 'to-commander' | 'to-executor' =
-        mood === 'handoff_commander' || nextRole === 'commander' ? 'to-commander' : 'to-executor';
-      pendingLiveHandoff = {
-        fromSrc: prevRenderedSrc,
-        fromPersona: prevPersona,
-        fromFestival: prevFestivalBeforeUpdate,
-        dir,
-      };
-    }
-
     let personaChanged = false;
     if (targetPersona !== currentPersona) {
       personaChanged = true;
       switchPersonaIfNeeded(targetPersona, snap, false);
     } else {
       applyPersonaUi(targetPersona);
+    }
+
+    if (handoffRaf !== null && activeHandoffTarget && !snap.orchestrator?.modelPending) {
+      activeHandoffTarget.modelPending = false;
     }
 
     if (autoRoleFlip && mood !== 'handoff_commander' && mood !== 'handoff_executor' && pendingLiveHandoff) {
@@ -7150,6 +7799,7 @@ export function createPetWidget(
       && lastMood === prevMoodBeforeUpdate
       && !collapsed
       && handoffRaf === null
+      && pendingLiveHandoff === null
     ) {
       if (personaChanged && !overrideBubble && ACTIVE_BUBBLE_MOODS.has(lastMood as PetMood)) {
         lastCustomBaseBubble = localizedBubbleForMood(lastMood as PetMood, '', snap.toolName || '', targetPersona, false, nextConvId);
@@ -7161,7 +7811,8 @@ export function createPetWidget(
     if (!nextPreviewMode) {
       lastLiveOrchRole = snap.orchestrator?.role || '';
       if (nextConvId) lastLiveConvId = nextConvId;
-      lastLiveRenderedSrc = currentFrameSrc;
+      const livePack = getSpritesFor(currentPersona, currentFestival);
+      lastLiveRenderedSrc = livePack.idle_open || livePack.greet || livePack.wink || currentFrameSrc;
       lastLivePersona = currentPersona;
     }
 
@@ -7199,7 +7850,7 @@ export function createPetWidget(
     const wk = snap.quota?.weekly;
     const wkAvail = Boolean(wk?.available);
     const wkPct = wkAvail ? wk.remainingPercent : 0;
-    const lowWk = wkAvail && wkPct <= 5;
+    const lowWk = wkAvail && wkPct <= 10;
     numWk.textContent = wkAvail ? `${wkPct}%` : '--';
     numWk.classList.toggle('low', lowWk);
     dotWk.className = 'q-dot ' + (lowWk ? 'low' : 'blue');
@@ -7258,14 +7909,18 @@ export function createPetWidget(
   let lastCardBelow = false;
   let lastBubbleBelow = false;
   let lastCardShiftX = 0;
-  function setEdgeLayout(cardBelow: boolean, bubbleBelow: boolean, cardShiftX: number): void {
+  let lastTipAbove = false;
+  function setEdgeLayout(cardBelow: boolean, bubbleBelow: boolean, cardShiftX: number, tipAbove = false): void {
     const sx = Math.round(cardShiftX);
-    const changed = cardBelow !== lastCardBelow || bubbleBelow !== lastBubbleBelow || sx !== lastCardShiftX;
+    const ta = Boolean(tipAbove);
+    const changed = cardBelow !== lastCardBelow || bubbleBelow !== lastBubbleBelow || sx !== lastCardShiftX || ta !== lastTipAbove;
     lastCardBelow = cardBelow;
     lastBubbleBelow = bubbleBelow;
     lastCardShiftX = sx;
+    lastTipAbove = ta;
     stage.classList.toggle('card-below', cardBelow);
     stage.classList.toggle('bubble-below', bubbleBelow);
+    stage.classList.toggle('tip-above', ta);
     stage.classList.toggle('wheel-inward', sx < -16);
     stage.style.setProperty('--card-shift-x', `${sx}px`);
     if (changed) notifyLayoutChange();
@@ -7306,6 +7961,7 @@ export function createPetWidget(
     setFestival,
     getFestival: () => currentFestival,
     setEdgeLayout,
+    setCacheHover,
     handleExternalActorHover,
     closeBuddyWheel,
     isBuddyWheelOpen: () => wheelOpen,

@@ -2962,6 +2962,1106 @@ class TestSessionAndBgTaskMismatchRegressions(unittest.TestCase):
                 self.assertEqual(snap2["effectiveState"], "sleepy")
 
 
+class TestHolidayOrchestratorHandoffTransition(unittest.TestCase):
+    def test_christmas_auto_commander_neon_to_executor_helium_lifecycle(self) -> None:
+        """Reproduce 2026-12-25 auto-outfit Commander(Neon) -> Executor(Helium) handoff without Neon-Christmas leak."""
+        cid = "303ca073-dd23-40fe-8b58-460e6dcf44e4"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "antigravity"
+            ddir = root / "plugin_data/hajimi-starlight"
+            ann_dir = root / "annotations"
+            brain_dir = root / "brain"
+            ddir.mkdir(parents=True)
+            ann_dir.mkdir(parents=True)
+            tp = brain_dir / cid / ".system_generated/logs/transcript.jsonl"
+            tp.parent.mkdir(parents=True)
+            (ann_dir / f"{cid}.pbtxt").write_text(
+                'title: "Plan Execute Holiday Test" plan_execute: true\n',
+                encoding="utf-8",
+            )
+            shared_io.atomic_write_json(
+                ddir / "usage_cache.json",
+                {"fetchedAt": time.time(), "groups": []},
+            )
+            tp.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "step_index": 0, "content": "Implement feature"}),
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "step_index": 1,
+                                "model": "gemini-4-neon-high",
+                                "input_tokens": 1000,
+                                "output_tokens": 120,
+                                "tool_calls": [{"name": "exit_plan_mode"}],
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            env = {**os.environ, "PLUGIN_DATA": str(ddir), "HAJIMI_DATE_OVERRIDE": "2026-12-25"}
+
+            def fire_hook(payload: dict) -> None:
+                proc = subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "scripts/hook_state.py")],
+                    input=json.dumps(payload),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(proc.returncode, 0)
+
+            def snap() -> dict:
+                with mock.patch.dict(os.environ, {"HAJIMI_DATE_OVERRIDE": "2026-12-25"}):
+                    return telemetry.build_snapshot(
+                        data_dir=ddir,
+                        plugin_root=REPO_ROOT,
+                        annotations_dir=ann_dir,
+                    )
+
+            # 1. Commander (Neon) calls exit_plan_mode -> still Commander outfit & Neon
+            fire_hook(
+                {
+                    "hookEventName": "PreToolUse",
+                    "conversationId": cid,
+                    "modelName": "gemini-4-neon-high",
+                    "transcriptPath": str(tp),
+                    "toolCall": {"name": "exit_plan_mode"},
+                }
+            )
+            s1 = snap()
+            self.assertEqual(s1["personaId"], "neon")
+            self.assertEqual(s1["orchestrator"]["role"], "commander")
+            self.assertEqual(s1["festival"]["activeFestival"], "commander")
+            self.assertFalse(s1["orchestrator"]["modelPending"])
+
+            # 2. exit_plan_mode finishes (PostToolUse still carries Commander's neon model; transcript marks Plan mode off)
+            with tp.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "GENERIC", "step_index": 2, "content": "Plan mode is off."}) + "\n")
+                f.write(
+                    json.dumps(
+                        {
+                            "type": "SYSTEM_MESSAGE",
+                            "step_index": 3,
+                            "content": "Plan mode is off: this turn runs on the execution model.",
+                        }
+                    )
+                    + "\n"
+                )
+            fire_hook(
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": cid,
+                    "modelName": "gemini-4-neon-high",
+                    "transcriptPath": str(tp),
+                    "toolCall": {"name": "exit_plan_mode"},
+                }
+            )
+            st_after_exit = shared_io.load_json(ddir / "state.json")["sessions"][cid]
+            self.assertEqual(st_after_exit["state"], "handoff_executor")
+            self.assertEqual(st_after_exit["plannerModel"], "gemini-4-neon-high")
+            self.assertEqual(st_after_exit["executorModel"], "")
+            self.assertTrue(st_after_exit["handoffPendingModel"])
+
+            s2 = snap()
+            self.assertEqual(s2["mood"], "handoff_executor")
+            self.assertEqual(s2["orchestrator"]["role"], "executor")
+            self.assertEqual(s2["orchestrator"]["executorModel"], "")
+            self.assertTrue(s2["orchestrator"]["modelPending"])
+            self.assertEqual(s2["festival"]["activeFestival"], "christmas")
+
+            # 3. Trailing PostInvocation (~55ms later, still Commander's neon model) must NOT wipe handoff or pollute executorModel
+            fire_hook(
+                {
+                    "hookEventName": "PostInvocation",
+                    "conversationId": cid,
+                    "modelName": "gemini-4-neon-high",
+                    "transcriptPath": str(tp),
+                }
+            )
+            st_after_post_inv = shared_io.load_json(ddir / "state.json")["sessions"][cid]
+            self.assertEqual(st_after_post_inv["state"], "handoff_executor")
+            self.assertEqual(st_after_post_inv["executorModel"], "")
+            self.assertTrue(st_after_post_inv["handoffPendingModel"])
+
+            # 4. PreInvocation starts Executor turn (even if modelName is empty/stale) & transcript writes helium PLANNER_RESPONSE
+            fire_hook(
+                {
+                    "hookEventName": "PreInvocation",
+                    "conversationId": cid,
+                    "modelName": "",
+                    "transcriptPath": str(tp),
+                }
+            )
+            st_after_pre_inv = shared_io.load_json(ddir / "state.json")["sessions"][cid]
+            self.assertEqual(st_after_pre_inv["state"], "handoff_executor")
+            self.assertEqual(st_after_pre_inv["executorModel"], "")
+            self.assertTrue(st_after_pre_inv["handoffPendingModel"])
+
+            with tp.open("a", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "step_index": 4,
+                            "model": "gemini-helium-high",
+                            "input_tokens": 1500,
+                            "output_tokens": 180,
+                            "tool_calls": [{"name": "write_file"}],
+                        }
+                    )
+                    + "\n"
+                )
+            s4 = snap()
+            self.assertEqual(s4["mood"], "handoff_executor")
+            self.assertEqual(s4["personaId"], "helium")
+            self.assertEqual(s4["orchestrator"]["executorModel"], "gemini-helium-high")
+            self.assertFalse(s4["orchestrator"]["modelPending"])
+            self.assertEqual(s4["festival"]["activeFestival"], "christmas")
+
+            # 5. Executor tool execution records executorModel; subsequent enter_plan_mode returns to Neon immediately without clobbering plannerModel
+            fire_hook(
+                {
+                    "hookEventName": "PreToolUse",
+                    "conversationId": cid,
+                    "modelName": "gemini-helium-high",
+                    "transcriptPath": str(tp),
+                    "toolCall": {"name": "write_file"},
+                }
+            )
+            fire_hook(
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": cid,
+                    "modelName": "gemini-helium-high",
+                    "transcriptPath": str(tp),
+                    "toolCall": {"name": "enter_plan_mode"},
+                }
+            )
+            s5 = snap()
+            self.assertEqual(s5["mood"], "handoff_commander")
+            self.assertEqual(s5["personaId"], "neon")
+            self.assertEqual(s5["orchestrator"]["role"], "commander")
+            self.assertEqual(s5["orchestrator"]["plannerModel"], "gemini-4-neon-high")
+            self.assertEqual(s5["orchestrator"]["executorModel"], "gemini-helium-high")
+            self.assertFalse(s5["orchestrator"]["modelPending"])
+            self.assertEqual(s5["festival"]["activeFestival"], "commander")
+
+            # 6. Second exit_plan_mode immediately resolves directly to Helium (already remembered!) with modelPending=False
+            fire_hook(
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": cid,
+                    "modelName": "gemini-4-neon-high",
+                    "transcriptPath": str(tp),
+                    "toolCall": {"name": "exit_plan_mode"},
+                }
+            )
+            s6 = snap()
+            self.assertEqual(s6["mood"], "handoff_executor")
+            self.assertEqual(s6["personaId"], "helium")
+            self.assertEqual(s6["orchestrator"]["role"], "executor")
+            self.assertFalse(s6["orchestrator"]["modelPending"])
+            self.assertEqual(s6["festival"]["activeFestival"], "christmas")
+
+    def test_frontend_handoff_redirects_midflight_persona_and_guards_deferred_handoff(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        overlay_html = (REPO_ROOT / "ui/overlay.html").read_text(encoding="utf-8")
+        stage_html = (REPO_ROOT / "ui/stage.html").read_text(encoding="utf-8")
+
+        # 1. switchPersonaIfNeeded updates activeHandoffTarget mid-flight (pid, src, nonDaily, modelPending)
+        sw_block = pet_view.split("function switchPersonaIfNeeded(", 1)[1].split("function setPersonaOverride(", 1)[0]
+        self.assertIn("if (handoffRaf !== null && activeHandoffTarget)", sw_block)
+        self.assertIn("activeHandoffTarget.pid = target;", sw_block)
+        self.assertIn("activeHandoffTarget.src = nextIdle;", sw_block)
+        self.assertIn("activeHandoffTarget.modelPending = false;", sw_block)
+        self.assertIn("getStripFor(target, 'spin', true);", sw_block)
+
+        # 2. startHandoffMorph reads live curToPid from activeHandoffTarget and holds in starlight silhouette while modelPending
+        hm_block = pet_view.split("function startHandoffMorph(", 1)[1].split("function startHandoffPreviewLoop(", 1)[0]
+        self.assertIn("const curToPid = (activeHandoffTarget?.pid || toPid) as HandoffPersonaId;", hm_block)
+        self.assertIn("const stillPendingModel = Boolean(activeHandoffTarget?.modelPending);", hm_block)
+        self.assertIn("renderMode: 'silhouette'", hm_block)
+        self.assertIn("toPid: curToPid,", hm_block)
+
+        # 3. update() preloads today's holiday pack in Orchestrator sessions, computes fromSrc from pre-handoff (persona, festival),
+        #    and never prematurely re-renders the new outfit while pendingLiveHandoff is waiting on the 3s floor
+        upd_block = pet_view.split("function update(snap: TelemetrySnapshot", 1)[1].split("function setEdgeLayout(", 1)[0]
+        self.assertIn("const todayFest = snap.festival?.detectedToday;", upd_block)
+        self.assertIn("void ensureFestivalPack(todayFest);", upd_block)
+        self.assertIn("getSpritesFor(prevPersona, prevFestivalBeforeUpdate)", upd_block)
+        self.assertIn("&& pendingLiveHandoff === null", upd_block)
+
+        # 4. applyMoodTransition never lets a follow-up mood overwrite a queued handoff waiting on the 3s floor
+        amt_block = pet_view.split("function applyMoodTransition(", 1)[1].split("function setCollapsed(", 1)[0]
+        self.assertIn("pendingTransition && isHandoffMood(pendingTransition.mood) && !isHandoffMood(mood)", amt_block)
+        self.assertIn("postHandoffTransition = { mood, snap, bubble, previewMode };", amt_block)
+        self.assertIn("if (handoffRaf !== null) return;", amt_block)
+
+        # 5. Built UI artifacts include the compiled mid-flight target sync
+        self.assertIn("HANDOFF_MODEL_WAIT_MAX_MS", pet_view)
+        self.assertIn("modelPending", overlay_html)
+        self.assertIn("modelPending", stage_html)
+
+    def test_solo_neon_christmas_research_subagent_inherits_neon_without_hydrogen_flash(self) -> None:
+        """Solo Neon (non-orchestrator) summoning research subagent on Christmas auto must never flash Hydrogen."""
+        # 1. Unit checks for _fallback_sub_model defaults & explicit overrides
+        self.assertEqual(telemetry._fallback_sub_model("research", "", "gemini-4-neon-xhigh"), "gemini-4-neon-xhigh")
+        self.assertEqual(telemetry._fallback_sub_model("research", "inherit", "gemini-4-neon-xhigh"), "gemini-4-neon-xhigh")
+        self.assertEqual(telemetry._fallback_sub_model("image-generator", "", "gemini-4-neon-xhigh"), "gemini-4-neon-xhigh")
+        self.assertEqual(telemetry._fallback_sub_model("browser", "", "gemini-4-neon-xhigh"), "gemini-helium")
+        self.assertEqual(telemetry._fallback_sub_model("research", "flash_lite", "gemini-4-neon-xhigh"), "gemini-hydrogen")
+        self.assertEqual(telemetry._fallback_sub_model("research", "flash", "gemini-4-neon-xhigh"), "gemini-helium")
+        self.assertEqual(telemetry._fallback_sub_model("research", "pro", "gemini-4-neon-xhigh"), "gemini-carbon")
+
+        # 2. End-to-end hook + transcript + build_snapshot replay before & after child PLANNER_RESPONSE
+        parent_cid = "34e9001b-8950-417b-92a1-a6176d725f27"
+        child_cid = "bcf73906-c721-4c73-b244-919fedb92daa"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "antigravity"
+            ddir = root / "plugin_data/hajimi-starlight"
+            ann_dir = root / "annotations"
+            brain_dir = root / "brain"
+            ddir.mkdir(parents=True)
+            ann_dir.mkdir(parents=True)
+            parent_tp = brain_dir / parent_cid / ".system_generated/logs/transcript.jsonl"
+            parent_tp.parent.mkdir(parents=True)
+            child_tp = brain_dir / child_cid / ".system_generated/logs/transcript.jsonl"
+            child_tp.parent.mkdir(parents=True)
+
+            (ann_dir / f"{parent_cid}.pbtxt").write_text(
+                'title: "Solo Neon Subagent Test" plan_execute: false\n',
+                encoding="utf-8",
+            )
+            shared_io.atomic_write_json(
+                ddir / "usage_cache.json",
+                {"fetchedAt": time.time(), "groups": []},
+            )
+            parent_tp.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "step_index": 0, "content": "Audit codebase"}),
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "step_index": 1,
+                                "model": "gemini-4-neon-xhigh",
+                                "input_tokens": 1200,
+                                "output_tokens": 90,
+                                "tool_calls": [
+                                    {
+                                        "name": "invoke_subagent",
+                                        "args": {"TypeName": '"research"', "Role": '"Codebase Auditor"'},
+                                    }
+                                ],
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "GENERIC",
+                                "step_index": 2,
+                                "created_at": "2026-12-25T01:55:00Z",
+                                "content": f'Created At: 2026-12-25T01:55:00Z\nCompleted At: 2026-12-25T01:55:00Z\nCreated the following subagent: {{"conversationId": "{child_cid}"}}',
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            # Child transcript starts with SYSTEM_MESSAGE only (no PLANNER_RESPONSE yet!)
+            child_tp.write_text(
+                json.dumps({"type": "SYSTEM_MESSAGE", "step_index": 0, "content": "You are a research subagent."}) + "\n",
+                encoding="utf-8",
+            )
+
+            env = {**os.environ, "PLUGIN_DATA": str(ddir), "HAJIMI_DATE_OVERRIDE": "2026-12-25"}
+
+            def fire_hook(payload: dict) -> None:
+                proc = subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "scripts/hook_state.py")],
+                    input=json.dumps(payload),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(proc.returncode, 0)
+
+            def snap() -> dict:
+                with mock.patch.dict(os.environ, {"HAJIMI_DATE_OVERRIDE": "2026-12-25"}):
+                    return telemetry.build_snapshot(
+                        data_dir=ddir,
+                        plugin_root=REPO_ROOT,
+                        annotations_dir=ann_dir,
+                    )
+
+            fire_hook(
+                {
+                    "hookEventName": "PostToolUse",
+                    "conversationId": parent_cid,
+                    "modelName": "gemini-4-neon-xhigh",
+                    "transcriptPath": str(parent_tp),
+                    "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "Codebase Auditor"}},
+                    "result": f'Created the following subagent: {{"conversationId": "{child_cid}"}}',
+                }
+            )
+            s1 = snap()
+            self.assertFalse(s1["orchestrator"]["enabled"])
+            self.assertEqual(s1["personaId"], "neon")
+            self.assertEqual(s1["festival"]["activeFestival"], "christmas")
+            self.assertEqual(len(s1["subagents"]), 1)
+            self.assertEqual(s1["subagents"][0]["personaId"], "neon")
+
+            # Child PreInvocation reports a concrete hook model BEFORE any child PLANNER_RESPONSE:
+            # cache must not pin stale fallback; hookModel must take effect immediately!
+            fire_hook(
+                {
+                    "hookEventName": "PreInvocation",
+                    "conversationId": child_cid,
+                    "rootConversationId": parent_cid,
+                    "modelName": "gemini-helium-high",
+                    "transcriptPath": str(child_tp),
+                }
+            )
+            s2 = snap()
+            self.assertEqual(s2["subagents"][0]["personaId"], "helium")
+
+            # Once child writes its own PLANNER_RESPONSE, child transcript remains authoritative
+            with child_tp.open("a", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "step_index": 1,
+                            "model": "gemini-4-neon-xhigh",
+                            "tool_calls": [{"name": "read_file"}],
+                        }
+                    )
+                    + "\n"
+                )
+            s3 = snap()
+            self.assertEqual(s3["subagents"][0]["personaId"], "neon")
+            self.assertEqual(s3["subagents"][0]["state"], "reading")
+
+        # 3. Frontend pendingSpawnQueue refreshes queued clones in-place & updates FX on persona change
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        self.assertIn("const qIdx = pendingSpawnQueue.findIndex((q) => q.conversationId === c.conversationId);", pet_view)
+        self.assertIn("pendingSpawnQueue[qIdx] = c;", pet_view)
+        self.assertIn("existing.dataset.state !== c.state || existing.dataset.pid !== pid", pet_view)
+
+
+class TestCacheHitRateMetricsAndUi(unittest.TestCase):
+    def test_cache_hit_rate_metrics_session_latest_incremental_and_post_compact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tp = Path(td) / "transcript.jsonl"
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+
+            # 1. Missing transcript -> unavailable
+            missing_ctx = telemetry.read_context_metrics({"transcriptPath": str(tp), "conversationId": "c-miss"}, {})
+            self.assertFalse(missing_ctx["cache"]["available"])
+            self.assertFalse(missing_ctx["cache"]["latestAvailable"])
+            self.assertEqual(missing_ctx["cache"]["turnCount"], 0)
+
+            # 2. Cold first turn (0% hit) + non-PLANNER GENERIC noise containing "input_tokens"
+            turn1 = [
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-120),
+                    "model": "gemini-4-neon-xhigh",
+                    "input_tokens": 20000,
+                    "cache_read_tokens": 0,
+                    "output_tokens": 300,
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "created_at": iso(-115),
+                    "content": '{"input_tokens": 999999, "cache_read_tokens": 999999}',
+                },
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in turn1) + "\n", encoding="utf-8")
+            ctx1 = telemetry.read_context_metrics({"transcriptPath": str(tp), "conversationId": "c-1"}, {})
+            c1 = ctx1["cache"]
+            self.assertTrue(c1["available"])
+            self.assertTrue(c1["latestAvailable"])
+            self.assertEqual(c1["turnCount"], 1)
+            self.assertEqual(c1["sessionCacheReadTokens"], 0)
+            self.assertEqual(c1["sessionTotalInputTokens"], 20000)
+            self.assertEqual(c1["sessionHitPercent"], 0)
+            self.assertEqual(c1["latestHitPercent"], 0)
+
+            # 3. Incremental append: two high-hit turns -> both session cumulative & latest update cleanly
+            more_turns = [
+                {
+                    "step_index": 5,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-60),
+                    "model": "gemini-4-neon-xhigh",
+                    "input_tokens": 10000,
+                    "cache_read_tokens": 20000,
+                    "output_tokens": 400,
+                },
+                {
+                    "step_index": 9,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-30),
+                    "model": "gemini-4-neon-xhigh",
+                    "input_tokens": 5000,
+                    "cache_read_tokens": 45000,
+                    "output_tokens": 250,
+                },
+            ]
+            with tp.open("a", encoding="utf-8") as f:
+                for row in more_turns:
+                    f.write(json.dumps(row) + "\n")
+            ctx2 = telemetry.read_context_metrics({"transcriptPath": str(tp), "conversationId": "c-1"}, {})
+            c2 = ctx2["cache"]
+            self.assertEqual(c2["turnCount"], 3)
+            self.assertEqual(c2["sessionCacheReadTokens"], 65000)
+            self.assertEqual(c2["sessionTotalInputTokens"], 100000)
+            self.assertEqual(c2["sessionHitPercent"], 65)
+            self.assertAlmostEqual(c2["sessionHitRatio"], 0.65, places=4)
+            self.assertTrue(c2["latestAvailable"])
+            self.assertEqual(c2["latestCacheReadTokens"], 45000)
+            self.assertEqual(c2["latestTotalInputTokens"], 50000)
+            self.assertEqual(c2["latestHitPercent"], 90)
+
+            # 4. Append RUNNING CHECKPOINT (ignored) + completed CHECKPOINT (counted & attributed to preceding exact model)
+            cp_running = {
+                "step_index": 11,
+                "type": "CHECKPOINT",
+                "status": "RUNNING",
+                "created_at": iso(-12),
+                "input_tokens": 50000,
+                "cache_read_tokens": 0,
+            }
+            cp_row = {
+                "step_index": 12,
+                "type": "CHECKPOINT",
+                "status": "DONE",
+                "created_at": iso(-10),
+                "input_tokens": 20000,
+                "cache_read_tokens": 80000,
+                "output_tokens": 2500,
+                "content": "# Summary",
+            }
+            with tp.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(cp_running) + "\n")
+                f.write(json.dumps(cp_row) + "\n")
+            ctx3 = telemetry.read_context_metrics({"transcriptPath": str(tp), "conversationId": "c-1"}, {})
+            c3 = ctx3["cache"]
+            self.assertTrue(c3["available"])
+            self.assertTrue(c3["latestAvailable"])
+            self.assertEqual(c3["turnCount"], 4)
+            self.assertEqual(c3["sessionCacheReadTokens"], 145000)
+            self.assertEqual(c3["sessionTotalInputTokens"], 200000)
+            self.assertEqual(c3["sessionHitPercent"], 72)
+            self.assertEqual(c3["latestCacheReadTokens"], 80000)
+            self.assertEqual(c3["latestTotalInputTokens"], 100000)
+            self.assertEqual(c3["latestHitPercent"], 80)
+            self.assertEqual(c3["latestModel"], "gemini-4-neon-xhigh")
+            self.assertEqual(len(c3["byModel"]), 1)
+            self.assertEqual(c3["byModel"][0]["model"], "gemini-4-neon-xhigh")
+            self.assertEqual(c3["byModel"][0]["turnCount"], 4)
+
+            # 5. Follow-up PLANNER_RESPONSE after compaction updates totals & latest (cache miss 0% on rebuild)
+            post_cp_turn = {
+                "step_index": 14,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": iso(-2),
+                "model": "gemini-4-neon-xhigh",
+                "input_tokens": 50000,
+                "cache_read_tokens": 0,
+                "output_tokens": 200,
+            }
+            with tp.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(post_cp_turn) + "\n")
+            ctx4 = telemetry.read_context_metrics({"transcriptPath": str(tp), "conversationId": "c-1"}, {})
+            c4 = ctx4["cache"]
+            self.assertTrue(c4["available"])
+            self.assertTrue(c4["latestAvailable"])
+            self.assertEqual(c4["turnCount"], 5)
+            self.assertEqual(c4["sessionCacheReadTokens"], 145000)
+            self.assertEqual(c4["sessionTotalInputTokens"], 250000)
+            self.assertEqual(c4["sessionHitPercent"], 58)
+            self.assertEqual(c4["latestHitPercent"], 0)
+
+            # 6. In-place rewrite with larger content & same inode invalidates incremental signature and rescans cleanly
+            rewritten = [
+                {
+                    "step_index": i + 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": iso(-20 + i),
+                    "model": "claude-sonnet-5-5-medium",
+                    "input_tokens": 1000,
+                    "cache_read_tokens": 9000,
+                    "output_tokens": 100,
+                    "content": "x" * 200,
+                }
+                for i in range(6)
+            ]
+            tp.write_text("\n".join(json.dumps(x) for x in rewritten) + "\n", encoding="utf-8")
+            ctx5 = telemetry.read_context_metrics({"transcriptPath": str(tp), "conversationId": "c-1"}, {})
+            c5 = ctx5["cache"]
+            self.assertEqual(c5["turnCount"], 6)
+            self.assertEqual(c5["sessionCacheReadTokens"], 54000)
+            self.assertEqual(c5["sessionTotalInputTokens"], 60000)
+            self.assertEqual(c5["sessionHitPercent"], 90)
+            self.assertEqual(c5["latestHitPercent"], 90)
+            self.assertEqual(c5["byModel"][0]["model"], "claude-sonnet-5-5-medium")
+
+    def test_cache_hit_rate_per_model_exact_id_subagents_and_compaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            brain = Path(td)
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+
+            def write_tp(cid: str, rows: list[dict]) -> Path:
+                p = brain / cid / ".system_generated" / "logs" / "transcript.jsonl"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+                return p
+
+            parent_cid = "11111111-1111-1111-1111-111111111111"
+            sub_a_cid = "22222222-2222-2222-2222-222222222222"
+            sub_b_cid = "33333333-3333-3333-3333-333333333333"
+            sub_c_cid = "44444444-4444-4444-4444-444444444444"
+            unrelated_cid = "99999999-9999-9999-9999-999999999999"
+
+            # Unrelated top-level conversation (NOT a subagent) mentioned inside GENERIC tool stdout
+            write_tp(
+                unrelated_cid,
+                [
+                    {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>unrelated</USER_REQUEST>"},
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": iso(-50),
+                        "model": "claude-opus-5-5-high",
+                        "input_tokens": 500000,
+                        "cache_read_tokens": 500000,
+                    },
+                ],
+            )
+
+            # Grandchild subagent B (spawned recursively by subagent A)
+            write_tp(
+                sub_b_cid,
+                [
+                    {"step_index": 1, "type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": f"[Message] sender={sub_a_cid}"},
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": iso(-40),
+                        "model": "claude-sonnet-5-5-medium",
+                        "input_tokens": 10000,
+                        "cache_read_tokens": 40000,
+                    },
+                ],
+            )
+
+            # Child subagent A (uses 30-char exact model ID + spawns grandchild B)
+            write_tp(
+                sub_a_cid,
+                [
+                    {"step_index": 1, "type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": f"[Message] sender={parent_cid}"},
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": iso(-70),
+                        "model": "gemini-4-hydrogen-tiered-xhigh",
+                        "input_tokens": 20000,
+                        "cache_read_tokens": 180000,
+                    },
+                    {
+                        "step_index": 3,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "created_at": iso(-65),
+                        "content": f'Created At: x\nCompleted At: y\nCreated the following subagent: {{"conversationId": "{sub_b_cid}"}}',
+                    },
+                ],
+            )
+
+            # Live subagent C (only referenced via raw_subagents hook map so far)
+            sub_c_tp = write_tp(
+                sub_c_cid,
+                [
+                    {"step_index": 1, "type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": f"[Message] sender={parent_cid}"},
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": iso(-20),
+                        "model": "gemini-3.5-flash-lite",
+                        "input_tokens": 15000,
+                        "cache_read_tokens": 15000,
+                    },
+                ],
+            )
+
+            # Parent conversation uses two distinct exact Neon IDs + CHECKPOINT + spawns sub A + prints unrelated UUID
+            parent_tp = write_tp(
+                parent_cid,
+                [
+                    {"step_index": 1, "type": "USER_INPUT", "content": "<USER_REQUEST>multi model test</USER_REQUEST>"},
+                    {
+                        "step_index": 2,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": iso(-100),
+                        "model": "gemini-4-neon-high",
+                        "input_tokens": 10000,
+                        "cache_read_tokens": 90000,
+                    },
+                    {
+                        "step_index": 3,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "created_at": iso(-95),
+                        "content": f'ls output: {unrelated_cid} found in brain/',
+                    },
+                    {
+                        "step_index": 4,
+                        "type": "GENERIC",
+                        "status": "DONE",
+                        "created_at": iso(-90),
+                        "content": f'Created At: x\nCompleted At: y\nCreated the following subagent: {{"conversationId": "{sub_a_cid}"}}',
+                    },
+                    {
+                        "step_index": 5,
+                        "type": "PLANNER_RESPONSE",
+                        "status": "DONE",
+                        "created_at": iso(-55),
+                        "model": "gemini-4-neon-xhigh",
+                        "input_tokens": 30000,
+                        "cache_read_tokens": 120000,
+                    },
+                    {
+                        "step_index": 6,
+                        "type": "CHECKPOINT",
+                        "status": "DONE",
+                        "created_at": iso(-30),
+                        "input_tokens": 10000,
+                        "cache_read_tokens": 90000,
+                        "content": "# Summary",
+                    },
+                ],
+            )
+
+            raw_subs = {sub_c_cid: {"rootConversationId": parent_cid, "state": "running"}}
+            ctx = telemetry.read_context_metrics(
+                {"transcriptPath": str(parent_tp), "conversationId": parent_cid},
+                {},
+                brain_dir=brain,
+                raw_subagents=raw_subs,
+            )
+            c = ctx["cache"]
+            self.assertTrue(c["available"])
+            self.assertEqual(c["subagentCount"], 3)
+            self.assertEqual(c["turnCount"], 6)
+            # Parent: neon-high 100k (90k), neon-xhigh 150k+100k=250k (210k); subA: 200k (180k); subB: 50k (40k); subC: 30k (15k)
+            # Total: 630k, cache: 535k -> 85%
+            self.assertEqual(c["sessionTotalInputTokens"], 630000)
+            self.assertEqual(c["sessionCacheReadTokens"], 535000)
+            self.assertEqual(c["sessionHitPercent"], 85)
+            # Chronologically newest call is sub_c at iso(-20)
+            self.assertEqual(c["latestModel"], "gemini-3.5-flash-lite")
+            self.assertEqual(c["latestHitPercent"], 50)
+
+            # Exact model IDs preserved separately (neon-high vs neon-xhigh NOT merged) and sorted by total tokens desc
+            by_model = c["byModel"]
+            self.assertEqual(
+                [m["model"] for m in by_model],
+                [
+                    "gemini-4-neon-xhigh",
+                    "gemini-4-hydrogen-tiered-xhigh",
+                    "gemini-4-neon-high",
+                    "claude-sonnet-5-5-medium",
+                    "gemini-3.5-flash-lite",
+                ],
+            )
+            self.assertNotIn("claude-opus-5-5-high", [m["model"] for m in by_model])
+            m_map = {m["model"]: m for m in by_model}
+            self.assertEqual(m_map["gemini-4-neon-xhigh"]["turnCount"], 2)  # PLANNER + CHECKPOINT
+            self.assertEqual(m_map["gemini-4-neon-xhigh"]["sessionHitPercent"], 84)
+            self.assertEqual(m_map["gemini-4-neon-xhigh"]["latestHitPercent"], 90)
+            self.assertEqual(m_map["gemini-4-hydrogen-tiered-xhigh"]["personaId"], "hydrogen")
+            self.assertEqual(m_map["gemini-4-hydrogen-tiered-xhigh"]["sessionHitPercent"], 90)
+            self.assertEqual(m_map["claude-sonnet-5-5-medium"]["personaId"], "sonnet")
+            self.assertEqual(m_map["claude-sonnet-5-5-medium"]["sessionHitPercent"], 80)
+
+            # Live subagent append WITHOUT touching parent transcript must refresh cache metrics despite parent cache hit
+            with sub_c_tp.open("a", encoding="utf-8") as f:
+                f.write(
+                    json.dumps(
+                        {
+                            "step_index": 4,
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "created_at": iso(-5),
+                            "model": "gemini-3.5-flash-lite",
+                            "input_tokens": 5000,
+                            "cache_read_tokens": 65000,
+                        }
+                    )
+                    + "\n"
+                )
+            ctx_live = telemetry.read_context_metrics(
+                {"transcriptPath": str(parent_tp), "conversationId": parent_cid},
+                {},
+                brain_dir=brain,
+                raw_subagents=raw_subs,
+            )
+            cl = ctx_live["cache"]
+            self.assertEqual(cl["turnCount"], 7)
+            self.assertEqual(cl["sessionTotalInputTokens"], 700000)
+            self.assertEqual(cl["sessionCacheReadTokens"], 600000)
+            self.assertEqual(cl["latestModel"], "gemini-3.5-flash-lite")
+            self.assertEqual(cl["latestHitPercent"], 93)
+            m_live = {m["model"]: m for m in cl["byModel"]}
+            self.assertEqual(m_live["gemini-3.5-flash-lite"]["turnCount"], 2)
+            self.assertEqual(m_live["gemini-3.5-flash-lite"]["sessionHitPercent"], 80)
+
+    def test_cache_hit_rate_ui_perch_detail_card_and_stage_bundles(self) -> None:
+        pet_view = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        css_block = pet_view.split("export const PET_SHARED_CSS = `", 1)[1].split("`;", 1)[0]
+        perch_css = css_block.split(".perch {", 1)[1].split("}", 1)[0]
+        # Perch stays strictly 192px wide with symmetrical 3-column layout
+        self.assertIn("width: 192px;", perch_css)
+        self.assertIn("grid-template-columns: 1fr 1px 1fr 1px 1fr;", perch_css)
+        self.assertIn("transform: translateZ(0);", perch_css)
+        perch_hover_css = css_block.split(".perch:hover,", 1)[1].split("}", 1)[0]
+        self.assertNotIn("translateY(", perch_hover_css)
+        perch_tip_css = css_block.split(".perch-cache-tip {", 1)[1].split("}", 1)[0]
+        self.assertIn("top: calc(100% + 7px);", perch_tip_css)
+        self.assertIn(".pet-stage.tip-above .perch-cache-tip", css_block)
+        build_mjs = (REPO_ROOT / "ui-src/build.mjs").read_text(encoding="utf-8")
+        self.assertNotIn(".hero-stage-box:has(.pet-stage.show-card)", build_mjs)
+
+        overlay_html = (REPO_ROOT / "ui/overlay.html").read_text(encoding="utf-8")
+        stage_html = (REPO_ROOT / "ui/stage.html").read_text(encoding="utf-8")
+        for bundle_name, bundle in (("overlay.html", overlay_html), ("stage.html", stage_html)):
+            for token in (
+                'id="numCache"',
+                'id="barCache"',
+                'id="tickCacheLast"',
+                'id="perchCacheLbl"',
+                'id="hcCacheRow"',
+                'id="hcCacheVal"',
+                'id="hcCachePct"',
+                'id="hcCacheLast"',
+                'id="hcCacheBar"',
+                'id="hcCacheTick"',
+                'id="perchCacheCell"',
+                'id="perchCacheTip"',
+                'id="hcCacheWrap"',
+                'id="hcCacheModels"',
+                'id="hcCacheTip"',
+                'cache-tip-models',
+            ):
+                self.assertIn(token, bundle, f"{bundle_name} missing {token}")
+
+        for token in (
+            'id="kCacheCard"',
+            'id="kCacheName"',
+            'id="kCachePct"',
+            'id="kCacheVal"',
+            'id="kCacheSub"',
+            'id="kCacheTip"',
+            'kt-models',
+            "repeat(4, minmax(0, 1fr))",
+        ):
+            self.assertIn(token, stage_html, f"stage.html missing {token}")
+
+        # Verify open_hajimi_stage summary includes cache hit rate when mcp is available
+        try:
+            sys.path.insert(0, str(REPO_ROOT / "server"))
+            import hajimi_mcp  # type: ignore
+        except Exception:
+            return
+        fake_snap = {
+            "mood": "coding",
+            "bubble": "Writing code ⌨️",
+            "profile": {"lang": "zh"},
+            "context": {
+                "available": True,
+                "usedRatio": 0.25,
+                "cache": {
+                    "available": True,
+                    "sessionHitPercent": 88,
+                    "latestAvailable": True,
+                    "latestHitPercent": 77,
+                    "byModel": [
+                        {"model": "gemini-4-neon-xhigh", "sessionHitPercent": 94},
+                        {"model": "gemini-helium-high", "sessionHitPercent": 82},
+                    ],
+                },
+            },
+            "quota": {
+                "fiveHour": {"available": True, "remainingPercent": 63},
+                "weekly": {"available": True, "remainingPercent": 91},
+            },
+        }
+        with mock.patch.object(telemetry, "build_snapshot", return_value=fake_snap):
+            res_zh = hajimi_mcp.open_hajimi_stage()
+            self.assertIn("缓存命中 88%（上次 77%；gemini-4-neon-xhigh 94%、gemini-helium-high 82%）", res_zh.content[0].text)
+            fake_snap["profile"]["lang"] = "en"
+            res_en = hajimi_mcp.open_hajimi_stage()
+            self.assertIn("cache hit 88% (last 77%; gemini-4-neon-xhigh 94%, gemini-helium-high 82%)", res_en.content[0].text)
+
+    def test_swift_overlay_perch_hit_priority_and_global_click_release(self) -> None:
+        swift_src = (REPO_ROOT / "overlay/HajimiOverlay.swift").read_text(encoding="utf-8")
+        self.assertIn('let priority = ["card", "buddy", "perch", "actor", "orb", "clone"]', swift_src)
+        self.assertIn("for pad in [CGFloat(0), CGFloat(6)]", swift_src)
+        self.assertIn("private func handleClickRelease(", swift_src)
+        self.assertEqual(swift_src.count("self.handleClickRelease("), 2)
+        self.assertIn("hypot(dx, dy) > 5.0", swift_src)
+        self.assertIn("private func updateCacheHover(", swift_src)
+        self.assertIn("__HAJIMI_SET_CACHE_HOVER__", swift_src)
+        self.assertIn('body["cacheHoverRects"]', swift_src)
+        self.assertIn("(petBottom - sf.minY) < 220", swift_src)
+
+    def test_stop_does_not_celebrate_while_finite_bg_task_or_subagent_is_running(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "antigravity"
+            data_dir = root / "plugin_data/hajimi-starlight"
+            brain_dir = root / "brain"
+            ann_dir = root / "annotations"
+            data_dir.mkdir(parents=True)
+            brain_dir.mkdir(parents=True)
+            ann_dir.mkdir(parents=True)
+
+            now = time.time()
+            iso = lambda offset: telemetry.datetime.fromtimestamp(now + offset, tz=telemetry.timezone.utc).isoformat()
+            cid = "55555555-5555-5555-5555-555555555555"
+            sub_cid = "66666666-6666-6666-6666-666666666666"
+            tp = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            (ann_dir / f"{cid}.pbtxt").write_text('title: "BG Stop Test" plan_execute: false\n', encoding="utf-8")
+
+            # 1. Finite background task still running when Stop (celebrate) fires -> stay bg_tasks, never celebrate
+            tp.write_text(
+                "\n".join(
+                    json.dumps(r)
+                    for r in [
+                        {
+                            "step_index": 1,
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "created_at": iso(-20),
+                            "model": "gemini-4-neon-xhigh",
+                            "tool_calls": [
+                                {"name": "run_command", "args": {"CommandLine": "./install.sh", "toolSummary": "Install plugin"}}
+                            ],
+                        },
+                        {
+                            "step_index": 2,
+                            "type": "GENERIC",
+                            "status": "RUNNING",
+                            "created_at": iso(-15),
+                            "content": f"Created At: {iso(-15)}\nTool is running as a background task with task id: {cid}/task-2\nTask Description: ./install.sh",
+                        },
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (data_dir / "state.json").write_text(
+                json.dumps(
+                    {
+                        "conversationId": cid,
+                        "state": "celebrate",
+                        "event": "Stop",
+                        "updatedAt": now - 1.0,
+                        "modelName": "gemini-4-neon-xhigh",
+                        "transcriptPath": str(tp),
+                        "sessions": {
+                            cid: {
+                                "conversationId": cid,
+                                "state": "celebrate",
+                                "event": "Stop",
+                                "updatedAt": now - 1.0,
+                                "modelName": "gemini-4-neon-xhigh",
+                                "transcriptPath": str(tp),
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(
+                telemetry,
+                "read_quota_metrics",
+                return_value={"available": False, "fiveHour": {}, "weekly": {}, "allGroups": []},
+            ):
+                snap_bg = telemetry.build_snapshot(data_dir=data_dir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+                self.assertEqual(snap_bg["bgTaskCount"], 1)
+                self.assertEqual(snap_bg["effectiveState"], "bg_tasks")
+                self.assertEqual(snap_bg["mood"], "bg_tasks")
+                self.assertEqual(snap_bg["settleState"], "")
+
+                # 2. Background task finishes -> Stop celebrates normally
+                with tp.open("a", encoding="utf-8") as f:
+                    f.write(
+                        json.dumps(
+                            {
+                                "step_index": 3,
+                                "type": "SYSTEM_MESSAGE",
+                                "status": "DONE",
+                                "created_at": iso(-2),
+                                "content": f'Task id "{cid}/task-2" finished with result: OK',
+                            }
+                        )
+                        + "\n"
+                    )
+                snap_done = telemetry.build_snapshot(data_dir=data_dir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+                self.assertEqual(snap_done["bgTaskCount"], 0)
+                self.assertEqual(snap_done["effectiveState"], "celebrate")
+                self.assertEqual(snap_done["mood"], "celebrate")
+                self.assertEqual(snap_done["settleState"], "idle")
+
+                # 3. Daemon-only background task -> still celebrates then settles to bg_tasks
+                tp.write_text(
+                    "\n".join(
+                        json.dumps(r)
+                        for r in [
+                            {
+                                "step_index": 1,
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "created_at": iso(-20),
+                                "model": "gemini-4-neon-xhigh",
+                                "tool_calls": [
+                                    {"name": "run_command", "args": {"CommandLine": "npm run dev", "IsDaemon": True, "toolSummary": "Dev server"}}
+                                ],
+                            },
+                            {
+                                "step_index": 2,
+                                "type": "GENERIC",
+                                "status": "RUNNING",
+                                "created_at": iso(-15),
+                                "content": f"Created At: {iso(-15)}\nTool is running as a background task with task id: {cid}/task-9\nTask Description: npm run dev",
+                            },
+                        ]
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                snap_daemon = telemetry.build_snapshot(data_dir=data_dir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+                self.assertEqual(snap_daemon["bgTaskCount"], 1)
+                self.assertEqual(snap_daemon["effectiveState"], "celebrate")
+                self.assertEqual(snap_daemon["mood"], "celebrate")
+                self.assertEqual(snap_daemon["settleState"], "bg_tasks")
+
+                # 4. Active subagent running when parent Stop fires -> suppress celebrate, stay working
+                sub_tp = brain_dir / sub_cid / ".system_generated" / "logs" / "transcript.jsonl"
+                sub_tp.parent.mkdir(parents=True, exist_ok=True)
+                sub_tp.write_text(
+                    json.dumps({"step_index": 1, "type": "SYSTEM_MESSAGE", "content": "Subagent started"}) + "\n",
+                    encoding="utf-8",
+                )
+                tp.write_text(
+                    "\n".join(
+                        json.dumps(r)
+                        for r in [
+                            {
+                                "step_index": 1,
+                                "type": "PLANNER_RESPONSE",
+                                "status": "DONE",
+                                "created_at": iso(-12),
+                                "model": "gemini-4-neon-xhigh",
+                                "tool_calls": [
+                                    {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "Auditor"}}
+                                ],
+                            },
+                            {
+                                "step_index": 2,
+                                "type": "GENERIC",
+                                "status": "DONE",
+                                "created_at": iso(-10),
+                                "content": f'Created At: {iso(-10)}\nCompleted At: {iso(-10)}\nCreated the following subagent: {{"conversationId": "{sub_cid}"}}',
+                            },
+                        ]
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                snap_sub = telemetry.build_snapshot(data_dir=data_dir, plugin_root=REPO_ROOT, annotations_dir=ann_dir)
+                self.assertEqual(snap_sub["subagentCount"], 1)
+                self.assertEqual(snap_sub["effectiveState"], "working")
+                self.assertEqual(snap_sub["mood"], "working")
+                self.assertEqual(snap_sub["settleState"], "")
+
+    def test_weekly_quota_low_threshold_is_ten_percent(self) -> None:
+        self.assertEqual(telemetry.WEEKLY_LOW_THRESHOLD_PCT, 10)
+        healthy_5h = {"available": True, "remainingFraction": 0.80, "remainingPercent": 80, "resetText": "4h"}
+        healthy_ctx = {"available": True, "usedRatio": 0.20}
+
+        # 11% weekly remaining should NOT trigger alert
+        mood_11, alerts_11, bubble_11 = telemetry.compute_alerts(
+            "idle",
+            healthy_ctx,
+            {"fiveHour": healthy_5h, "weekly": {"available": True, "remainingFraction": 0.11, "remainingPercent": 11, "resetText": "2d"}},
+            lang="zh",
+        )
+        self.assertEqual(mood_11, "idle")
+        self.assertFalse(alerts_11["lowWeekly"])
+        self.assertFalse(alerts_11["quotaLow"])
+        self.assertEqual(bubble_11, "")
+
+        # 10% weekly remaining (exact boundary) MUST trigger alert
+        mood_10, alerts_10, bubble_10 = telemetry.compute_alerts(
+            "idle",
+            healthy_ctx,
+            {"fiveHour": healthy_5h, "weekly": {"available": True, "remainingFraction": 0.10, "remainingPercent": 10, "resetText": "2d"}},
+            lang="zh",
+        )
+        self.assertEqual(mood_10, "quota_warn")
+        self.assertTrue(alerts_10["lowWeekly"])
+        self.assertTrue(alerts_10["quotaLow"])
+        self.assertIn("周配额剩10%", bubble_10)
+
+        # 6% weekly remaining (between old 5% and new 10%) MUST trigger alert
+        mood_6, alerts_6, _ = telemetry.compute_alerts(
+            "idle",
+            healthy_ctx,
+            {"fiveHour": healthy_5h, "weekly": {"available": True, "remainingFraction": 0.06, "remainingPercent": 6, "resetText": "2d"}},
+            lang="en",
+        )
+        self.assertEqual(mood_6, "quota_warn")
+        self.assertTrue(alerts_6["lowWeekly"])
+        self.assertTrue(alerts_6["quotaLow"])
+        self.assertIn("Weekly quota 6% left", alerts_6["quotaMessage"])
+
+        # UI sources and built bundles use the same <= 10 weekly threshold
+        pet_view_src = (REPO_ROOT / "ui-src/src/petView.ts").read_text(encoding="utf-8")
+        stage_entry_src = (REPO_ROOT / "ui-src/src/stageEntry.ts").read_text(encoding="utf-8")
+        self.assertIn("bw.remainingPercent <= 10", pet_view_src)
+        self.assertIn("wkPct <= 10", pet_view_src)
+        self.assertNotIn("remainingPercent <= 5", pet_view_src)
+        self.assertNotIn("wkPct <= 5", pet_view_src)
+        self.assertIn("bw.remainingPercent <= 10", stage_entry_src)
+        self.assertNotIn("remainingPercent <= 5", stage_entry_src)
+
+
 if __name__ == "__main__":
     unittest.main()
 
