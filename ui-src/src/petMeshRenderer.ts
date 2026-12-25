@@ -200,8 +200,16 @@ void main() {
     float earR = earTop * smooth01(0.51, 0.59, aUv.x) * (1.0 - smooth01(0.71, 0.84, aUv.x));
 
     // Crisp real-cat asynchronous ear flicks (long calm hold, sudden sharp twitch!)
-    float flickL = pow(max(0.0, sin(uRawTime * uEarTwitchRate)), 16.0);
-    float flickR = pow(max(0.0, sin(uRawTime * uEarTwitchRate * 0.77 + 2.15)), 16.0);
+    float fl = max(0.0, sin(uRawTime * uEarTwitchRate));
+    float fl2 = fl * fl;
+    float fl4 = fl2 * fl2;
+    float fl8 = fl4 * fl4;
+    float flickL = fl8 * fl8;
+    float fr = max(0.0, sin(uRawTime * uEarTwitchRate * 0.77 + 2.15));
+    float fr2 = fr * fr;
+    float fr4 = fr2 * fr2;
+    float fr8 = fr4 * fr4;
+    float flickR = fr8 * fr8;
     pos.x += (-flickL * earL + flickR * earR) * uEarTwitchAmp;
     pos.y -= (flickL * earL + flickR * earR) * (uEarTwitchAmp * 0.72);
 
@@ -223,8 +231,9 @@ void main() {
       float tailFurnGuard = smooth01(max(0.12, uPinBottom * 0.45), max(0.26, uPinTop * 0.65), h);
       float tailMask = tailVert * tailHoriz * tailFurnGuard;
       float radial = abs(aUv.x - 0.5) * 2.0 + h * 0.85;
-      float tWave = sin(uRawTime * uTailSpeed - radial * 5.0);
-      float tLift = cos(uRawTime * uTailSpeed - radial * 5.0);
+      float tAngle = uRawTime * uTailSpeed - radial * 5.0;
+      float tWave = sin(tAngle);
+      float tLift = cos(tAngle);
       pos.x += tWave * uTailAmp * tailMask;
       pos.y += tLift * (uTailAmp * 0.56) * tailMask;
     }
@@ -280,6 +289,8 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
   const gl = canvas.getContext('webgl', {
     alpha: true,
     antialias: true,
+    depth: false,
+    stencil: false,
     premultipliedAlpha: true,
     preserveDrawingBuffer: false,
     powerPreference: 'low-power',
@@ -321,30 +332,40 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
 
   // Build 32x32 subdivided PlaneGeometry mesh for smooth ear, tail, and hair curvature
   const segs = 32;
-  const verts: number[] = [];
-  const indices: number[] = [];
+  const verts = new Float32Array((segs + 1) * (segs + 1) * 2);
+  let vIdx = 0;
   for (let y = 0; y <= segs; y++) {
+    const vy = y / segs;
     for (let x = 0; x <= segs; x++) {
-      verts.push(x / segs, y / segs);
+      verts[vIdx++] = x / segs;
+      verts[vIdx++] = vy;
     }
   }
+  const indexCount = segs * segs * 6;
+  const indices = new Uint16Array(indexCount);
+  let iIdx = 0;
   for (let y = 0; y < segs; y++) {
     for (let x = 0; x < segs; x++) {
       const a = y * (segs + 1) + x;
       const b = a + 1;
       const c = a + (segs + 1);
       const d = c + 1;
-      indices.push(a, c, b, b, c, d);
+      indices[iIdx++] = a;
+      indices[iIdx++] = c;
+      indices[iIdx++] = b;
+      indices[iIdx++] = b;
+      indices[iIdx++] = c;
+      indices[iIdx++] = d;
     }
   }
 
   const vbo = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
 
   const ibo = gl.createBuffer();
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
 
   const aUvLoc = gl.getAttribLocation(prog, 'aUv');
   const uTimeLoc = gl.getUniformLocation(prog, 'uTime');
@@ -370,14 +391,114 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
   const uOffLoc = gl.getUniformLocation(prog, 'uFrameOffset');
   const uScaleLoc = gl.getUniformLocation(prog, 'uFrameScale');
 
-  const tex = gl.createTexture();
-  let boundImgSrc = '';
-  let boundImgW = 0;
-  let boundImgH = 0;
-
+  // Bind invariant pipeline state once (single program, single VBO/IBO, single texture unit)
+  gl.useProgram(prog);
+  gl.enableVertexAttribArray(aUvLoc);
+  gl.vertexAttribPointer(aUvLoc, 2, gl.FLOAT, false, 0, 0);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.uniform1i(uTexLoc, 0);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.clearColor(0, 0, 0, 0);
+
+  // Per-HTMLImageElement WebGLTexture LRU (avoids img.src string reads & blink/run re-uploads)
+  interface TexEntry {
+    img: HTMLImageElement;
+    tex: WebGLTexture;
+    w: number;
+    h: number;
+  }
+  const MAX_TEX_CACHE = 8;
+  const texMap = new WeakMap<HTMLImageElement, TexEntry>();
+  const texLru: TexEntry[] = [];
+  let activeTex: WebGLTexture | null = null;
+  let lastVpW = -1;
+  let lastVpH = -1;
+
+  // Uniform state cache (skip redundant driver IPC calls for unchanged parameters)
+  let cTime = NaN;
+  let cRawTime = NaN;
+  let cBreath = NaN;
+  let cSway = NaN;
+  let cHair = NaN;
+  let cPinBot = NaN;
+  let cPinTop = NaN;
+  let cCatMode = NaN;
+  let cEarAmp = NaN;
+  let cEarRate = NaN;
+  let cEarFold = NaN;
+  let cTailAmp = NaN;
+  let cTailSpeed = NaN;
+  let cTailSide = NaN;
+  let cPurr = NaN;
+  let cHeadBob = NaN;
+  let cTouchX = NaN;
+  let cTouchY = NaN;
+  let cTouchStr = NaN;
+  let cTouchMode = NaN;
+  let cOff = NaN;
+  let cScale = NaN;
+
+  const touchLru = (entry: TexEntry): void => {
+    const idx = texLru.indexOf(entry);
+    if (idx !== -1 && idx !== texLru.length - 1) {
+      texLru.splice(idx, 1);
+      texLru.push(entry);
+    }
+  };
+
+  const ensureTexture = (img: HTMLImageElement): WebGLTexture | null => {
+    const nw = img.naturalWidth;
+    const nh = img.naturalHeight;
+    let entry = texMap.get(img);
+    if (entry && entry.w === nw && entry.h === nh) {
+      touchLru(entry);
+      return entry.tex;
+    }
+    let targetTex: WebGLTexture | null = entry ? entry.tex : null;
+    if (!targetTex) {
+      if (texLru.length >= MAX_TEX_CACHE) {
+        const evicted = texLru.shift()!;
+        texMap.delete(evicted.img);
+        if (activeTex === evicted.tex) activeTex = null;
+        targetTex = evicted.tex;
+      } else {
+        targetTex = gl.createTexture();
+      }
+    }
+    if (!targetTex) return null;
+    gl.bindTexture(gl.TEXTURE_2D, targetTex);
+    activeTex = targetTex;
+    try {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    } catch {
+      // Strict file:// browsers block cross-origin WebGL texImage2D; return null so 2D canvas fallback renders cleanly
+      gl.deleteTexture(targetTex);
+      if (activeTex === targetTex) activeTex = null;
+      if (entry) {
+        texMap.delete(img);
+        const idx = texLru.indexOf(entry);
+        if (idx !== -1) texLru.splice(idx, 1);
+      }
+      return null;
+    }
+    if (entry) {
+      entry.tex = targetTex;
+      entry.w = nw;
+      entry.h = nh;
+      touchLru(entry);
+    } else {
+      entry = { img, tex: targetTex, w: nw, h: nh };
+      texMap.set(img, entry);
+      texLru.push(entry);
+    }
+    return targetTex;
+  };
 
   const draw = (
     img: HTMLImageElement,
@@ -387,39 +508,25 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     profile: MeshMotionProfile,
     dynamic?: MeshDynamicState,
   ): boolean => {
-    if (!img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0 || !tex) {
+    if (!img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
       return false;
     }
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.useProgram(prog);
-
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    if (img.src !== boundImgSrc || img.naturalWidth !== boundImgW || img.naturalHeight !== boundImgH) {
-      try {
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        boundImgSrc = img.src;
-        boundImgW = img.naturalWidth;
-        boundImgH = img.naturalHeight;
-      } catch {
-        // Strict file:// browsers block cross-origin WebGL texImage2D; return false so 2D canvas fallback renders cleanly
-        boundImgSrc = '';
-        boundImgW = 0;
-        boundImgH = 0;
-        return false;
-      }
+    const targetTex = ensureTexture(img);
+    if (!targetTex) {
+      return false;
     }
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.enableVertexAttribArray(aUvLoc);
-    gl.vertexAttribPointer(aUvLoc, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    const cw = canvas.width;
+    const ch = canvas.height;
+    if (cw !== lastVpW || ch !== lastVpH) {
+      gl.viewport(0, 0, cw, ch);
+      lastVpW = cw;
+      lastVpH = ch;
+    }
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (activeTex !== targetTex) {
+      gl.bindTexture(gl.TEXTURE_2D, targetTex);
+      activeTex = targetTex;
+    }
 
     const cols = Math.max(1, totalCols);
     const idx = Math.max(0, Math.min(cols - 1, frameIdx));
@@ -432,41 +539,60 @@ export function createPetMeshRenderer(canvas: HTMLCanvasElement): PetMeshRendere
     const tailSpeed = (profile.tailSpeed ?? 2.2) * (dynamic?.tailSpeedMult ?? 1.0);
     const earRate = (profile.earTwitchRate ?? 1.8) * (dynamic?.earRateMult ?? 1.0);
     const headBob = (profile.headBobAmp ?? 0.002) * (dynamic?.headBobMult ?? 1.0);
+    const uTimeVal = timeSec * profile.speedRad;
+    const earAmpVal = profile.earTwitchAmp ?? 0.014;
+    const tailAmpVal = profile.tailAmp ?? 0.014;
+    const tailSideVal = profile.tailSide ?? 0.0;
+    const purrVal = profile.purrAmp ?? 0.0;
+    const txVal = dynamic?.touchX ?? 0.0;
+    const tyVal = dynamic?.touchY ?? 0.0;
+    const tStrVal = dynamic?.touchStrength ?? 0.0;
+    const tModeVal = dynamic?.touchMode ?? 0.0;
 
-    gl.uniform1i(uTexLoc, 0);
-    gl.uniform1f(uTimeLoc, timeSec * profile.speedRad);
-    gl.uniform1f(uRawTimeLoc, timeSec);
-    gl.uniform1f(uBreathLoc, profile.breathAmp);
-    gl.uniform1f(uSwayLoc, profile.swayAmp);
-    gl.uniform1f(uHairLoc, profile.hairWaveAmp);
-    gl.uniform1f(uPinBotLoc, profile.pinBottom);
-    gl.uniform1f(uPinTopLoc, profile.pinTop);
-    gl.uniform1f(uCatModeLoc, isCatgirl);
-    gl.uniform1f(uEarTwitchAmpLoc, profile.earTwitchAmp ?? 0.014);
-    gl.uniform1f(uEarTwitchRateLoc, earRate);
-    gl.uniform1f(uEarFoldLoc, earFold);
-    gl.uniform1f(uTailAmpLoc, profile.tailAmp ?? 0.014);
-    gl.uniform1f(uTailSpeedLoc, tailSpeed);
-    gl.uniform1f(uTailSideLoc, profile.tailSide ?? 0.0);
-    gl.uniform1f(uPurrAmpLoc, profile.purrAmp ?? 0.0);
-    gl.uniform1f(uHeadBobLoc, headBob);
-    gl.uniform2f(uTouchPosLoc, dynamic?.touchX ?? 0.0, dynamic?.touchY ?? 0.0);
-    gl.uniform1f(uTouchStrLoc, dynamic?.touchStrength ?? 0.0);
-    gl.uniform1f(uTouchModeLoc, dynamic?.touchMode ?? 0.0);
-    gl.uniform1f(uOffLoc, frameOffset);
-    gl.uniform1f(uScaleLoc, frameScale);
+    if (uTimeVal !== cTime) { gl.uniform1f(uTimeLoc, uTimeVal); cTime = uTimeVal; }
+    if (timeSec !== cRawTime) { gl.uniform1f(uRawTimeLoc, timeSec); cRawTime = timeSec; }
+    if (profile.breathAmp !== cBreath) { gl.uniform1f(uBreathLoc, profile.breathAmp); cBreath = profile.breathAmp; }
+    if (profile.swayAmp !== cSway) { gl.uniform1f(uSwayLoc, profile.swayAmp); cSway = profile.swayAmp; }
+    if (profile.hairWaveAmp !== cHair) { gl.uniform1f(uHairLoc, profile.hairWaveAmp); cHair = profile.hairWaveAmp; }
+    if (profile.pinBottom !== cPinBot) { gl.uniform1f(uPinBotLoc, profile.pinBottom); cPinBot = profile.pinBottom; }
+    if (profile.pinTop !== cPinTop) { gl.uniform1f(uPinTopLoc, profile.pinTop); cPinTop = profile.pinTop; }
+    if (isCatgirl !== cCatMode) { gl.uniform1f(uCatModeLoc, isCatgirl); cCatMode = isCatgirl; }
+    if (earAmpVal !== cEarAmp) { gl.uniform1f(uEarTwitchAmpLoc, earAmpVal); cEarAmp = earAmpVal; }
+    if (earRate !== cEarRate) { gl.uniform1f(uEarTwitchRateLoc, earRate); cEarRate = earRate; }
+    if (earFold !== cEarFold) { gl.uniform1f(uEarFoldLoc, earFold); cEarFold = earFold; }
+    if (tailAmpVal !== cTailAmp) { gl.uniform1f(uTailAmpLoc, tailAmpVal); cTailAmp = tailAmpVal; }
+    if (tailSpeed !== cTailSpeed) { gl.uniform1f(uTailSpeedLoc, tailSpeed); cTailSpeed = tailSpeed; }
+    if (tailSideVal !== cTailSide) { gl.uniform1f(uTailSideLoc, tailSideVal); cTailSide = tailSideVal; }
+    if (purrVal !== cPurr) { gl.uniform1f(uPurrAmpLoc, purrVal); cPurr = purrVal; }
+    if (headBob !== cHeadBob) { gl.uniform1f(uHeadBobLoc, headBob); cHeadBob = headBob; }
+    if (txVal !== cTouchX || tyVal !== cTouchY) { gl.uniform2f(uTouchPosLoc, txVal, tyVal); cTouchX = txVal; cTouchY = tyVal; }
+    if (tStrVal !== cTouchStr) { gl.uniform1f(uTouchStrLoc, tStrVal); cTouchStr = tStrVal; }
+    if (tModeVal !== cTouchMode) { gl.uniform1f(uTouchModeLoc, tModeVal); cTouchMode = tModeVal; }
+    if (frameOffset !== cOff) { gl.uniform1f(uOffLoc, frameOffset); cOff = frameOffset; }
+    if (frameScale !== cScale) { gl.uniform1f(uScaleLoc, frameScale); cScale = frameScale; }
 
-    gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
+    gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_SHORT, 0);
     return true;
   };
 
   const clear = (): void => {
-    gl.viewport(0, 0, canvas.width, canvas.height);
+    const cw = canvas.width;
+    const ch = canvas.height;
+    if (cw !== lastVpW || ch !== lastVpH) {
+      gl.viewport(0, 0, cw, ch);
+      lastVpW = cw;
+      lastVpH = ch;
+    }
     gl.clear(gl.COLOR_BUFFER_BIT);
   };
 
   const dispose = (): void => {
-    if (tex) gl.deleteTexture(tex);
+    for (const entry of texLru) {
+      gl.deleteTexture(entry.tex);
+      texMap.delete(entry.img);
+    }
+    texLru.length = 0;
+    activeTex = null;
     if (vbo) gl.deleteBuffer(vbo);
     if (ibo) gl.deleteBuffer(ibo);
     gl.deleteProgram(prog);

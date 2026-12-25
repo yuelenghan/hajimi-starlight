@@ -16,12 +16,15 @@ Verified local data sources (never fabricates fake numbers):
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import errno
 import fcntl
+import heapq
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -49,6 +52,7 @@ from shared_io import (  # noqa: E402
     is_default_host_data_dir,
     is_subagent_transcript as _is_subagent_transcript,
     load_json,
+    load_json_cached,
     read_annotation_full as _read_annotation_full,
     read_annotation_metadata as _read_annotation_metadata,
     read_annotation_with_mtime as _read_annotation_with_mtime,
@@ -127,20 +131,39 @@ STATE_BUBBLES_I18N: dict[str, dict[str, str]] = {
 STATE_BUBBLES = STATE_BUBBLES_I18N["en"]
 
 
-def parse_iso_seconds(iso_str: str | None, now: float, lang: str = "en") -> tuple[float | None, str]:
+_ISO_TS_CACHE: dict[str, float | None] = {}
+_ISO_TS_CACHE_MAX = 256
+
+
+def _cached_iso_epoch(iso_str: str | None) -> float | None:
     if not iso_str:
-        return None, ""
+        return None
+    s = iso_str if isinstance(iso_str, str) else str(iso_str)
+    hit = _ISO_TS_CACHE.get(s)
+    if hit is not None or s in _ISO_TS_CACHE:
+        return hit
     try:
-        s = str(iso_str).strip()
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        dt = datetime.fromisoformat(s)
+        st = s.strip()
+        if st.endswith("Z"):
+            st = st[:-1] + "+00:00"
+        dt = datetime.fromisoformat(st)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        rem = max(0.0, dt.timestamp() - now)
-        return round(rem, 1), format_duration(rem, lang=lang)
+        val: float | None = dt.timestamp()
     except Exception:
+        val = None
+    if len(_ISO_TS_CACHE) >= _ISO_TS_CACHE_MAX:
+        _ISO_TS_CACHE.pop(next(iter(_ISO_TS_CACHE)), None)
+    _ISO_TS_CACHE[s] = val
+    return val
+
+
+def parse_iso_seconds(iso_str: str | None, now: float, lang: str = "en") -> tuple[float | None, str]:
+    epoch = _cached_iso_epoch(iso_str)
+    if epoch is None:
         return None, ""
+    rem = max(0.0, epoch - now)
+    return round(rem, 1), format_duration(rem, lang=lang)
 
 
 def format_duration(seconds: float | None, lang: str = "en") -> str:
@@ -237,11 +260,48 @@ LUNAR_FESTIVAL_RANGES: list[tuple[str, str, str]] = [
 ]
 
 
+_DATE_YMD_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_FESTIVAL_PACKS_CACHE: dict[str, tuple[int, int, tuple[str, ...]]] = {}
+_FESTIVAL_PACKS_CACHE_MAX = 32
+_FESTIVAL_IDS_ORDERED = ("commander", "christmas", "spring", "midautumn", "halloween")
+
+
+def _get_available_festival_packs(proot: Path) -> tuple[str, ...]:
+    fest_dir = proot / "assets/pet/festivals"
+    key = str(fest_dir)
+    try:
+        st = os.stat(key)
+    except OSError:
+        _FESTIVAL_PACKS_CACHE.pop(key, None)
+        return ()
+    ino = int(getattr(st, "st_ino", 0) or 0)
+    mtime_ns = int(st.st_mtime_ns)
+    cached = _FESTIVAL_PACKS_CACHE.get(key)
+    if cached is not None and cached[0] == ino and cached[1] == mtime_ns:
+        return cached[2]
+    present: set[str] = set()
+    try:
+        with os.scandir(key) as it:
+            for entry in it:
+                name = entry.name
+                if name.endswith(".json"):
+                    present.add(name[:-5])
+                elif name.endswith(".js"):
+                    present.add(name[:-3])
+    except OSError:
+        return ()
+    avail = tuple(fid for fid in _FESTIVAL_IDS_ORDERED if fid in present)
+    if len(_FESTIVAL_PACKS_CACHE) >= _FESTIVAL_PACKS_CACHE_MAX and key not in _FESTIVAL_PACKS_CACHE:
+        _FESTIVAL_PACKS_CACHE.pop(next(iter(_FESTIVAL_PACKS_CACHE)), None)
+    _FESTIVAL_PACKS_CACHE[key] = (ino, mtime_ns, avail)
+    return avail
+
+
 def detect_today_festival(config: dict[str, Any] | None = None) -> str:
     override = (os.environ.get("HAJIMI_DATE_OVERRIDE") or "").strip()
     if not override and isinstance(config, dict):
         override = str(config.get("overrideDate") or "").strip()
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", override):
+    if override and _DATE_YMD_RE.fullmatch(override):
         ymd = override
     else:
         ymd = datetime.now().strftime("%Y-%m-%d")
@@ -267,19 +327,18 @@ def resolve_festival_state(
     if outfit_mode not in VALID_OUTFIT_MODES:
         outfit_mode = "auto"
 
-    def _has_pack(fid: str) -> bool:
-        fest_dir = proot / "assets/pet/festivals"
-        return (fest_dir / f"{fid}.json").is_file() or (fest_dir / f"{fid}.js").is_file()
+    avail_tuple = _get_available_festival_packs(proot)
+    avail_set = set(avail_tuple)
 
-    if orchestrator_role == "commander" and _has_pack("commander"):
+    if orchestrator_role == "commander" and "commander" in avail_set:
         auto_target = "commander"
-    elif detected != "normal" and _has_pack(detected):
+    elif detected != "normal" and detected in avail_set:
         auto_target = detected
     else:
         auto_target = "normal"
 
     candidate = auto_target if outfit_mode == "auto" else outfit_mode
-    if candidate != "normal" and not _has_pack(candidate):
+    if candidate != "normal" and candidate not in avail_set:
         candidate = "normal"
     lang = str(profile.get("lang") or "en")
     if lang not in VALID_LANGS:
@@ -290,10 +349,7 @@ def resolve_festival_state(
         "autoTarget": auto_target,
         "activeFestival": candidate,
         "meta": FESTIVALS_I18N[lang][candidate],
-        "available": [
-            fid for fid in ("commander", "christmas", "spring", "midautumn", "halloween")
-            if _has_pack(fid)
-        ],
+        "available": list(avail_tuple),
     }
 
 
@@ -307,7 +363,7 @@ def _resolve_shared_store_dir(data_dir: Path) -> Path:
 def read_profile(data_dir: Path) -> dict[str, Any]:
     store_dir = _resolve_shared_store_dir(data_dir)
     prof = default_profile()
-    stored = load_json(store_dir / "pet_profile.json")
+    stored = load_json_cached(store_dir / "pet_profile.json")
     for k in ("affection", "pats", "treats", "plays"):
         if isinstance(stored.get(k), (int, float)):
             prof[k] = int(stored[k])
@@ -318,7 +374,7 @@ def read_profile(data_dir: Path) -> dict[str, Any]:
     if isinstance(stored.get("alwaysOnTop"), bool):
         prof["alwaysOnTop"] = stored["alwaysOnTop"]
     else:
-        anchor = load_json(store_dir / "overlay_anchor.json")
+        anchor = load_json_cached(store_dir / "overlay_anchor.json")
         if isinstance(anchor.get("followActiveOnly"), bool):
             prof["alwaysOnTop"] = not anchor["followActiveOnly"]
     if isinstance(stored.get("outfitMode"), str) and stored["outfitMode"].strip().lower() in VALID_OUTFIT_MODES:
@@ -394,7 +450,7 @@ def record_interaction(data_dir: Path, action: str) -> dict[str, Any]:
 
 def read_adapter_config(data_dir: Path) -> dict[str, Any]:
     store_dir = _resolve_shared_store_dir(data_dir)
-    return load_json(store_dir / "adapter_config.json")
+    return load_json_cached(store_dir / "adapter_config.json")
 
 
 def _model_group_type(model_name: str) -> str:
@@ -405,65 +461,104 @@ def _model_group_type(model_name: str) -> str:
 
 
 TITLE_CACHE_TTL_SEC = 45.0
+_LS_TITLE_FAIL_AT: dict[str, float] = {}
+_GOAL_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*/goal\b")
+_GOAL_CODE_STRIP_RE = re.compile(r"```[\s\S]*?```|`[^`]*`")
+_TITLE_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
+_TITLE_META_STRIP_RE = re.compile(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>")
+_TITLE_SLASH_RE = re.compile(r"^/[a-zA-Z0-9_-]+\s+")
+_GOAL_MODE_CACHE: dict[str, tuple[int, int, int, bool]] = {}
+_GOAL_MODE_CACHE_MAX = 128
 
 
-def _detect_goal_mode_from_transcript(tp: Path | None) -> bool:
+def _detect_goal_mode_from_transcript(tp: Path | None, *, st: os.stat_result | None = None) -> bool:
     """Return True if the active conversation has an active /goal session without GOAL_COMPLETE / GOAL_CANCELLED."""
-    if not tp or not tp.is_file():
+    if not tp:
         return False
+    key = str(tp)
+    if st is None:
+        try:
+            st = os.stat(key)
+        except OSError:
+            _GOAL_MODE_CACHE.pop(key, None)
+            return False
+    ino = int(getattr(st, "st_ino", 0) or 0)
+    size = int(st.st_size)
+    mtime_ns = int(st.st_mtime_ns)
+    cached = _GOAL_MODE_CACHE.get(key)
+    if cached is not None and cached[0] == ino and cached[1] == size and cached[2] == mtime_ns:
+        return cached[3]
+    uni = _UNIFIED_TRANSCRIPT_STATE.get(key)
+    if uni is not None and uni["inode"] == ino and uni["size"] == size and uni["mtime_ns"] == mtime_ns:
+        active = bool(uni["goal_active"])
+        if len(_GOAL_MODE_CACHE) >= _GOAL_MODE_CACHE_MAX and key not in _GOAL_MODE_CACHE:
+            _GOAL_MODE_CACHE.pop(next(iter(_GOAL_MODE_CACHE)), None)
+        _GOAL_MODE_CACHE[key] = (ino, size, mtime_ns, active)
+        return active
     try:
-        size = tp.stat().st_size
-        with tp.open("rb") as f:
+        with open(key, "rb") as f:
             if size > 2_097_152:
                 f.seek(size - 2_097_152)
-            chunk = f.read().decode("utf-8", errors="ignore")
+            chunk = f.read()
         active = False
-        for line in chunk.splitlines():
-            if '"USER_INPUT"' in line and ("/goal" in line or "marked this task with /goal" in line):
+        for raw_line in chunk.splitlines():
+            if b'"USER_INPUT"' in raw_line and (b"/goal" in raw_line or b"marked this task with /goal" in raw_line):
                 try:
-                    obj = json.loads(line)
-                    if obj.get("type") == "USER_INPUT":
+                    obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+                    if isinstance(obj, dict) and obj.get("type") == "USER_INPUT":
                         c = str(obj.get("content") or "")
-                        if re.search(r"<USER_REQUEST>\s*/goal\b", c) or "marked this task with /goal" in c:
+                        if _GOAL_USER_REQ_RE.search(c) or "marked this task with /goal" in c:
                             active = True
                 except Exception:
                     pass
-            elif '"PLANNER_RESPONSE"' in line and ("GOAL_COMPLETE" in line or "GOAL_CANCELLED" in line):
+            elif b'"PLANNER_RESPONSE"' in raw_line and (b"GOAL_COMPLETE" in raw_line or b"GOAL_CANCELLED" in raw_line):
                 try:
-                    obj = json.loads(line)
-                    if obj.get("type") == "PLANNER_RESPONSE":
+                    obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+                    if isinstance(obj, dict) and obj.get("type") == "PLANNER_RESPONSE":
                         c = str(obj.get("content") or "")
                         # Ignore documentation mentions inside backticks or code fences
-                        stripped = re.sub(r"```[\s\S]*?```|`[^`]*`", "", c)
+                        stripped = _GOAL_CODE_STRIP_RE.sub("", c)
                         if "<!-- GOAL_COMPLETE -->" in stripped or "<!-- GOAL_CANCELLED -->" in stripped:
                             active = False
                 except Exception:
                     pass
+        if len(_GOAL_MODE_CACHE) >= _GOAL_MODE_CACHE_MAX and key not in _GOAL_MODE_CACHE:
+            _GOAL_MODE_CACHE.pop(next(iter(_GOAL_MODE_CACHE)), None)
+        _GOAL_MODE_CACHE[key] = (ino, size, mtime_ns, active)
         return active
     except Exception:
         return False
 
 
-def _extract_title_from_transcript(tp: Path | None) -> str:
-    if not tp or not tp.is_file():
+def _extract_title_from_user_content(raw: str) -> str:
+    m = _TITLE_USER_REQ_RE.search(raw)
+    text = m.group(1) if m else _TITLE_META_STRIP_RE.sub("", raw)
+    text = _TITLE_SLASH_RE.sub("", text.strip())
+    text = " ".join(text.split())
+    if not text:
         return ""
+    return text[:35] + "…" if len(text) > 36 else text
+
+
+def _extract_title_from_transcript(tp: Path | None) -> str:
+    if not tp:
+        return ""
+    key = str(tp)
+    uni = _UNIFIED_TRANSCRIPT_STATE.get(key)
+    if uni is not None and uni.get("first_user_title"):
+        return str(uni["first_user_title"])
     try:
-        with tp.open("rb") as f:
-            head = f.read(8192).decode("utf-8", errors="ignore")
-        for line in head.splitlines():
-            if '"USER_INPUT"' not in line:
+        with open(key, "rb") as f:
+            head = f.read(8192)
+        for raw_line in head.splitlines():
+            if b'"USER_INPUT"' not in raw_line:
                 continue
-            obj = json.loads(line)
-            if obj.get("type") != "USER_INPUT":
+            obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+            if not isinstance(obj, dict) or obj.get("type") != "USER_INPUT":
                 continue
-            raw = str(obj.get("content") or "")
-            m = re.search(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", raw)
-            text = m.group(1) if m else re.sub(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", "", raw)
-            text = re.sub(r"^/[a-zA-Z0-9_-]+\s+", "", text.strip())
-            text = " ".join(text.split())
-            if not text:
-                continue
-            return text[:35] + "…" if len(text) > 36 else text
+            title = _extract_title_from_user_content(str(obj.get("content") or ""))
+            if title:
+                return title
     except Exception:
         return ""
     return ""
@@ -484,13 +579,22 @@ def _resolve_session_title(
 
     # Refresh official title from ConversationService when LS env vars are available
     live_title = ""
-    if conv_id and (not cached_title or (now - cached_at) > TITLE_CACHE_TTL_SEC):
-        live = _fetch_title_via_ls(conv_id)
-        if live:
-            title_cache[conv_id] = {"title": live, "fetchedAt": round(now, 3)}
-            cached_title = live
-            live_title = live
-            dirty = True
+    if (
+        conv_id
+        and (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+        and (not cached_title or (now - cached_at) > TITLE_CACHE_TTL_SEC)
+    ):
+        fail_at = _LS_TITLE_FAIL_AT.get(conv_id, 0.0)
+        if (now - fail_at) >= 30.0:
+            live = _fetch_title_via_ls(conv_id)
+            if live:
+                _LS_TITLE_FAIL_AT.pop(conv_id, None)
+                title_cache[conv_id] = {"title": live, "fetchedAt": round(now, 3)}
+                cached_title = live
+                live_title = live
+                dirty = True
+            else:
+                _LS_TITLE_FAIL_AT[conv_id] = now
 
     entry_title = str(entry.get("title") or "").strip()
     if live_title:
@@ -668,105 +772,406 @@ def _clean_sub_arg(raw: Any) -> str:
     return str(txt).strip()
 
 
-def _extract_subagents_from_transcript(tp: Path | None, cache: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
-    """Read-only ground-truth active subagent scan from parent transcript.jsonl (mtime+size cached)."""
-    if not tp or not tp.is_file():
-        return [], False
-    try:
-        st = tp.stat()
-        key = str(tp)
-        sig = f"{st.st_size}:{st.st_mtime_ns}"
-        cached = cache.get(key)
-        if isinstance(cached, dict) and cached.get("sig") == sig and isinstance(cached.get("subs"), list):
-            return list(cached["subs"]), False
+_SUB_CP_BLK_RE = re.compile(r'\{[\s\S]*?"running"\s*:\s*(?:true|false)\s*\}')
+_SUB_CP_CID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{32,48})"')
+_SUB_CP_RUN_RE = re.compile(r'"running"\s*:\s*(true|false)')
+_SUB_CP_TYPE_RE = re.compile(r'"typeName"\s*:\s*"([^"]*)"')
+_SUB_CP_ROLE_RE = re.compile(r'"role"\s*:\s*"([^"]*)"')
+_UUID_RE = re.compile(r"[0-9a-fA-F-]{32,48}")
+_CACHE_SPAWN_RE = re.compile(
+    r"\ACreated At:[^\n]*\nCompleted At:[^\n]*\nCreated the following (?:subagent|worker|agent)[^\{]*\{[\s\S]*?\"conversationId\"\s*:\s*\"([0-9a-fA-F-]{32,48})\"",
+    re.IGNORECASE,
+)
+_NON_MODEL_ENTRY_TYPES = {"GENERIC", "USER_INPUT", "SYSTEM_MESSAGE"}
 
-        active: dict[str, dict[str, Any]] = {}
-        ever_seen: dict[str, dict[str, Any]] = {}
-        queued_spawns: list[tuple[str, str, str]] = []
-        with tp.open("rb") as f:
-            raw_text = f.read().decode("utf-8", errors="ignore")
-        for line in raw_text.splitlines():
-            if not (
-                '"CHECKPOINT"' in line
-                or "invoke_subagent" in line
-                or "Created the following subagent:" in line
-                or "send_message" in line
-                or "manage_subagents" in line
-                or ("sender=" in line and "[Message]" in line)
-            ):
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(obj, dict):
-                continue
-            t = obj.get("type")
-            c = str(obj.get("content") or "")
-            ts = _parse_iso_timestamp(obj.get("created_at"))
-            if t == "CHECKPOINT" and "# Subagents" in c:
-                sec = c.split("# Subagents", 1)[1]
-                for stop_hdr in ("# Conversation Logs", "# Running Background Tasks"):
-                    if stop_hdr in sec:
-                        sec = sec.split(stop_hdr, 1)[0]
-                for m_blk in re.finditer(r"\{[\s\S]*?\"running\"\s*:\s*(?:true|false)\s*\}", sec):
-                    blk = m_blk.group(0)
-                    m_cid = re.search(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{32,48})"', blk)
-                    m_run = re.search(r'"running"\s*:\s*(true|false)', blk)
-                    if not m_cid or not m_run:
-                        continue
-                    sid = m_cid.group(1)
-                    m_type = re.search(r'"typeName"\s*:\s*"([^"]*)"', blk)
-                    m_role = re.search(r'"role"\s*:\s*"([^"]*)"', blk)
-                    meta = {
-                        "conversationId": sid,
-                        "typeName": m_type.group(1) if m_type else "",
-                        "role": m_role.group(1) if m_role else "",
-                        "modelArg": "",
-                        "startedAt": ts,
-                        "updatedAt": ts,
-                    }
-                    ever_seen[sid] = dict(meta)
-                    if m_run.group(1) == "true":
-                        active[sid] = dict(meta)
-                    else:
-                        active.pop(sid, None)
-            elif t == "PLANNER_RESPONSE":
-                for tc in (obj.get("tool_calls") or []):
-                    if not isinstance(tc, dict):
-                        continue
-                    tname = str(tc.get("name") or "")
-                    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
-                    if tname == "invoke_subagent":
-                        queued_spawns.append((
-                            _clean_sub_arg(args.get("TypeName")),
-                            _clean_sub_arg(args.get("Role"))[:24],
-                            _clean_sub_arg(args.get("Model"))[:64],
-                        ))
-                    elif tname == "send_message":
-                        recip = _clean_sub_arg(args.get("Recipient"))
-                        if recip in ever_seen:
-                            revived = dict(ever_seen[recip])
-                            revived["startedAt"] = ts or revived.get("startedAt", 0.0)
-                            revived["updatedAt"] = ts or revived.get("updatedAt", 0.0)
-                            active[recip] = revived
-                    elif tname == "manage_subagents":
-                        act = _clean_sub_arg(args.get("Action"))
-                        if act == "kill_all":
-                            active.clear()
-                        elif act == "kill":
-                            raw_ids = args.get("ConversationIds")
-                            if isinstance(raw_ids, list):
-                                for tid in raw_ids:
-                                    active.pop(_clean_sub_arg(tid), None)
-                            elif isinstance(raw_ids, str):
-                                for tid in re.findall(r"[0-9a-fA-F-]{32,48}", raw_ids):
-                                    active.pop(tid, None)
-            elif t == "GENERIC" and "Created the following subagent:" in c:
+_UNIFIED_TRANSCRIPT_STATE: dict[str, dict[str, Any]] = {}
+_UNIFIED_TRANSCRIPT_STATE_MAX = 64
+_CHILD_SUBAGENT_MEM_CACHE: dict[str, dict[str, Any]] = {}
+_CHILD_SUBAGENT_MEM_CACHE_MAX = 256
+
+
+def _new_unified_transcript_state(inode: int) -> dict[str, Any]:
+    return {
+        "inode": inode,
+        "size": 0,
+        "mtime_ns": 0,
+        "offset": 0,
+        "tail_sig": b"",
+        "line_seq": 0,
+        # Context / tail projection
+        "latest_planner_usage": None,
+        "latest_planner_step": 0,
+        "latest_planner_seq": -1,
+        "latest_any_usage": None,
+        "latest_any_step": 0,
+        "latest_any_seq": -1,
+        "latest_non_cp_step": 0,
+        "latest_non_cp_seq": -1,
+        "latest_entry_type": "",
+        "latest_entry_at": 0.0,
+        "latest_planner_has_tools": None,
+        "latest_cp_obj": None,
+        "latest_cp_raw_step": 0,
+        "latest_cp_step": 0,
+        "latest_cp_seq": -1,
+        "latest_cp_status": "",
+        "compacted_at": 0.0,
+        "first_planner_head": None,
+        # Title & goal & selected model
+        "first_user_title": "",
+        "goal_active": False,
+        "selected_model": "",
+        "selected_step": -1,
+        # Plan-Execute phase projection
+        "plan_mode": None,
+        "has_any_plan_sys": False,
+        "phase_latest_planner_step": -1,
+        "has_planner_after_phase": False,
+        "phase_planner_model": "",
+        # Background tasks projection
+        "bg_active": {},
+        "bg_step_meta": {},
+        "bg_kill_meta": {},
+        # Subagents projection
+        "sub_active": {},
+        "sub_ever_seen": {},
+        "sub_queued_spawns": [],
+        # Session cache stats projection
+        "session_cache": 0,
+        "session_total": 0,
+        "turn_count": 0,
+        "latest_cache": 0,
+        "latest_total": 0,
+        "latest_model": "",
+        "latest_ts": 0.0,
+        "last_seen_model": "",
+        "by_model": {},
+        "child_ids": [],
+        "child_seen": set(),
+    }
+
+
+def _add_unified_child(state: dict[str, Any], cid_val: str) -> None:
+    c = cid_val.strip()
+    if c and c not in state["child_seen"]:
+        state["child_seen"].add(c)
+        state["child_ids"].append(c)
+
+
+def _apply_unified_line(
+    state: dict[str, Any],
+    raw_line: bytes,
+    deferred_generic: deque[tuple[int, bytes]],
+    pre_obj: dict[str, Any] | None = None,
+) -> None:
+    line_seq = int(state["line_seq"]) + 1
+    state["line_seq"] = line_seq
+
+    if pre_obj is None:
+        has_planner = b'"PLANNER_RESPONSE"' in raw_line
+        has_user = b'"USER_INPUT"' in raw_line
+        has_cp = b'"CHECKPOINT"' in raw_line
+        has_tok = b'"input_tokens"' in raw_line
+        has_msg = b"[Message]" in raw_line and b"sender=" in raw_line
+        has_bg_kw = (
+            b"background task" in raw_line
+            or b"/task-" in raw_line
+            or b"manage_task" in raw_line
+            or b"cancelled" in raw_line
+            or b"canceled" in raw_line
+        )
+        has_sub_kw = (
+            b"invoke_subagent" in raw_line
+            or b"Created the following" in raw_line
+            or b"send_message" in raw_line
+            or b"manage_subagents" in raw_line
+        )
+        has_phase_kw = b"Plan mode is " in raw_line or b"[plan review due]" in raw_line
+        has_kill_wait = bool(state["bg_kill_meta"]) and b'"GENERIC"' in raw_line
+        has_escape = b"\\u" in raw_line and (b'"SYSTEM_MESSAGE"' in raw_line or b'"GENERIC"' in raw_line)
+        if not (
+            has_planner
+            or has_user
+            or has_cp
+            or has_tok
+            or has_msg
+            or has_bg_kw
+            or has_sub_kw
+            or has_phase_kw
+            or has_kill_wait
+            or has_escape
+        ):
+            if b'"GENERIC"' in raw_line and b'"step_index"' in raw_line:
+                deferred_generic.append((line_seq, raw_line))
+            return
+        try:
+            obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+        except Exception:
+            return
+    else:
+        obj = pre_obj
+
+    if not isinstance(obj, dict):
+        return
+
+    otype = str(obj.get("type") or "")
+    si = obj.get("step_index")
+    ostep = int(si or 0) if isinstance(si, (int, float)) else 0
+    raw_c = obj.get("content")
+    c = str(raw_c or "") if raw_c is not None else ""
+    ts = _parse_iso_timestamp(obj.get("created_at"))
+
+    # 1. Context tail & head baseline tracking
+    if otype in {"PLANNER_RESPONSE", "GENERIC", "USER_INPUT"} and ostep > 0:
+        state["latest_non_cp_step"] = ostep
+        state["latest_non_cp_seq"] = line_seq
+        state["latest_entry_type"] = otype
+        state["latest_entry_at"] = ts
+        if otype == "PLANNER_RESPONSE":
+            tc = obj.get("tool_calls")
+            state["latest_planner_has_tools"] = bool(isinstance(tc, list) and len(tc) > 0)
+
+    if otype == "CHECKPOINT":
+        state["latest_cp_obj"] = {
+            "output_tokens": obj.get("output_tokens"),
+            "model": obj.get("model"),
+            "created_at": obj.get("created_at"),
+            "status": obj.get("status"),
+            "content_len": len(c),
+        }
+        state["latest_cp_raw_step"] = ostep
+        state["latest_cp_step"] = ostep or 1
+        state["latest_cp_seq"] = line_seq
+        state["latest_cp_status"] = str(obj.get("status") or "").upper()
+        if ts > 0:
+            state["compacted_at"] = ts
+
+    if "input_tokens" in obj and otype != "CHECKPOINT":
+        u_snap = {
+            "input_tokens": obj.get("input_tokens"),
+            "cache_read_tokens": obj.get("cache_read_tokens"),
+            "output_tokens": obj.get("output_tokens"),
+            "model": obj.get("model"),
+            "created_at": obj.get("created_at"),
+        }
+        state["latest_any_usage"] = u_snap
+        state["latest_any_step"] = ostep
+        state["latest_any_seq"] = line_seq
+        if otype == "PLANNER_RESPONSE":
+            state["latest_planner_usage"] = u_snap
+            state["latest_planner_step"] = ostep
+            state["latest_planner_seq"] = line_seq
+            if state["first_planner_head"] is None:
+                in_tok0 = int(obj.get("input_tokens") or 0) + int(obj.get("cache_read_tokens") or 0)
+                state["first_planner_head"] = (ostep, in_tok0, str(obj.get("model") or ""))
+
+    # 2. Type-specific projections (title, goal, selected model, phase, bg tasks, subagents)
+    bg_active: dict[str, dict[str, Any]] = state["bg_active"]
+    bg_step_meta: dict[int, list[tuple[str, str, bool, float | None, str]]] = state["bg_step_meta"]
+    bg_kill_meta: dict[int, list[str]] = state["bg_kill_meta"]
+    sub_active: dict[str, dict[str, Any]] = state["sub_active"]
+    sub_ever_seen: dict[str, dict[str, Any]] = state["sub_ever_seen"]
+    sub_queued: list[tuple[str, str, str]] = state["sub_queued_spawns"]
+
+    if otype == "USER_INPUT":
+        if not state["first_user_title"] and c:
+            t_cand = _extract_title_from_user_content(c)
+            if t_cand:
+                state["first_user_title"] = t_cand
+        if "/goal" in c or "marked this task with /goal" in c:
+            if _GOAL_USER_REQ_RE.search(c) or "marked this task with /goal" in c:
+                state["goal_active"] = True
+        if "Model Selection" in c:
+            for block in _MODEL_SETTINGS_BLOCK_RE.findall(c):
+                for match in _MODEL_SELECTION_RE.findall(block):
+                    cand = match.strip()
+                    if cand and "`" not in cand and "/" not in cand and cand.lower() not in {"none", "auto"}:
+                        state["selected_model"] = cand
+                        state["selected_step"] = int(si if si is not None else -1)
+        state["plan_mode"] = True
+        state["has_planner_after_phase"] = False
+        state["phase_planner_model"] = ""
+
+    elif otype == "SYSTEM_MESSAGE":
+        if "Plan mode is on" in c or "Plan mode is off" in c:
+            state["has_any_plan_sys"] = True
+        if "[plan review due]" in c or "Plan mode is off" in c:
+            state["plan_mode"] = False
+            state["has_planner_after_phase"] = False
+            state["phase_planner_model"] = ""
+        elif "Plan mode is on" in c:
+            state["plan_mode"] = True
+            state["has_planner_after_phase"] = False
+            state["phase_planner_model"] = ""
+        if "[Message]" in c and "sender=" in c:
+            for m_sd in _SUB_SENDER_RE.findall(c):
+                sub_active.pop(m_sd, None)
+                _add_unified_child(state, m_sd)
+
+    elif otype == "CHECKPOINT":
+        # Subagents snapshot
+        if "# Subagents" in c:
+            sec_s = c.split("# Subagents", 1)[1]
+            for stop_hdr in ("# Conversation Logs", "# Running Background Tasks"):
+                if stop_hdr in sec_s:
+                    sec_s = sec_s.split(stop_hdr, 1)[0]
+            for m_cid_all in _SUB_CP_CID_RE.findall(sec_s):
+                _add_unified_child(state, m_cid_all)
+            for m_blk in _SUB_CP_BLK_RE.finditer(sec_s):
+                blk = m_blk.group(0)
+                m_cid = _SUB_CP_CID_RE.search(blk)
+                m_run = _SUB_CP_RUN_RE.search(blk)
+                if not m_cid or not m_run:
+                    continue
+                sid = m_cid.group(1)
+                m_type = _SUB_CP_TYPE_RE.search(blk)
+                m_role = _SUB_CP_ROLE_RE.search(blk)
+                meta = {
+                    "conversationId": sid,
+                    "typeName": m_type.group(1) if m_type else "",
+                    "role": m_role.group(1) if m_role else "",
+                    "modelArg": "",
+                    "startedAt": ts,
+                    "updatedAt": ts,
+                }
+                sub_ever_seen[sid] = dict(meta)
+                if m_run.group(1) == "true":
+                    sub_active[sid] = dict(meta)
+                else:
+                    sub_active.pop(sid, None)
+        # Authoritative compaction snapshot for BG tasks
+        bg_active.clear()
+        if "# Running Background Tasks" in c:
+            sec_b = c.split("# Running Background Tasks", 1)[1]
+            for stop_hdr in ("# Subagents", "# Conversation Logs"):
+                if stop_hdr in sec_b:
+                    sec_b = sec_b.split(stop_hdr, 1)[0]
+            for bobj in _iter_checkpoint_task_dicts(sec_b):
+                try:
+                    tid = str(bobj.get("taskId") or "").strip()
+                    if tid:
+                        tname = str(bobj.get("toolName") or "").strip() or "run_command"
+                        desc = str(bobj.get("description") or "").strip()
+                        m_td = _BG_TIMER_DESC_RE.match(desc)
+                        is_oneshot_timer = bool(m_td) or (tname == "schedule" and desc.startswith("Timer:"))
+                        if m_td:
+                            tname = "schedule"
+                        created_at = _parse_iso_timestamp(bobj.get("startTime"))
+                        cp_item: dict[str, Any] = {
+                            "taskId": tid,
+                            "shortId": tid.split("task-")[-1],
+                            "toolName": tname,
+                            "summary": _clean_bg_summary(bobj.get("toolSummary") or (m_td.group(2) if m_td else "") or tname),
+                            "isDaemon": bool(bobj.get("isDaemon")),
+                            "isOneShotTimer": is_oneshot_timer,
+                            "createdAt": created_at,
+                        }
+                        if m_td and created_at > 0:
+                            cp_dur = _parse_timer_duration_seconds(m_td.group(1))
+                            if cp_dur is not None:
+                                cp_item["expiresAt"] = created_at + cp_dur + 15.0
+                        bg_active[tid] = cp_item
+                except Exception:
+                    continue
+
+    elif otype == "PLANNER_RESPONSE":
+        if "GOAL_COMPLETE" in c or "GOAL_CANCELLED" in c:
+            stripped = _GOAL_CODE_STRIP_RE.sub("", c)
+            if "<!-- GOAL_COMPLETE -->" in stripped or "<!-- GOAL_CANCELLED -->" in stripped:
+                state["goal_active"] = False
+        if isinstance(si, int) and si > int(state["phase_latest_planner_step"]):
+            state["phase_latest_planner_step"] = si
+        if state["has_any_plan_sys"]:
+            state["has_planner_after_phase"] = True
+            pm = str(obj.get("model") or "").strip()
+            if pm:
+                state["phase_planner_model"] = pm
+        calls = obj.get("tool_calls")
+        if calls:
+            metas: list[tuple[str, str, bool, float | None, str]] = []
+            kills: list[str] = []
+            for tc in calls:
+                if not isinstance(tc, dict):
+                    continue
+                tname = str(tc.get("name") or "")
+                args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                if tname == "invoke_subagent":
+                    sub_queued.append((
+                        _clean_sub_arg(args.get("TypeName")),
+                        _clean_sub_arg(args.get("Role"))[:24],
+                        _clean_sub_arg(args.get("Model"))[:64],
+                    ))
+                elif tname == "send_message":
+                    recip = _clean_sub_arg(args.get("Recipient"))
+                    if recip in sub_ever_seen:
+                        revived = dict(sub_ever_seen[recip])
+                        revived["startedAt"] = ts or revived.get("startedAt", 0.0)
+                        revived["updatedAt"] = ts or revived.get("updatedAt", 0.0)
+                        sub_active[recip] = revived
+                elif tname == "manage_subagents":
+                    act = _clean_sub_arg(args.get("Action"))
+                    if act == "kill_all":
+                        sub_active.clear()
+                    elif act == "kill":
+                        raw_ids = args.get("ConversationIds")
+                        if isinstance(raw_ids, list):
+                            for tid in raw_ids:
+                                sub_active.pop(_clean_sub_arg(tid), None)
+                        elif isinstance(raw_ids, str):
+                            for tid in _UUID_RE.findall(raw_ids):
+                                sub_active.pop(tid, None)
+                elif isinstance(si, int) and tname in {"run_command", "schedule", "run_workflow"}:
+                    raw_sum = args.get("toolSummary") or args.get("Description") or args.get("Prompt") or tname
+                    raw_daemon = args.get("IsDaemon")
+                    is_d = raw_daemon is True or str(raw_daemon).strip().lower() == "true"
+                    dur_sec: float | None = None
+                    timer_cond = ""
+                    if tname == "schedule":
+                        dur_str = _unquote_arg(args.get("DurationSeconds"))
+                        cron_str = _unquote_arg(args.get("CronExpression"))
+                        if dur_str and not cron_str:
+                            try:
+                                dur_sec = float(dur_str)
+                            except Exception:
+                                dur_sec = None
+                            raw_cond = _unquote_arg(args.get("TimerCondition"))
+                            timer_cond = "" if raw_cond.lower() == "never" else raw_cond
+                    metas.append((tname, _clean_bg_summary(raw_sum, tname), is_d, dur_sec, timer_cond))
+                elif isinstance(si, int) and tname == "manage_task":
+                    m_act = _unquote_arg(args.get("Action")).lower()
+                    m_tid = _unquote_arg(args.get("TaskId"))
+                    if m_act in {"kill", "cancel", "terminate"} and m_tid:
+                        kills.append(m_tid)
+            if isinstance(si, int):
+                if metas:
+                    bg_step_meta[si] = metas
+                    if len(bg_step_meta) > 16:
+                        for old_s in [k for k in bg_step_meta if k < si - 10]:
+                            bg_step_meta.pop(old_s, None)
+                if kills:
+                    bg_kill_meta[si] = kills
+
+    elif otype == "GENERIC":
+        cs = c.rstrip()
+        if cs.endswith("Plan mode is off."):
+            state["has_any_plan_sys"] = True
+            state["plan_mode"] = False
+            state["has_planner_after_phase"] = False
+            state["phase_planner_model"] = ""
+        elif cs.endswith("Plan mode is on."):
+            state["has_any_plan_sys"] = True
+            state["plan_mode"] = True
+            state["has_planner_after_phase"] = False
+            state["phase_planner_model"] = ""
+        if "Created the following" in c:
+            m_sp = _CACHE_SPAWN_RE.search(c)
+            if m_sp:
+                _add_unified_child(state, m_sp.group(1))
+            if "Created the following subagent:" in c:
                 m_cr = _SUB_CREATED_RE.search(c)
                 if m_cr:
                     sid = m_cr.group(1)
-                    sp_type, sp_role, sp_model = queued_spawns.pop(0) if queued_spawns else ("", "", "")
+                    sp_type, sp_role, sp_model = sub_queued.pop(0) if sub_queued else ("", "", "")
                     if sp_model.lower() == "inherit":
                         sp_model = ""
                     meta = {
@@ -777,17 +1182,307 @@ def _extract_subagents_from_transcript(tp: Path | None, cache: dict[str, Any]) -
                         "startedAt": ts,
                         "updatedAt": ts,
                     }
-                    ever_seen[sid] = dict(meta)
-                    active[sid] = dict(meta)
-            elif t == "SYSTEM_MESSAGE" and "[Message]" in c and "sender=" in c:
-                for m_sd in _SUB_SENDER_RE.findall(c):
-                    active.pop(m_sd, None)
+                    sub_ever_seen[sid] = dict(meta)
+                    sub_active[sid] = dict(meta)
+        c_strip = c.lstrip()
+        if obj.get("status") == "RUNNING" and "Tool is running as a background task with task id:" in c_strip:
+            m_st = _BG_TASK_START_RE.search(c_strip)
+            if m_st:
+                tid = m_st.group(1)
+                m_desc = _BG_TASK_DESC_RE.search(c_strip)
+                desc_line = m_desc.group(1).strip() if m_desc else ""
+                m_timer = _BG_TIMER_DESC_RE.match(desc_line)
+                m_cron = _BG_CRON_DESC_RE.match(desc_line)
+                expected_tool = (
+                    "schedule" if (m_timer or m_cron)
+                    else ("non_schedule" if desc_line else None)
+                )
+                tname, summary, is_d, dur_sec, timer_cond = "run_command", "后台任务", False, None, ""
+                if isinstance(si, int):
+                    for back in range(1, 7):
+                        bucket = bg_step_meta.get(si - back)
+                        if not bucket:
+                            continue
+                        pick_idx: int | None = None
+                        if expected_tool == "schedule":
+                            for idx, entry in enumerate(bucket):
+                                if entry[0] == "schedule":
+                                    pick_idx = idx
+                                    break
+                        elif expected_tool == "non_schedule":
+                            for idx, entry in enumerate(bucket):
+                                if entry[0] != "schedule":
+                                    pick_idx = idx
+                                    break
+                        else:
+                            pick_idx = 0
+                        if pick_idx is not None:
+                            tname, summary, is_d, dur_sec, timer_cond = bucket.pop(pick_idx)
+                            break
+                if m_timer:
+                    tname = "schedule"
+                    is_oneshot = True
+                    if dur_sec is None:
+                        dur_sec = _parse_timer_duration_seconds(m_timer.group(1))
+                    if summary == "后台任务" or not summary:
+                        summary = _clean_bg_summary(m_timer.group(2) or "Timer", "schedule")
+                elif m_cron:
+                    tname = "schedule"
+                    is_oneshot = False
+                    if summary == "后台任务" or not summary:
+                        summary = _clean_bg_summary(m_cron.group(2) or "Cron", "schedule")
+                else:
+                    is_oneshot = (tname == "schedule" and dur_sec is not None)
+                item: dict[str, Any] = {
+                    "taskId": tid,
+                    "shortId": tid.split("task-")[-1],
+                    "toolName": tname,
+                    "summary": summary,
+                    "isDaemon": is_d,
+                    "isOneShotTimer": is_oneshot,
+                    "createdAt": ts,
+                }
+                if is_oneshot and timer_cond:
+                    item["timerCondition"] = timer_cond
+                if is_oneshot and dur_sec is not None and ts > 0:
+                    item["expiresAt"] = ts + dur_sec + 15.0
+                bg_active[tid] = item
+        if "Command output:" not in c_strip:
+            if "background task(s) currently running" in c_strip:
+                m_list = _BG_TASK_LIST_RE.search(c_strip)
+                if m_list:
+                    n_running = int(m_list.group(1))
+                    if n_running == 0:
+                        bg_active.clear()
+                    else:
+                        live_ids = set(_BG_TASK_JSON_RE.findall(c_strip))
+                        if live_ids:
+                            for stale_tid in [k for k in bg_active if k not in live_ids]:
+                                bg_active.pop(stale_tid, None)
+            if "/task-" in c_strip:
+                for tid in _BG_TASK_CANCEL_RE.findall(c_strip):
+                    _pop_active_bg_task(bg_active, tid)
+            if bg_kill_meta and isinstance(si, int):
+                for old_k in [k for k in bg_kill_meta if k < si - 8]:
+                    bg_kill_meta.pop(old_k, None)
+                if str(obj.get("status") or "").upper() != "ERROR":
+                    for back in range(1, 7):
+                        kbucket = bg_kill_meta.get(si - back)
+                        if kbucket:
+                            _pop_active_bg_task(bg_active, kbucket.pop(0))
+                            if not kbucket:
+                                bg_kill_meta.pop(si - back, None)
+                            break
 
-        subs = sorted(active.values(), key=lambda x: float(x.get("startedAt") or 0.0))
-        cache[key] = {"sig": sig, "subs": subs}
-        return list(subs), True
+    if otype in {"SYSTEM_MESSAGE", "USER_INPUT"}:
+        if "/task-" in c:
+            for tid in _BG_TASK_END_RE.findall(c):
+                _pop_active_bg_task(bg_active, tid)
+        if "[Message]" in c and "sender=" in c:
+            bg_senders = _BG_TASK_SENDER_RE.findall(c)
+            for tid in bg_senders:
+                cur = bg_active.get(tid)
+                if cur and (cur.get("isOneShotTimer") or cur.get("toolName") == "schedule"):
+                    bg_active.pop(tid, None)
+            if bg_active:
+                msg_senders = set(bg_senders) | set(_SUB_SENDER_RE.findall(c))
+                for k in list(bg_active):
+                    cond = str(bg_active[k].get("timerCondition") or "").strip()
+                    if cond == "any" or (cond and cond != "never" and cond in msg_senders):
+                        bg_active.pop(k, None)
+
+    # 3. Session cache token aggregation (exact parity with _read_session_cache_stats)
+    if otype not in _NON_MODEL_ENTRY_TYPES and "input_tokens" in obj:
+        raw_in = obj.get("input_tokens")
+        if isinstance(raw_in, (int, float)):
+            in_tok = max(0, int(raw_in))
+            cr_tok = max(0, int(obj.get("cache_read_tokens") or 0))
+            tot_in = in_tok + cr_tok
+            if tot_in > 0 and not (otype == "CHECKPOINT" and str(obj.get("status") or "").upper() == "RUNNING"):
+                raw_model = str(obj.get("model") or "").strip()
+                if raw_model:
+                    model_id = raw_model
+                    state["last_seen_model"] = raw_model
+                elif otype == "CHECKPOINT":
+                    model_id = state["last_seen_model"] or "compaction"
+                else:
+                    model_id = state["last_seen_model"] or "unknown"
+                state["session_cache"] = int(state["session_cache"]) + cr_tok
+                state["session_total"] = int(state["session_total"]) + tot_in
+                state["turn_count"] = int(state["turn_count"]) + 1
+                state["latest_cache"] = cr_tok
+                state["latest_total"] = tot_in
+                state["latest_model"] = model_id
+                state["latest_ts"] = ts
+                by_model: dict[str, dict[str, Any]] = state["by_model"]
+                mb = by_model.get(model_id)
+                if mb is None:
+                    by_model[model_id] = {
+                        "cache": cr_tok,
+                        "total": tot_in,
+                        "turns": 1,
+                        "last_cache": cr_tok,
+                        "last_total": tot_in,
+                        "last_ts": ts,
+                    }
+                else:
+                    mb["cache"] = int(mb["cache"]) + cr_tok
+                    mb["total"] = int(mb["total"]) + tot_in
+                    mb["turns"] = int(mb["turns"]) + 1
+                    mb["last_cache"] = cr_tok
+                    mb["last_total"] = tot_in
+                    mb["last_ts"] = ts
+
+
+def _sync_unified_transcript(tp: Path | None, st: os.stat_result | None = None) -> dict[str, Any] | None:
+    """Single-pass incremental byte-offset tracker powering all active-transcript projections."""
+    if not tp:
+        return None
+    key = str(tp)
+    if st is None:
+        try:
+            st = os.stat(key)
+        except OSError:
+            _UNIFIED_TRANSCRIPT_STATE.pop(key, None)
+            return None
+    inode = int(getattr(st, "st_ino", 0) or 0)
+    size = int(st.st_size)
+    mtime_ns = int(st.st_mtime_ns)
+
+    prev = _UNIFIED_TRANSCRIPT_STATE.get(key)
+    if prev is not None and prev["inode"] == inode and prev["size"] == size and prev["mtime_ns"] == mtime_ns:
+        return prev
+
+    deferred_generic: deque[tuple[int, bytes]] = deque(maxlen=4)
+    try:
+        with open(key, "rb") as f:
+            use_incremental = False
+            if (
+                prev is not None
+                and prev["inode"] == inode
+                and prev["offset"] > 0
+                and size >= prev["offset"]
+                and size >= prev["size"]
+                and prev["tail_sig"]
+            ):
+                sig: bytes = prev["tail_sig"]
+                f.seek(prev["offset"] - len(sig))
+                if f.read(len(sig)) == sig:
+                    use_incremental = True
+
+            if use_incremental and prev is not None:
+                state = prev
+                start_offset = int(prev["offset"])
+                tail_sig = prev["tail_sig"]
+            else:
+                f.seek(0)
+                state = _new_unified_transcript_state(inode)
+                start_offset = 0
+                tail_sig = b""
+
+            next_offset = start_offset
+            delta = max(0, size - start_offset)
+            if delta <= 4_194_304:
+                chunk = f.read()
+                if chunk:
+                    last_nl = chunk.rfind(b"\n")
+                    if last_nl >= 0:
+                        complete = chunk[: last_nl + 1]
+                        next_offset = start_offset + last_nl + 1
+                        tail = chunk[last_nl + 1 :]
+                        tail_sig = complete[-64:] if len(complete) >= 64 else (tail_sig + complete)[-64:]
+                    else:
+                        complete = b""
+                        tail = chunk
+                    if complete:
+                        for raw_line in complete.splitlines():
+                            if raw_line:
+                                _apply_unified_line(state, raw_line, deferred_generic)
+                    if tail.strip():
+                        try:
+                            t_obj = json.loads(tail.decode("utf-8", errors="ignore"))
+                            if isinstance(t_obj, dict) and t_obj.get("type"):
+                                _apply_unified_line(state, tail, deferred_generic, pre_obj=t_obj)
+                                next_offset = start_offset + len(chunk)
+                                tail_sig = chunk[-64:] if len(chunk) >= 64 else (tail_sig + chunk)[-64:]
+                        except Exception:
+                            pass
+            else:
+                pos = start_offset
+                for raw_line in f:
+                    if raw_line.endswith(b"\n"):
+                        pos += len(raw_line)
+                        tail_sig = raw_line[-64:] if len(raw_line) >= 64 else (tail_sig + raw_line)[-64:]
+                        stripped_line = raw_line.rstrip(b"\r\n")
+                        if stripped_line:
+                            _apply_unified_line(state, stripped_line, deferred_generic)
+                    else:
+                        if raw_line.strip():
+                            try:
+                                t_obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+                                if isinstance(t_obj, dict) and t_obj.get("type"):
+                                    _apply_unified_line(state, raw_line, deferred_generic, pre_obj=t_obj)
+                                    pos += len(raw_line)
+                                    tail_sig = raw_line[-64:] if len(raw_line) >= 64 else (tail_sig + raw_line)[-64:]
+                            except Exception:
+                                pass
+                next_offset = pos
+
+        # Resolve deferred trailing GENERIC entry if it is newer than latest_non_cp_seq
+        for seq_g, raw_g in reversed(deferred_generic):
+            if seq_g <= int(state["latest_non_cp_seq"]):
+                break
+            try:
+                g_obj = json.loads(raw_g.decode("utf-8", errors="ignore"))
+                if isinstance(g_obj, dict) and str(g_obj.get("type") or "") == "GENERIC":
+                    g_step = int(g_obj.get("step_index") or 0)
+                    if g_step > 0:
+                        state["latest_non_cp_step"] = g_step
+                        state["latest_non_cp_seq"] = seq_g
+                        state["latest_entry_type"] = "GENERIC"
+                        state["latest_entry_at"] = _parse_iso_timestamp(g_obj.get("created_at"))
+                        break
+            except Exception:
+                continue
+
+        state["size"] = size
+        state["mtime_ns"] = mtime_ns
+        state["offset"] = next_offset
+        state["tail_sig"] = tail_sig
+
+        if len(_UNIFIED_TRANSCRIPT_STATE) >= _UNIFIED_TRANSCRIPT_STATE_MAX and key not in _UNIFIED_TRANSCRIPT_STATE:
+            _UNIFIED_TRANSCRIPT_STATE.pop(next(iter(_UNIFIED_TRANSCRIPT_STATE)), None)
+        _UNIFIED_TRANSCRIPT_STATE[key] = state
+
+        # Mirror cache stats into _SESSION_CACHE_STATS so _collect_session_cache_metrics gets an O(1) hit
+        if len(_SESSION_CACHE_STATS) >= _SESSION_CACHE_STATS_MAX and key not in _SESSION_CACHE_STATS:
+            _SESSION_CACHE_STATS.pop(next(iter(_SESSION_CACHE_STATS)), None)
+        _SESSION_CACHE_STATS[key] = state
+        return state
     except Exception:
+        _UNIFIED_TRANSCRIPT_STATE.pop(key, None)
+        return None
+
+
+def _extract_subagents_from_transcript(tp: Path | None, cache: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """Read-only ground-truth active subagent scan from parent transcript.jsonl (incremental & cached)."""
+    if not tp:
         return [], False
+    key = str(tp)
+    try:
+        st = os.stat(key)
+    except OSError:
+        return [], False
+    sig = f"{st.st_size}:{st.st_mtime_ns}"
+    cached = cache.get(key)
+    if isinstance(cached, dict) and cached.get("sig") == sig and isinstance(cached.get("subs"), list):
+        return list(cached["subs"]), False
+    uni = _sync_unified_transcript(tp, st=st)
+    if uni is None:
+        return [], False
+    subs = sorted(uni["sub_active"].values(), key=lambda x: float(x.get("startedAt") or 0.0))
+    cache[key] = {"sig": sig, "subs": subs}
+    return list(subs), True
 
 
 def _fallback_sub_model(type_name: str, model_arg: str, fallback_model: str) -> str:
@@ -826,10 +1521,10 @@ def _inspect_child_subagent(
     fb_model = _fallback_sub_model(type_name, hook_model or model_arg, fallback_model)
     tp = _find_latest_transcript("", sid, brain_dir=brain_dir)
     is_img_gen = (type_name or "").strip().lower() == "image-generator"
-    if not tp or not tp.is_file():
+    if not tp:
         return fb_model, ("drawing" if is_img_gen else "working"), (lbl_draw if is_img_gen else lbl_start), 0.0, False
     try:
-        st = tp.stat()
+        st = os.stat(str(tp))
         ckey = f"child:{sid}"
         sig = f"{st.st_size}:{st.st_mtime_ns}:{lang}"
         cached = cache.get(ckey)
@@ -843,21 +1538,21 @@ def _inspect_child_subagent(
             )
 
         size = st.st_size
-        with tp.open("rb") as f:
+        with open(str(tp), "rb") as f:
             if size > 65536:
                 f.seek(size - 65536)
-            chunk = f.read().decode("utf-8", errors="ignore")
+            chunk = f.read()
         child_model = ""
         child_state = "drawing" if is_img_gen else "working"
         child_label = lbl_draw if is_img_gen else lbl_work
-        for line in reversed(chunk.splitlines()):
-            if '"PLANNER_RESPONSE"' not in line:
+        for raw_line in reversed(chunk.splitlines()):
+            if b'"PLANNER_RESPONSE"' not in raw_line:
                 continue
             try:
-                obj = json.loads(line)
+                obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
             except Exception:
                 continue
-            if obj.get("type") != "PLANNER_RESPONSE":
+            if not isinstance(obj, dict) or obj.get("type") != "PLANNER_RESPONSE":
                 continue
             if not child_model and obj.get("model"):
                 child_model = str(obj["model"])
@@ -869,6 +1564,8 @@ def _inspect_child_subagent(
             if child_model:
                 break
         final_model = child_model or fb_model
+        if len(cache) >= _CHILD_SUBAGENT_MEM_CACHE_MAX and ckey not in cache:
+            cache.pop(next(iter(cache)), None)
         cache[ckey] = {"sig": sig, "transcriptModel": child_model, "state": child_state, "label": child_label}
         return final_model, child_state, child_label, float(st.st_mtime), True
     except Exception:
@@ -876,13 +1573,13 @@ def _inspect_child_subagent(
 
 
 def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
-    """Read-only ground-truth scan of running background tasks from transcript.jsonl (mtime+size cached)."""
-    if not tp or not tp.is_file():
+    """Read-only ground-truth scan of running background tasks from transcript.jsonl (incremental & cached)."""
+    if not tp:
         return [], False
+    key = str(tp)
     try:
         now_ts = time.time()
-        st = tp.stat()
-        key = str(tp)
+        st = os.stat(key)
         sig = f"{st.st_size}:{st.st_mtime_ns}"
         cached = cache.get(key)
         if (
@@ -897,210 +1594,11 @@ def _extract_bg_tasks_from_transcript(tp: Path | None, cache: dict[str, Any]) ->
                 return list(live), True
             return list(live), False
 
-        active: dict[str, dict[str, Any]] = {}
-        step_meta: dict[int, list[tuple[str, str, bool, float | None, str]]] = {}
-        kill_meta: dict[int, list[str]] = {}
-        with tp.open("rb") as f:
-            raw_text = f.read().decode("utf-8", errors="ignore")
-        for line in raw_text.splitlines():
-            if not (
-                '"CHECKPOINT"' in line
-                or '"PLANNER_RESPONSE"' in line
-                or (bool(kill_meta) and '"GENERIC"' in line)
-                or "background task" in line
-                or "/task-" in line
-                or "manage_task" in line
-                or "cancelled" in line
-                or "canceled" in line
-                or ("[Message]" in line and "sender=" in line)
-            ):
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(obj, dict):
-                continue
-            t = obj.get("type")
-            c = str(obj.get("content") or "")
-            si = obj.get("step_index")
-            if t == "CHECKPOINT":
-                # Authoritative compaction snapshot: clear older history before re-seeding live tasks
-                active.clear()
-                if "# Running Background Tasks" in c:
-                    sec = c.split("# Running Background Tasks", 1)[1]
-                    for stop_hdr in ("# Subagents", "# Conversation Logs"):
-                        if stop_hdr in sec:
-                            sec = sec.split(stop_hdr, 1)[0]
-                    for bobj in _iter_checkpoint_task_dicts(sec):
-                        try:
-                            tid = str(bobj.get("taskId") or "").strip()
-                            if tid:
-                                tname = str(bobj.get("toolName") or "").strip() or "run_command"
-                                desc = str(bobj.get("description") or "").strip()
-                                m_td = _BG_TIMER_DESC_RE.match(desc)
-                                is_oneshot_timer = bool(m_td) or (tname == "schedule" and desc.startswith("Timer:"))
-                                if m_td:
-                                    tname = "schedule"
-                                created_at = _parse_iso_timestamp(bobj.get("startTime"))
-                                cp_item: dict[str, Any] = {
-                                    "taskId": tid,
-                                    "shortId": tid.split("task-")[-1],
-                                    "toolName": tname,
-                                    "summary": _clean_bg_summary(bobj.get("toolSummary") or (m_td.group(2) if m_td else "") or tname),
-                                    "isDaemon": bool(bobj.get("isDaemon")),
-                                    "isOneShotTimer": is_oneshot_timer,
-                                    "createdAt": created_at,
-                                }
-                                if m_td and created_at > 0:
-                                    cp_dur = _parse_timer_duration_seconds(m_td.group(1))
-                                    if cp_dur is not None:
-                                        cp_item["expiresAt"] = created_at + cp_dur + 15.0
-                                active[tid] = cp_item
-                        except Exception:
-                            continue
-            elif t == "PLANNER_RESPONSE" and isinstance(si, int):
-                calls = obj.get("tool_calls") or []
-                metas: list[tuple[str, str, bool, float | None, str]] = []
-                kills: list[str] = []
-                for tc in calls:
-                    if not isinstance(tc, dict):
-                        continue
-                    tname = str(tc.get("name") or "")
-                    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
-                    if tname in {"run_command", "schedule", "run_workflow"}:
-                        raw_sum = args.get("toolSummary") or args.get("Description") or args.get("Prompt") or tname
-                        raw_daemon = args.get("IsDaemon")
-                        is_d = raw_daemon is True or str(raw_daemon).strip().lower() == "true"
-                        dur_sec: float | None = None
-                        timer_cond = ""
-                        if tname == "schedule":
-                            dur_str = _unquote_arg(args.get("DurationSeconds"))
-                            cron_str = _unquote_arg(args.get("CronExpression"))
-                            if dur_str and not cron_str:
-                                try:
-                                    dur_sec = float(dur_str)
-                                except Exception:
-                                    dur_sec = None
-                                raw_cond = _unquote_arg(args.get("TimerCondition"))
-                                timer_cond = "" if raw_cond.lower() == "never" else raw_cond
-                        metas.append((tname, _clean_bg_summary(raw_sum, tname), is_d, dur_sec, timer_cond))
-                    elif tname == "manage_task":
-                        m_act = _unquote_arg(args.get("Action")).lower()
-                        m_tid = _unquote_arg(args.get("TaskId"))
-                        if m_act in {"kill", "cancel", "terminate"} and m_tid:
-                            kills.append(m_tid)
-                if metas:
-                    step_meta[si] = metas
-                if kills:
-                    kill_meta[si] = kills
-            elif t == "GENERIC":
-                c_strip = c.lstrip()
-                if obj.get("status") == "RUNNING" and "Tool is running as a background task with task id:" in c_strip:
-                    m_st = _BG_TASK_START_RE.search(c_strip)
-                    if m_st:
-                        tid = m_st.group(1)
-                        m_desc = _BG_TASK_DESC_RE.search(c_strip)
-                        desc_line = m_desc.group(1).strip() if m_desc else ""
-                        m_timer = _BG_TIMER_DESC_RE.match(desc_line)
-                        m_cron = _BG_CRON_DESC_RE.match(desc_line)
-                        expected_tool = (
-                            "schedule" if (m_timer or m_cron)
-                            else ("non_schedule" if desc_line else None)
-                        )
-                        tname, summary, is_d, dur_sec, timer_cond = "run_command", "后台任务", False, None, ""
-                        if isinstance(si, int):
-                            for back in range(1, 7):
-                                bucket = step_meta.get(si - back)
-                                if not bucket:
-                                    continue
-                                pick_idx: int | None = None
-                                if expected_tool == "schedule":
-                                    for idx, entry in enumerate(bucket):
-                                        if entry[0] == "schedule":
-                                            pick_idx = idx
-                                            break
-                                elif expected_tool == "non_schedule":
-                                    for idx, entry in enumerate(bucket):
-                                        if entry[0] != "schedule":
-                                            pick_idx = idx
-                                            break
-                                else:
-                                    pick_idx = 0
-                                if pick_idx is not None:
-                                    tname, summary, is_d, dur_sec, timer_cond = bucket.pop(pick_idx)
-                                    break
-                        if m_timer:
-                            tname = "schedule"
-                            is_oneshot = True
-                            if dur_sec is None:
-                                dur_sec = _parse_timer_duration_seconds(m_timer.group(1))
-                            if summary == "后台任务" or not summary:
-                                summary = _clean_bg_summary(m_timer.group(2) or "Timer", "schedule")
-                        elif m_cron:
-                            tname = "schedule"
-                            is_oneshot = False
-                            if summary == "后台任务" or not summary:
-                                summary = _clean_bg_summary(m_cron.group(2) or "Cron", "schedule")
-                        else:
-                            is_oneshot = (tname == "schedule" and dur_sec is not None)
-                        created_at = _parse_iso_timestamp(obj.get("created_at"))
-                        item: dict[str, Any] = {
-                            "taskId": tid,
-                            "shortId": tid.split("task-")[-1],
-                            "toolName": tname,
-                            "summary": summary,
-                            "isDaemon": is_d,
-                            "isOneShotTimer": is_oneshot,
-                            "createdAt": created_at,
-                        }
-                        if is_oneshot and timer_cond:
-                            item["timerCondition"] = timer_cond
-                        if is_oneshot and dur_sec is not None and created_at > 0:
-                            item["expiresAt"] = created_at + dur_sec + 15.0
-                        active[tid] = item
-                if "Command output:" not in c_strip:
-                    m_list = _BG_TASK_LIST_RE.search(c_strip)
-                    if m_list:
-                        n_running = int(m_list.group(1))
-                        if n_running == 0:
-                            active.clear()
-                        else:
-                            live_ids = set(_BG_TASK_JSON_RE.findall(c_strip))
-                            if live_ids:
-                                for stale_tid in [k for k in active if k not in live_ids]:
-                                    active.pop(stale_tid, None)
-                    for tid in _BG_TASK_CANCEL_RE.findall(c_strip):
-                        _pop_active_bg_task(active, tid)
-                    if isinstance(si, int):
-                        for old_k in [k for k in kill_meta if k < si - 8]:
-                            kill_meta.pop(old_k, None)
-                        if str(obj.get("status") or "").upper() != "ERROR":
-                            for back in range(1, 7):
-                                kbucket = kill_meta.get(si - back)
-                                if kbucket:
-                                    _pop_active_bg_task(active, kbucket.pop(0))
-                                    if not kbucket:
-                                        kill_meta.pop(si - back, None)
-                                    break
-            if t in {"SYSTEM_MESSAGE", "USER_INPUT"}:
-                for tid in _BG_TASK_END_RE.findall(c):
-                    _pop_active_bg_task(active, tid)
-                if "[Message]" in c:
-                    # Fired one-shot timers emit [Message] ... sender=<convId>/task-<id> without "finished"
-                    for tid in _BG_TASK_SENDER_RE.findall(c):
-                        cur = active.get(tid)
-                        if cur and (cur.get("isOneShotTimer") or cur.get("toolName") == "schedule"):
-                            active.pop(tid, None)
-                    # Prune one-shot timers cancelled early when their TimerCondition sender fires
-                    msg_senders = set(_BG_TASK_SENDER_RE.findall(c)) | set(_SUB_SENDER_RE.findall(c))
-                    for k in list(active):
-                        cond = str(active[k].get("timerCondition") or "").strip()
-                        if cond == "any" or (cond and cond != "never" and cond in msg_senders):
-                            active.pop(k, None)
-
+        uni = _sync_unified_transcript(tp, st=st)
+        if uni is None:
+            return [], False
         tasks = _prune_expired_bg_tasks(
-            sorted(active.values(), key=lambda x: float(x.get("createdAt") or 0.0)),
+            sorted(uni["bg_active"].values(), key=lambda x: float(x.get("createdAt") or 0.0)),
             now_ts,
         )
         cache[key] = {"v": BG_TASKS_CACHE_VERSION, "sig": sig, "tasks": tasks}
@@ -1130,37 +1628,21 @@ def _merge_bg_tasks(tp_tasks: list[dict[str, Any]], entry: dict[str, Any], now: 
 
 
 def _extract_selected_model_from_transcript(tp: Path | None, cache: dict[str, Any]) -> tuple[str, int, bool]:
-    """Read the latest explicit `Model Selection` change and its step_index from USER_INPUT entries (mtime+size cached)."""
-    if not tp or not tp.is_file():
+    """Read the latest explicit `Model Selection` change and its step_index from USER_INPUT entries (incremental & cached)."""
+    if not tp:
         return "", -1, False
+    key = str(tp)
     try:
-        st = tp.stat()
-        key = str(tp)
+        st = os.stat(key)
         sig = f"{st.st_size}:{st.st_mtime_ns}"
         cached = cache.get(key)
         if isinstance(cached, dict) and cached.get("sig") == sig and "step" in cached:
             return str(cached.get("model") or ""), int(cached.get("step") if cached.get("step") is not None else -1), False
-
-        model = ""
-        step_idx = -1
-        with tp.open("rb") as f:
-            raw_text = f.read().decode("utf-8", errors="ignore")
-        for line in raw_text.splitlines():
-            if '"USER_INPUT"' not in line or "Model Selection" not in line:
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(obj, dict) or obj.get("type") != "USER_INPUT":
-                continue
-            content = str(obj.get("content") or "")
-            for block in _MODEL_SETTINGS_BLOCK_RE.findall(content):
-                for match in _MODEL_SELECTION_RE.findall(block):
-                    cand = match.strip()
-                    if cand and "`" not in cand and "/" not in cand and cand.lower() not in {"none", "auto"}:
-                        model = cand
-                        step_idx = int(obj.get("step_index") if obj.get("step_index") is not None else -1)
+        uni = _sync_unified_transcript(tp, st=st)
+        if uni is None:
+            return "", -1, False
+        model = str(uni["selected_model"] or "")
+        step_idx = int(uni["selected_step"])
         cache[key] = {"sig": sig, "model": model, "step": step_idx}
         return model, step_idx, True
     except Exception:
@@ -1467,49 +1949,120 @@ def _find_latest_transcript(
     state_tp: str, conv_id: str = "", brain_dir: Path | None = None
 ) -> Path | None:
     if state_tp:
-        p = Path(state_tp).expanduser()
-        if p.is_file() and p.name == "transcript.jsonl":
-            return p
-    brain_root = brain_dir if brain_dir is not None else (Path.home() / ".gemini/antigravity/brain")
+        exp = os.path.expanduser(state_tp) if "~" in state_tp else state_tp
+        if exp.endswith("/transcript.jsonl") or exp.endswith("\\transcript.jsonl") or exp == "transcript.jsonl":
+            if os.path.isfile(exp):
+                return Path(exp)
+    brain_root_str = str(brain_dir) if brain_dir is not None else os.path.join(os.path.expanduser("~"), ".gemini/antigravity/brain")
     if conv_id:
         if len(conv_id) >= 32:
-            p = brain_root / conv_id / ".system_generated/logs/transcript.jsonl"
-            if p.is_file():
-                return p
+            p_str = os.path.join(brain_root_str, conv_id, ".system_generated/logs/transcript.jsonl")
+            if os.path.isfile(p_str):
+                return Path(p_str)
         return None
-    if not brain_root.is_dir():
+    best_mtime = -1.0
+    best_path = ""
+    try:
+        with os.scandir(brain_root_str) as it:
+            for entry in it:
+                if not entry.is_dir():
+                    continue
+                cand = os.path.join(entry.path, ".system_generated/logs/transcript.jsonl")
+                try:
+                    mt = os.stat(cand).st_mtime
+                except OSError:
+                    continue
+                if mt > best_mtime:
+                    best_mtime = mt
+                    best_path = cand
+    except OSError:
         return None
-    candidates = list(brain_root.glob("*/.system_generated/logs/transcript.jsonl"))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda x: x.stat().st_mtime, reverse=True)
-    return candidates[0]
+    return Path(best_path) if best_path else None
+
+
+_DEFAULT_FIND_LATEST_TRANSCRIPT = _find_latest_transcript
+
+
+def _find_latest_transcript_fast(
+    state_tp: str, conv_id: str, brain_root_str: str
+) -> tuple[str | None, os.stat_result | None]:
+    """Single-stat, zero-Path-allocation transcript resolver used when _find_latest_transcript is not monkeypatched."""
+    if state_tp:
+        exp = os.path.expanduser(state_tp) if "~" in state_tp else state_tp
+        if exp.endswith("/transcript.jsonl") or exp.endswith("\\transcript.jsonl") or exp == "transcript.jsonl":
+            try:
+                st = os.stat(exp)
+                if stat.S_ISREG(st.st_mode):
+                    return exp, st
+            except OSError:
+                pass
+    if conv_id:
+        if len(conv_id) >= 32:
+            p_str = f"{brain_root_str}/{conv_id}/.system_generated/logs/transcript.jsonl"
+            try:
+                st = os.stat(p_str)
+                if stat.S_ISREG(st.st_mode):
+                    return p_str, st
+            except OSError:
+                pass
+        return None, None
+    best_mtime = -1.0
+    best_path: str | None = None
+    best_st: os.stat_result | None = None
+    try:
+        with os.scandir(brain_root_str) as it:
+            for entry in it:
+                if not entry.is_dir():
+                    continue
+                cand = f"{entry.path}/.system_generated/logs/transcript.jsonl"
+                try:
+                    st = os.stat(cand)
+                except OSError:
+                    continue
+                if st.st_mtime > best_mtime:
+                    best_mtime = st.st_mtime
+                    best_path = cand
+                    best_st = st
+    except OSError:
+        return None, None
+    return best_path, best_st
 
 
 def _detect_live_locked_conversations(presence_dir: Path, limit: int = 24) -> set[str]:
     """Return conversation IDs whose presence/<convId>.lock is currently flock-held by a live agy process."""
-    if not presence_dir.is_dir():
+    if limit <= 0:
         return set()
-    lock_files: list[tuple[int, Path]] = []
+    pres_str = str(presence_dir)
+    lock_files: list[tuple[int, str, str]] = []
     try:
-        for p in presence_dir.glob("*.lock"):
-            try:
-                lock_files.append((int(p.stat().st_mtime_ns), p))
-            except OSError:
-                continue
+        with os.scandir(pres_str) as it:
+            for entry in it:
+                name = entry.name
+                if not name.endswith(".lock"):
+                    continue
+                try:
+                    lock_files.append((int(entry.stat().st_mtime_ns), name[:-5], entry.path))
+                except OSError:
+                    continue
     except OSError:
         return set()
-    lock_files.sort(key=lambda item: item[0], reverse=True)
+    if not lock_files:
+        return set()
+    if len(lock_files) > limit:
+        top = heapq.nlargest(limit, lock_files, key=lambda item: item[0])
+    else:
+        lock_files.sort(key=lambda item: item[0], reverse=True)
+        top = lock_files
     live: set[str] = set()
-    for _, lock_path in lock_files[: max(0, limit)]:
+    for _, stem, lock_path_str in top:
         fd = -1
         try:
-            fd = os.open(str(lock_path), os.O_RDONLY)
+            fd = os.open(lock_path_str, os.O_RDONLY)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except OSError as exc:
                 if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-                    live.add(lock_path.stem)
+                    live.add(stem)
             else:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1526,13 +2079,32 @@ def _detect_live_locked_conversations(presence_dir: Path, limit: int = 24) -> se
     return live
 
 
+_LOCK_HOLDERS_CACHE: dict[tuple[str, tuple[tuple[str, int], ...]], tuple[float, dict[str, int]]] = {}
+_LOCK_HOLDERS_CACHE_TTL = 2.0
+
+
 def _map_lock_holders(presence_dir: Path, conv_ids: set[str]) -> dict[str, int]:
     """Map live presence lock conversationId -> holding agy PID via lsof (called only for >=2 live locks)."""
-    if len(conv_ids) < 2 or not presence_dir.is_dir():
+    if len(conv_ids) < 2:
         return {}
-    paths = [str(presence_dir / f"{cid}.lock") for cid in sorted(conv_ids) if (presence_dir / f"{cid}.lock").is_file()]
+    pres_str = str(presence_dir)
+    paths: list[str] = []
+    sig_parts: list[tuple[str, int]] = []
+    for cid in sorted(conv_ids):
+        p_str = os.path.join(pres_str, f"{cid}.lock")
+        try:
+            st = os.stat(p_str)
+            paths.append(p_str)
+            sig_parts.append((cid, int(st.st_mtime_ns)))
+        except OSError:
+            continue
     if len(paths) < 2:
         return {}
+    now_mono = time.monotonic()
+    ckey = (pres_str, tuple(sig_parts))
+    cached = _LOCK_HOLDERS_CACHE.get(ckey)
+    if cached is not None and (now_mono - cached[0]) < _LOCK_HOLDERS_CACHE_TTL:
+        return dict(cached[1])
     try:
         proc = subprocess.run(
             ["lsof", "-F", "pn", "--", *paths],
@@ -1556,6 +2128,9 @@ def _map_lock_holders(presence_dir: Path, conv_ids: set[str]) -> dict[str, int]:
             stem = Path(line[1:]).stem
             if stem in conv_ids:
                 holders[stem] = cur_pid
+    if len(_LOCK_HOLDERS_CACHE) >= 16:
+        _LOCK_HOLDERS_CACHE.clear()
+    _LOCK_HOLDERS_CACHE[ckey] = (now_mono, dict(holders))
     return holders
 
 
@@ -1573,25 +2148,18 @@ def _infer_context_limit(model_name: str, config: dict[str, Any]) -> tuple[int, 
 
 
 def _parse_iso_timestamp(iso_str: str | None) -> float:
-    if not iso_str:
-        return 0.0
-    try:
-        s = str(iso_str).strip()
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    except Exception:
-        return 0.0
+    val = _cached_iso_epoch(iso_str)
+    return val if val is not None else 0.0
+
+
+_HEX_COLOR_RE = re.compile(r"[0-9a-fA-F]{6,8}")
 
 
 def _hex_luminance(hex_color: str) -> float | None:
     s = str(hex_color or "").strip().lstrip("#")
     if len(s) == 3:
         s = "".join(ch * 2 for ch in s)
-    if len(s) < 6 or not re.fullmatch(r"[0-9a-fA-F]{6,8}", s):
+    if len(s) < 6 or not _HEX_COLOR_RE.fullmatch(s):
         return None
     r = int(s[0:2], 16) / 255.0
     g = int(s[2:4], 16) / 255.0
@@ -1632,7 +2200,7 @@ def read_antigravity_theme() -> dict[str, Any]:
         "accent2": "#B45309",
     }
     cfg_path = Path.home() / ".gemini/config/config.json"
-    cfg = load_json(cfg_path)
+    cfg = load_json_cached(cfg_path)
     us = cfg.get("userSettings") if isinstance(cfg.get("userSettings"), dict) else {}
     raw_dark = us.get("pluginThemeDark") if isinstance(us.get("pluginThemeDark"), dict) else {}
     raw_light = us.get("pluginThemeLight") if isinstance(us.get("pluginThemeLight"), dict) else {}
@@ -1646,7 +2214,7 @@ def read_antigravity_theme() -> dict[str, Any]:
         # When themeMode is omitted (Antigravity default dark) or THEME_MODE_SYSTEM,
         # inspect Antigravity's live Electron surface background in app_storage.json
         # so the companion always matches Antigravity's actual rendered dark/light mode.
-        app_storage = load_json(_antigravity_app_storage_path())
+        app_storage = load_json_cached(_antigravity_app_storage_path())
         live_mode = _detect_mode_from_app_storage(app_storage)
         if live_mode in ("dark", "light"):
             mode = live_mode
@@ -1710,11 +2278,8 @@ _CONTEXT_METRICS_CACHE: dict[tuple[str, int, int, str, int], dict[str, Any]] = {
 _CONTEXT_METRICS_CACHE_MAX = 64
 _SESSION_CACHE_STATS: dict[str, dict[str, Any]] = {}
 _SESSION_CACHE_STATS_MAX = 128
-_CACHE_SPAWN_RE = re.compile(
-    r"\ACreated At:[^\n]*\nCompleted At:[^\n]*\nCreated the following (?:subagent|worker|agent)[^\{]*\{[\s\S]*?\"conversationId\"\s*:\s*\"([0-9a-fA-F-]{32,48})\"",
-    re.IGNORECASE,
-)
-_NON_MODEL_ENTRY_TYPES = {"GENERIC", "USER_INPUT", "SYSTEM_MESSAGE"}
+_SESSION_CACHE_AGG_CACHE: dict[str, tuple[tuple[str, ...], list[tuple[str, tuple[int, int, int] | None]], dict[str, Any]]] = {}
+_SESSION_CACHE_AGG_CACHE_MAX = 32
 
 
 def _empty_cache_metrics() -> dict[str, Any]:
@@ -1750,178 +2315,204 @@ def _read_session_cache_stats(
     ):
         return prev
 
-    use_incremental = False
-    if (
-        prev is not None
-        and prev["inode"] == inode
-        and prev["offset"] > 0
-        and size >= prev["offset"]
-        and size >= prev["size"]
-    ):
-        sig: bytes = prev["tail_sig"]
-        if sig:
-            try:
-                with tp.open("rb") as f:
-                    f.seek(prev["offset"] - len(sig))
-                    if f.read(len(sig)) == sig:
-                        use_incremental = True
-            except Exception:
-                use_incremental = False
+    def _apply_cache_obj(
+        obj: dict[str, Any],
+        has_spawn: bool,
+        has_msg: bool,
+        by_model: dict[str, dict[str, Any]],
+        child_ids: list[str],
+        child_seen: set[str],
+        acc: list[Any],
+    ) -> None:
+        otype = str(obj.get("type") or "")
+        if otype == "GENERIC" and has_spawn:
+            m_sp = _CACHE_SPAWN_RE.search(str(obj.get("content") or ""))
+            if m_sp:
+                c = m_sp.group(1).strip()
+                if c and c not in child_seen:
+                    child_seen.add(c)
+                    child_ids.append(c)
+        elif otype == "CHECKPOINT":
+            c_str = str(obj.get("content") or "")
+            if "# Subagents" in c_str:
+                sec = c_str.split("# Subagents", 1)[1]
+                for stop_hdr in ("# Conversation Logs", "# Running Background Tasks"):
+                    if stop_hdr in sec:
+                        sec = sec.split(stop_hdr, 1)[0]
+                for m_cid in _SUB_CP_CID_RE.findall(sec):
+                    c = m_cid.strip()
+                    if c and c not in child_seen:
+                        child_seen.add(c)
+                        child_ids.append(c)
+        elif otype == "SYSTEM_MESSAGE" and has_msg:
+            for m_sd in _SUB_SENDER_RE.findall(str(obj.get("content") or "")):
+                c = m_sd.strip()
+                if c and c not in child_seen:
+                    child_seen.add(c)
+                    child_ids.append(c)
 
-    if use_incremental and prev is not None:
-        start_offset = int(prev["offset"])
-        sess_cache = int(prev["session_cache"])
-        sess_total = int(prev["session_total"])
-        turn_count = int(prev["turn_count"])
-        latest_cache = int(prev["latest_cache"])
-        latest_total = int(prev["latest_total"])
-        latest_model = str(prev["latest_model"])
-        latest_ts = float(prev["latest_ts"])
-        last_seen_model = str(prev["last_seen_model"])
-        by_model: dict[str, dict[str, Any]] = {
-            mk: dict(mv) for mk, mv in prev["by_model"].items()
-        }
-        child_ids: list[str] = list(prev["child_ids"])
-        child_seen: set[str] = set(child_ids)
-        tail_sig: bytes = prev["tail_sig"]
-    else:
-        start_offset = 0
-        sess_cache = 0
-        sess_total = 0
-        turn_count = 0
-        latest_cache = 0
-        latest_total = 0
-        latest_model = ""
-        latest_ts = 0.0
-        last_seen_model = ""
-        by_model = {}
-        child_ids = []
-        child_seen = set()
-        tail_sig = b""
+        if otype in _NON_MODEL_ENTRY_TYPES or "input_tokens" not in obj:
+            return
+        raw_in = obj.get("input_tokens")
+        if not isinstance(raw_in, (int, float)):
+            return
+        in_tok = max(0, int(raw_in))
+        cr_tok = max(0, int(obj.get("cache_read_tokens") or 0))
+        tot_in = in_tok + cr_tok
+        if tot_in <= 0:
+            return
+        if otype == "CHECKPOINT" and str(obj.get("status") or "").upper() == "RUNNING":
+            return
 
-    def _add_child(cid_val: str) -> None:
-        c = cid_val.strip()
-        if c and c not in child_seen:
-            child_seen.add(c)
-            child_ids.append(c)
+        raw_model = str(obj.get("model") or "").strip()
+        if raw_model:
+            model_id = raw_model
+            acc[7] = raw_model
+        elif otype == "CHECKPOINT":
+            model_id = acc[7] or "compaction"
+        else:
+            model_id = acc[7] or "unknown"
 
-    next_offset = start_offset
+        ts = _parse_iso_timestamp(obj.get("created_at"))
+        acc[0] += cr_tok
+        acc[1] += tot_in
+        acc[2] += 1
+        acc[3] = cr_tok
+        acc[4] = tot_in
+        acc[5] = model_id
+        acc[6] = ts
+
+        mb = by_model.get(model_id)
+        if mb is None:
+            by_model[model_id] = {
+                "cache": cr_tok,
+                "total": tot_in,
+                "turns": 1,
+                "last_cache": cr_tok,
+                "last_total": tot_in,
+                "last_ts": ts,
+            }
+        else:
+            mb["cache"] = int(mb["cache"]) + cr_tok
+            mb["total"] = int(mb["total"]) + tot_in
+            mb["turns"] = int(mb["turns"]) + 1
+            mb["last_cache"] = cr_tok
+            mb["last_total"] = tot_in
+            mb["last_ts"] = ts
+
+    start_offset = 0
+    acc: list[Any] = [0, 0, 0, 0, 0, "", 0.0, ""]
+    by_model: dict[str, dict[str, Any]] = {}
+    child_ids: list[str] = []
+    child_seen: set[str] = set()
+    tail_sig = b""
+    next_offset = 0
+
     try:
-        with tp.open("rb") as f:
-            if start_offset > 0:
-                f.seek(start_offset)
-            chunk = f.read()
-        if chunk:
-            last_nl = chunk.rfind(b"\n")
-            if last_nl >= 0:
-                complete = chunk[: last_nl + 1]
-                next_offset = start_offset + last_nl + 1
-                tail = chunk[last_nl + 1 :]
-                tail_sig = complete[-64:] if len(complete) >= 64 else (tail_sig + complete)[-64:]
-            else:
-                complete = b""
-                tail = chunk
-            lines_to_scan = complete.splitlines()
-            trailing_valid = False
-            if tail.strip() and (
-                b'"input_tokens"' in tail
-                or b"Created the following" in tail
-                or b'"CHECKPOINT"' in tail
-                or (b"[Message]" in tail and b"sender=" in tail)
+        with open(key, "rb") as f:
+            use_incremental = False
+            if (
+                prev is not None
+                and prev["inode"] == inode
+                and prev["offset"] > 0
+                and size >= prev["offset"]
+                and size >= prev["size"]
+                and prev["tail_sig"]
             ):
-                try:
-                    t_obj = json.loads(tail.decode("utf-8", errors="ignore"))
-                    if isinstance(t_obj, dict) and t_obj.get("type"):
-                        lines_to_scan.append(tail)
-                        trailing_valid = True
-                except Exception:
-                    pass
-            for raw_line in lines_to_scan:
-                has_tok = b'"input_tokens"' in raw_line
-                has_spawn = b"Created the following" in raw_line
-                has_cp = b'"CHECKPOINT"' in raw_line
-                has_msg = b"[Message]" in raw_line and b"sender=" in raw_line
-                if not (has_tok or has_spawn or has_cp or has_msg):
-                    continue
-                try:
-                    obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
-                except Exception:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                otype = str(obj.get("type") or "")
+                sig: bytes = prev["tail_sig"]
+                f.seek(prev["offset"] - len(sig))
+                if f.read(len(sig)) == sig:
+                    use_incremental = True
 
-                # 1. Discover child subagent transcripts from authoritative runtime entries
-                if otype == "GENERIC" and has_spawn:
-                    m_sp = _CACHE_SPAWN_RE.search(str(obj.get("content") or ""))
-                    if m_sp:
-                        _add_child(m_sp.group(1))
-                elif otype == "CHECKPOINT":
-                    c_str = str(obj.get("content") or "")
-                    if "# Subagents" in c_str:
-                        sec = c_str.split("# Subagents", 1)[1]
-                        for stop_hdr in ("# Conversation Logs", "# Running Background Tasks"):
-                            if stop_hdr in sec:
-                                sec = sec.split(stop_hdr, 1)[0]
-                        for m_cid in re.findall(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{32,48})"', sec):
-                            _add_child(m_cid)
-                elif otype == "SYSTEM_MESSAGE" and has_msg:
-                    for m_sd in _SUB_SENDER_RE.findall(str(obj.get("content") or "")):
-                        _add_child(m_sd)
+            if use_incremental and prev is not None:
+                start_offset = int(prev["offset"])
+                acc = [
+                    int(prev["session_cache"]),
+                    int(prev["session_total"]),
+                    int(prev["turn_count"]),
+                    int(prev["latest_cache"]),
+                    int(prev["latest_total"]),
+                    str(prev["latest_model"]),
+                    float(prev["latest_ts"]),
+                    str(prev["last_seen_model"]),
+                ]
+                by_model = {mk: dict(mv) for mk, mv in prev["by_model"].items()}
+                child_ids = list(prev["child_ids"])
+                child_seen = set(child_ids)
+                tail_sig = prev["tail_sig"]
+            else:
+                f.seek(0)
 
-                # 2. Aggregate every real model call (PLANNER_RESPONSE, CHECKPOINT compaction, etc.)
-                if otype in _NON_MODEL_ENTRY_TYPES or "input_tokens" not in obj:
-                    continue
-                raw_in = obj.get("input_tokens")
-                if not isinstance(raw_in, (int, float)):
-                    continue
-                in_tok = max(0, int(raw_in))
-                cr_tok = max(0, int(obj.get("cache_read_tokens") or 0))
-                tot_in = in_tok + cr_tok
-                if tot_in <= 0:
-                    continue
-                if otype == "CHECKPOINT" and str(obj.get("status") or "").upper() == "RUNNING":
-                    continue
-
-                raw_model = str(obj.get("model") or "").strip()
-                if raw_model:
-                    model_id = raw_model
-                    last_seen_model = raw_model
-                elif otype == "CHECKPOINT":
-                    model_id = last_seen_model or "compaction"
-                else:
-                    model_id = last_seen_model or "unknown"
-
-                ts = _parse_iso_timestamp(obj.get("created_at"))
-                sess_cache += cr_tok
-                sess_total += tot_in
-                turn_count += 1
-                latest_cache = cr_tok
-                latest_total = tot_in
-                latest_model = model_id
-                latest_ts = ts
-
-                mb = by_model.get(model_id)
-                if mb is None:
-                    by_model[model_id] = {
-                        "cache": cr_tok,
-                        "total": tot_in,
-                        "turns": 1,
-                        "last_cache": cr_tok,
-                        "last_total": tot_in,
-                        "last_ts": ts,
-                    }
-                else:
-                    mb["cache"] = int(mb["cache"]) + cr_tok
-                    mb["total"] = int(mb["total"]) + tot_in
-                    mb["turns"] = int(mb["turns"]) + 1
-                    mb["last_cache"] = cr_tok
-                    mb["last_total"] = tot_in
-                    mb["last_ts"] = ts
-
-            if trailing_valid:
-                next_offset = start_offset + len(chunk)
-                tail_sig = chunk[-64:] if len(chunk) >= 64 else (tail_sig + chunk)[-64:]
+            next_offset = start_offset
+            delta = max(0, size - start_offset)
+            if delta <= 4_194_304:
+                chunk = f.read()
+                if chunk:
+                    last_nl = chunk.rfind(b"\n")
+                    if last_nl >= 0:
+                        complete = chunk[: last_nl + 1]
+                        next_offset = start_offset + last_nl + 1
+                        tail = chunk[last_nl + 1 :]
+                        tail_sig = complete[-64:] if len(complete) >= 64 else (tail_sig + complete)[-64:]
+                    else:
+                        complete = b""
+                        tail = chunk
+                    if complete:
+                        for raw_line in complete.splitlines():
+                            has_tok = b'"input_tokens"' in raw_line
+                            has_spawn = b"Created the following" in raw_line
+                            has_cp = b'"CHECKPOINT"' in raw_line
+                            has_msg = b"[Message]" in raw_line and b"sender=" in raw_line
+                            if not (has_tok or has_spawn or has_cp or has_msg):
+                                continue
+                            try:
+                                obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+                            except Exception:
+                                continue
+                            if isinstance(obj, dict):
+                                _apply_cache_obj(obj, has_spawn, has_msg, by_model, child_ids, child_seen, acc)
+                    if tail.strip():
+                        has_tok = b'"input_tokens"' in tail
+                        has_spawn = b"Created the following" in tail
+                        has_cp = b'"CHECKPOINT"' in tail
+                        has_msg = b"[Message]" in tail and b"sender=" in tail
+                        if has_tok or has_spawn or has_cp or has_msg:
+                            try:
+                                t_obj = json.loads(tail.decode("utf-8", errors="ignore"))
+                                if isinstance(t_obj, dict) and t_obj.get("type"):
+                                    _apply_cache_obj(t_obj, has_spawn, has_msg, by_model, child_ids, child_seen, acc)
+                                    next_offset = start_offset + len(chunk)
+                                    tail_sig = chunk[-64:] if len(chunk) >= 64 else (tail_sig + chunk)[-64:]
+                            except Exception:
+                                pass
+            else:
+                pos = start_offset
+                for raw_line in f:
+                    ends_nl = raw_line.endswith(b"\n")
+                    has_tok = b'"input_tokens"' in raw_line
+                    has_spawn = b"Created the following" in raw_line
+                    has_cp = b'"CHECKPOINT"' in raw_line
+                    has_msg = b"[Message]" in raw_line and b"sender=" in raw_line
+                    if ends_nl:
+                        pos += len(raw_line)
+                        tail_sig = raw_line[-64:] if len(raw_line) >= 64 else (tail_sig + raw_line)[-64:]
+                        if has_tok or has_spawn or has_cp or has_msg:
+                            try:
+                                obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+                                if isinstance(obj, dict):
+                                    _apply_cache_obj(obj, has_spawn, has_msg, by_model, child_ids, child_seen, acc)
+                            except Exception:
+                                pass
+                    elif raw_line.strip() and (has_tok or has_spawn or has_cp or has_msg):
+                        try:
+                            t_obj = json.loads(raw_line.decode("utf-8", errors="ignore"))
+                            if isinstance(t_obj, dict) and t_obj.get("type"):
+                                _apply_cache_obj(t_obj, has_spawn, has_msg, by_model, child_ids, child_seen, acc)
+                                pos += len(raw_line)
+                                tail_sig = raw_line[-64:] if len(raw_line) >= 64 else (tail_sig + raw_line)[-64:]
+                        except Exception:
+                            pass
+                next_offset = pos
     except Exception:
         pass
 
@@ -1931,14 +2522,14 @@ def _read_session_cache_stats(
         "mtime_ns": mtime_ns,
         "offset": next_offset,
         "tail_sig": tail_sig,
-        "session_cache": sess_cache,
-        "session_total": sess_total,
-        "turn_count": turn_count,
-        "latest_cache": latest_cache,
-        "latest_total": latest_total,
-        "latest_model": latest_model,
-        "latest_ts": latest_ts,
-        "last_seen_model": last_seen_model,
+        "session_cache": acc[0],
+        "session_total": acc[1],
+        "turn_count": acc[2],
+        "latest_cache": acc[3],
+        "latest_total": acc[4],
+        "latest_model": acc[5],
+        "latest_ts": acc[6],
+        "last_seen_model": acc[7],
         "by_model": by_model,
         "child_ids": child_ids,
     }
@@ -1960,38 +2551,86 @@ def _infer_brain_dir_from_transcript(tp: Path, brain_dir: Path | None) -> Path |
     return None
 
 
+def _stat_tuple_or_none(path_str: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path_str)
+        return (int(getattr(st, "st_ino", 0) or 0), int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        return None
+
+
 def _collect_session_cache_metrics(
     root_tp: Path,
     root_conv_id: str,
     brain_dir: Path | None = None,
     raw_subagents: dict[str, Any] | None = None,
+    root_st: os.stat_result | None = None,
 ) -> dict[str, Any]:
     """Aggregate cache metrics across parent transcript and all spawned child subagent transcripts (recursively)."""
     eff_brain = _infer_brain_dir_from_transcript(root_tp, brain_dir)
-    queue: list[tuple[Path, int, bool]] = [(root_tp, 0, True)]
+    root_key = str(root_tp)
+    eff_brain_str = str(eff_brain) if eff_brain is not None else ""
+
+    hook_sub_ids: list[str] = []
+    if isinstance(raw_subagents, dict) and root_conv_id:
+        for scid, sentry in raw_subagents.items():
+            if not isinstance(sentry, dict):
+                continue
+            if str(sentry.get("rootConversationId") or "") == root_conv_id:
+                s_clean = str(scid or "").strip()
+                if s_clean:
+                    hook_sub_ids.append(s_clean)
+    hook_sub_key = tuple(sorted(hook_sub_ids))
+
+    # Fast tree-stat validation: if root and all tracked child transcripts have unchanged (ino, size, mtime_ns), reuse cached aggregate
+    agg_cache_key = f"{root_key}|{eff_brain_str}"
+    agg_cached = _SESSION_CACHE_AGG_CACHE.get(agg_cache_key)
+    if agg_cached is not None and agg_cached[0] == hook_sub_key:
+        tracked = agg_cached[1]
+        all_match = True
+        for idx, (p_str, expected_sig) in enumerate(tracked):
+            if idx == 0 and root_st is not None and p_str == root_key:
+                cur_sig: tuple[int, int, int] | None = (
+                    int(getattr(root_st, "st_ino", 0) or 0),
+                    int(root_st.st_size),
+                    int(root_st.st_mtime_ns),
+                )
+            else:
+                cur_sig = _stat_tuple_or_none(p_str)
+            if cur_sig != expected_sig:
+                all_match = False
+                break
+        if all_match:
+            return agg_cached[2]
+
+    queue: deque[tuple[Path, os.stat_result | None, int, bool]] = deque([(root_tp, root_st, 0, True)])
     visited_paths: set[str] = set()
     visited_cids: set[str] = set()
+    tracked_nodes: list[tuple[str, tuple[int, int, int] | None]] = []
     if root_conv_id:
         visited_cids.add(root_conv_id)
 
     def _enqueue_child_id(cid_val: str, depth: int) -> None:
-        if depth > 4 or len(visited_paths) >= 65 or eff_brain is None:
+        if depth > 4 or len(visited_paths) >= 65 or not eff_brain_str:
             return
         cid_clean = str(cid_val or "").strip()
         if not cid_clean or cid_clean in visited_cids:
             return
         visited_cids.add(cid_clean)
-        ctp = eff_brain / cid_clean / ".system_generated/logs/transcript.jsonl"
-        if ctp.is_file() and _is_subagent_transcript(ctp):
-            queue.append((ctp, depth, False))
+        ctp_str = os.path.join(eff_brain_str, cid_clean, ".system_generated/logs/transcript.jsonl")
+        try:
+            cst = os.stat(ctp_str)
+        except OSError:
+            tracked_nodes.append((ctp_str, None))
+            return
+        ctp = Path(ctp_str)
+        if _is_subagent_transcript(ctp, st=cst):
+            queue.append((ctp, cst, depth, False))
+        else:
+            tracked_nodes.append((ctp_str, (int(getattr(cst, "st_ino", 0) or 0), int(cst.st_size), int(cst.st_mtime_ns))))
 
-    if isinstance(raw_subagents, dict) and root_conv_id:
-        for scid, sentry in raw_subagents.items():
-            if not isinstance(sentry, dict):
-                continue
-            sroot = str(sentry.get("rootConversationId") or "")
-            if sroot == root_conv_id:
-                _enqueue_child_id(str(scid), 1)
+    for scid in hook_sub_key:
+        _enqueue_child_id(scid, 1)
 
     total_cache = 0
     total_input = 0
@@ -2004,21 +2643,26 @@ def _collect_session_cache_metrics(
     merged_models: dict[str, dict[str, Any]] = {}
 
     while queue:
-        cur_tp, depth, is_root = queue.pop(0)
+        cur_tp, cur_st, depth, is_root = queue.popleft()
+        cur_str = str(cur_tp)
         try:
-            rkey = str(cur_tp.resolve())
-        except Exception:
-            rkey = str(cur_tp)
-        if rkey in visited_paths:
+            st = cur_st if cur_st is not None else os.stat(cur_str)
+        except OSError:
+            tracked_nodes.append((cur_str, None))
             continue
-        visited_paths.add(rkey)
+        ino = int(getattr(st, "st_ino", 0) or 0)
+        dev = int(getattr(st, "st_dev", 0) or 0)
+        dedup_key = f"{dev}:{ino}" if ino else cur_str
+        if dedup_key in visited_paths:
+            continue
+        visited_paths.add(dedup_key)
+        tracked_nodes.append((cur_str, (ino, int(st.st_size), int(st.st_mtime_ns))))
         try:
-            st = cur_tp.stat()
             stats = _read_session_cache_stats(
                 cur_tp,
                 int(st.st_size),
                 int(st.st_mtime_ns),
-                int(getattr(st, "st_ino", 0) or 0),
+                ino,
             )
         except Exception:
             continue
@@ -2108,7 +2752,7 @@ def _collect_session_cache_metrics(
             }
         )
 
-    return {
+    agg_out = {
         "available": available,
         "sessionHitRatio": sess_ratio,
         "sessionHitPercent": sess_pct,
@@ -2124,6 +2768,10 @@ def _collect_session_cache_metrics(
         "subagentCount": subagent_count,
         "byModel": by_model_out,
     }
+    if len(_SESSION_CACHE_AGG_CACHE) >= _SESSION_CACHE_AGG_CACHE_MAX and agg_cache_key not in _SESSION_CACHE_AGG_CACHE:
+        _SESSION_CACHE_AGG_CACHE.pop(next(iter(_SESSION_CACHE_AGG_CACHE)), None)
+    _SESSION_CACHE_AGG_CACHE[agg_cache_key] = (hook_sub_key, tracked_nodes, agg_out)
+    return agg_out
 
 
 def _scan_transcript_tail(tp: Path, size: int, tail_bytes: int) -> dict[str, Any]:
@@ -2222,11 +2870,19 @@ def read_context_metrics(
     config: dict[str, Any],
     brain_dir: Path | None = None,
     raw_subagents: dict[str, Any] | None = None,
+    *,
+    pre_tp: Path | None = None,
+    pre_st: os.stat_result | None = None,
+    pre_uni: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    tp = _find_latest_transcript(
-        hook_state.get("transcriptPath", ""),
-        hook_state.get("conversationId", ""),
-        brain_dir=brain_dir,
+    tp = (
+        pre_tp
+        if pre_tp is not None
+        else _find_latest_transcript(
+            hook_state.get("transcriptPath", ""),
+            hook_state.get("conversationId", ""),
+            brain_dir=brain_dir,
+        )
     )
     if not tp:
         return {
@@ -2246,7 +2902,7 @@ def read_context_metrics(
         }
 
     try:
-        st = tp.stat()
+        st = pre_st if pre_st is not None else os.stat(str(tp))
         size = int(st.st_size)
         mtime_ns = int(st.st_mtime_ns)
         cache_key = (
@@ -2265,12 +2921,15 @@ def read_context_metrics(
             and tp.parent.parent.name == ".system_generated"
         ):
             root_cid = tp.parent.parent.parent.name
+
+        uni = pre_uni if pre_uni is not None else _sync_unified_transcript(tp, st=st)
         # Always refresh session+subagent cache tree (O(1) stat hit per unchanged transcript, live updates for active subagents)
         cache_metrics = _collect_session_cache_metrics(
             tp,
             root_cid,
             brain_dir=brain_dir,
             raw_subagents=raw_subagents,
+            root_st=st,
         )
         cached = _CONTEXT_METRICS_CACHE.get(cache_key)
         if cached is not None:
@@ -2280,56 +2939,74 @@ def read_context_metrics(
             res["cache"] = cache_metrics
             return res
 
-        # Read tail (up to 128 KiB), expanding to 1 MiB if a giant single tool output truncated all usage lines
-        scan = _scan_transcript_tail(tp, size, 131072)
-        cp_obj_probe = scan["latest_cp_obj"]
-        cp_out_probe = int(cp_obj_probe.get("output_tokens") or 0) if cp_obj_probe is not None else 0
-        cp_done_probe = bool(
-            cp_obj_probe is not None
-            and (scan["latest_cp_status"] == "DONE" or (scan["latest_cp_status"] == "" and cp_out_probe > 0))
-        )
-        if (
-            scan["latest_planner_usage"] is None
-            and scan["latest_any_usage"] is None
-            and not cp_done_probe
-            and size > 131072
-        ):
-            scan = _scan_transcript_tail(tp, size, 1048576)
-
-        latest_planner_usage = scan["latest_planner_usage"]
-        latest_planner_step = scan["latest_planner_step"]
-        latest_planner_rev_idx = scan["latest_planner_rev_idx"]
-        latest_any_usage = scan["latest_any_usage"]
-        latest_any_step = scan["latest_any_step"]
-        latest_any_rev_idx = scan["latest_any_rev_idx"]
-        latest_non_cp_step = scan["latest_non_cp_step"]
-        latest_entry_type = scan["latest_entry_type"]
-        latest_entry_at = scan["latest_entry_at"]
-        latest_planner_has_tools = scan["latest_planner_has_tools"]
-        latest_cp_obj = scan["latest_cp_obj"]
-        latest_cp_raw_step = scan["latest_cp_raw_step"]
-        latest_cp_step = scan["latest_cp_step"]
-        latest_cp_rev_idx = scan["latest_cp_rev_idx"]
-        latest_cp_status = scan["latest_cp_status"]
-        compacted_at = scan["compacted_at"]
+        if uni is not None:
+            latest_planner_usage = uni["latest_planner_usage"]
+            latest_planner_step = int(uni["latest_planner_step"])
+            latest_planner_seq = int(uni["latest_planner_seq"])
+            latest_any_usage = uni["latest_any_usage"]
+            latest_any_step = int(uni["latest_any_step"])
+            latest_any_seq = int(uni["latest_any_seq"])
+            latest_non_cp_step = int(uni["latest_non_cp_step"])
+            latest_entry_type = str(uni["latest_entry_type"])
+            latest_entry_at = float(uni["latest_entry_at"])
+            latest_planner_has_tools = uni["latest_planner_has_tools"]
+            latest_cp_obj = uni["latest_cp_obj"]
+            latest_cp_raw_step = int(uni["latest_cp_raw_step"])
+            latest_cp_step = int(uni["latest_cp_step"])
+            latest_cp_seq = int(uni["latest_cp_seq"])
+            latest_cp_status = str(uni["latest_cp_status"])
+            compacted_at = float(uni["compacted_at"])
+            first_head = uni["first_planner_head"]
+        else:
+            scan = _scan_transcript_tail(tp, size, 131072)
+            cp_obj_probe = scan["latest_cp_obj"]
+            cp_out_probe = int(cp_obj_probe.get("output_tokens") or 0) if cp_obj_probe is not None else 0
+            cp_done_probe = bool(
+                cp_obj_probe is not None
+                and (scan["latest_cp_status"] == "DONE" or (scan["latest_cp_status"] == "" and cp_out_probe > 0))
+            )
+            if (
+                scan["latest_planner_usage"] is None
+                and scan["latest_any_usage"] is None
+                and not cp_done_probe
+                and size > 131072
+            ):
+                scan = _scan_transcript_tail(tp, size, 1048576)
+            latest_planner_usage = scan["latest_planner_usage"]
+            latest_planner_step = scan["latest_planner_step"]
+            latest_planner_seq = -scan["latest_planner_rev_idx"]
+            latest_any_usage = scan["latest_any_usage"]
+            latest_any_step = scan["latest_any_step"]
+            latest_any_seq = -scan["latest_any_rev_idx"]
+            latest_non_cp_step = scan["latest_non_cp_step"]
+            latest_entry_type = scan["latest_entry_type"]
+            latest_entry_at = scan["latest_entry_at"]
+            latest_planner_has_tools = scan["latest_planner_has_tools"]
+            latest_cp_obj = scan["latest_cp_obj"]
+            latest_cp_raw_step = scan["latest_cp_raw_step"]
+            latest_cp_step = scan["latest_cp_step"]
+            latest_cp_seq = -scan["latest_cp_rev_idx"]
+            latest_cp_status = scan["latest_cp_status"]
+            compacted_at = scan["compacted_at"]
+            first_head = None
 
         compact_age = round(max(0.0, now - compacted_at), 1) if compacted_at > 0 else None
         has_after_cp = bool(latest_cp_step > 0 and latest_non_cp_step > latest_cp_step)
         if latest_planner_usage is not None:
             latest_usage = latest_planner_usage
             latest_usage_step = latest_planner_step
-            latest_usage_rev_idx = latest_planner_rev_idx
+            latest_usage_seq = latest_planner_seq
         else:
             latest_usage = latest_any_usage
             latest_usage_step = latest_any_step
-            latest_usage_rev_idx = latest_any_rev_idx
+            latest_usage_seq = latest_any_seq
 
         if latest_usage is None or latest_cp_obj is None:
             usage_after_cp = False
         elif latest_usage_step > 0 and latest_cp_raw_step > 0:
             usage_after_cp = latest_usage_step > latest_cp_raw_step
         else:
-            usage_after_cp = latest_usage_rev_idx < latest_cp_rev_idx
+            usage_after_cp = latest_usage_seq > latest_cp_seq
 
         cp_out_raw = int(latest_cp_obj.get("output_tokens") or 0) if latest_cp_obj is not None else 0
         cp_is_completed = bool(
@@ -2337,7 +3014,12 @@ def read_context_metrics(
             and (latest_cp_status == "DONE" or (latest_cp_status == "" and cp_out_raw > 0))
         )
         if cp_is_completed and not usage_after_cp and latest_cp_obj is not None:
-            summary_tok = cp_out_raw if cp_out_raw > 0 else max(0, len(str(latest_cp_obj.get("content") or "")) // 4)
+            if cp_out_raw > 0:
+                summary_tok = cp_out_raw
+            elif "content_len" in latest_cp_obj:
+                summary_tok = max(0, int(latest_cp_obj["content_len"]) // 4)
+            else:
+                summary_tok = max(0, len(str(latest_cp_obj.get("content") or "")) // 4)
             model = str(
                 latest_cp_obj.get("model")
                 or (latest_usage.get("model") if latest_usage else "")
@@ -2345,7 +3027,18 @@ def read_context_metrics(
                 or ""
             )
             limit, is_ref = _infer_context_limit(model, config)
-            baseline_tok, head_model = _read_initial_context_head(tp, latest_cp_raw_step, limit)
+            if first_head is not None:
+                ostep0, in_tok0, head_model = first_head
+                cap = min(40000, int(limit * 0.15)) if limit > 0 else 40000
+                baseline_tok = (
+                    in_tok0
+                    if (not (latest_cp_raw_step > 0 and ostep0 >= latest_cp_raw_step) and ostep0 <= 5 and 0 < in_tok0 <= cap)
+                    else 0
+                )
+            elif uni is not None:
+                baseline_tok, head_model = 0, ""
+            else:
+                baseline_tok, head_model = _read_initial_context_head(tp, latest_cp_raw_step, limit)
             if not model and head_model:
                 model = head_model
                 limit, is_ref = _infer_context_limit(model, config)
@@ -2518,6 +3211,9 @@ def _fetch_agy_usage(agy_bin: str) -> dict[str, Any] | None:
     return None
 
 
+_USAGE_FAIL_BACKOFF_UNTIL: dict[tuple[str, str], float] = {}
+
+
 def read_quota_metrics(
     data_dir: Path,
     model_name: str,
@@ -2529,7 +3225,7 @@ def read_quota_metrics(
     # Optional custom quota adapter file
     custom_file = str(config.get("customQuotaFile") or "").strip()
     if custom_file:
-        custom_data = load_json(Path(custom_file))
+        custom_data = load_json_cached(Path(custom_file))
         if custom_data:
             return {
                 "available": True,
@@ -2543,7 +3239,7 @@ def read_quota_metrics(
 
     store_dir = _resolve_shared_store_dir(data_dir)
     cache_path = store_dir / "usage_cache.json"
-    cache = load_json(cache_path)
+    cache = load_json_cached(cache_path)
     fetched_at = float(cache.get("fetchedAt") or 0.0)
     raw_groups = cache.get("groups")
 
@@ -2553,42 +3249,50 @@ def read_quota_metrics(
     source = "agy usage --json (cached)"
     if need_fetch:
         agy_bin = str(config.get("agyBin") or DEFAULT_AGY_BIN)
-        live = _fetch_agy_usage(agy_bin)
+        backoff_key = (str(store_dir), agy_bin)
+        live = None
+        if force_refresh or now >= _USAGE_FAIL_BACKOFF_UNTIL.get(backoff_key, 0.0):
+            live = _fetch_agy_usage(agy_bin)
         if live and isinstance(((live.get("command") or {}).get("data") or {}).get("groups"), list):
+            _USAGE_FAIL_BACKOFF_UNTIL.pop(backoff_key, None)
             raw_groups = live["command"]["data"]["groups"]
             fetched_at = now
             source = "agy usage --json"
             atomic_write_json(cache_path, {"fetchedAt": round(now, 3), "groups": raw_groups})
-        elif isinstance(raw_groups, list) and raw_groups:
-            source = "agy usage --json (stale cache)"
         else:
-            return {
-                "available": False,
-                "source": "unavailable (agy usage failed)",
-                "groupName": "",
-                "fetchedAt": 0.0,
-                "fiveHour": _extract_bucket(None, now),
-                "weekly": _extract_bucket(None, now),
-                "allGroups": [],
-            }
+            if force_refresh or now >= _USAGE_FAIL_BACKOFF_UNTIL.get(backoff_key, 0.0):
+                _USAGE_FAIL_BACKOFF_UNTIL[backoff_key] = now + 15.0
+            if isinstance(raw_groups, list) and raw_groups:
+                source = "agy usage --json (stale cache)"
+            else:
+                return {
+                    "available": False,
+                    "source": "unavailable (agy usage failed)",
+                    "groupName": "",
+                    "fetchedAt": 0.0,
+                    "fiveHour": _extract_bucket(None, now),
+                    "weekly": _extract_bucket(None, now),
+                    "allGroups": [],
+                }
 
     active_group = _select_group(raw_groups, model_name)
-    five_h_bucket = None
-    weekly_bucket = None
-    if active_group:
-        for b in active_group.get("buckets") or []:
-            w = str(b.get("window") or "").lower()
-            if w == "5h":
-                five_h_bucket = b
-            elif w == "weekly":
-                weekly_bucket = b
+    five_h_out: dict[str, Any] | None = None
+    weekly_out: dict[str, Any] | None = None
 
     all_groups_summary = []
     for g in raw_groups:
+        is_active = g is active_group
         buckets_out = {}
         for b in g.get("buckets") or []:
             w = str(b.get("window") or "")
-            buckets_out[w] = _extract_bucket(b, now, lang=lang)
+            extracted = _extract_bucket(b, now, lang=lang)
+            buckets_out[w] = extracted
+            if is_active:
+                wl = w.lower()
+                if wl == "5h":
+                    five_h_out = extracted
+                elif wl == "weekly":
+                    weekly_out = extracted
         all_groups_summary.append({"name": str(g.get("name") or ""), "buckets": buckets_out})
 
     return {
@@ -2596,15 +3300,15 @@ def read_quota_metrics(
         "source": source,
         "groupName": str((active_group or {}).get("name") or ""),
         "fetchedAt": round(fetched_at, 3),
-        "fiveHour": _extract_bucket(five_h_bucket, now, lang=lang),
-        "weekly": _extract_bucket(weekly_bucket, now, lang=lang),
+        "fiveHour": dict(five_h_out) if five_h_out is not None else _extract_bucket(None, now, lang=lang),
+        "weekly": dict(weekly_out) if weekly_out is not None else _extract_bucket(None, now, lang=lang),
         "allGroups": all_groups_summary,
     }
 
 
 def read_pet_manifest(plugin_root: Path) -> dict[str, Any]:
     path = plugin_root / "assets/pet/manifest.json"
-    data = load_json(path)
+    data = load_json_cached(path)
     if not data:
         return {"mode": "svg", "fps": 10, "spritesheets": {}, "frames": {}}
     return data
@@ -2680,12 +3384,14 @@ def _pick_viewed_conversation(
     ann_mtime_map: dict[str, int],
     ddir: Path,
     now: float,
+    vf: dict[str, Any] | None = None,
 ) -> str:
     """Pick the conversation the user most recently opened/viewed in Antigravity."""
     max_lv = max((ann_map.get(c, (None, "", 0.0, False))[2] for c in sessions_map), default=0.0)
 
     vf_path = ddir / VIEW_FOCUS_CACHE_NAME
-    vf = load_json(vf_path)
+    if vf is None:
+        vf = load_json_cached(vf_path)
     prev_cid = str(vf.get("cid") or "")
     prev_lv = float(vf.get("lv") or 0.0)
     prev_tied_list = vf.get("tied")
@@ -2767,44 +3473,79 @@ def _collect_host_candidates(
     scan_annotations: bool,
     cli_pids: list[int] | None = None,
 ) -> dict[str, Any]:
-    raw_state_file = load_json(host_ddir / "state.json")
+    raw_state_file = load_json_cached(host_ddir / "state.json")
     raw_sessions = raw_state_file.get("sessions")
     sessions_map: dict[str, dict[str, Any]] = {}
     ann_map: dict[str, tuple[bool | None, str, float, bool]] = {}
     ann_mtime_map: dict[str, int] = {}
+    session_tp_map: dict[str, tuple[str | None, os.stat_result | None]] = {}
+
+    use_fast_tp = _find_latest_transcript is _DEFAULT_FIND_LATEST_TRANSCRIPT
+    brain_dir_str = str(brain_dir)
+
+    def _resolve_tp(state_tp: str, cid_s: str) -> tuple[str | None, os.stat_result | None]:
+        if use_fast_tp:
+            return _find_latest_transcript_fast(state_tp, cid_s, brain_dir_str)
+        p = _find_latest_transcript(state_tp, cid_s, brain_dir=brain_dir)
+        if p is None:
+            return None, None
+        p_str = str(p)
+        try:
+            return p_str, os.stat(p_str)
+        except OSError:
+            return p_str, None
+
+    # Scan recent annotations upfront when enabled so raw_sessions lookups avoid redundant .pbtxt os.stat() calls.
+    scanned_anns: list[tuple[str, bool | None, str, float, bool, int]] = []
+    scanned_by_cid: dict[str, tuple[bool | None, str, float, bool, int]] = {}
+    if scan_annotations:
+        scanned_anns = list(_scan_recent_annotations(annotations_dir=ann_dir, limit=128))
+        scanned_by_cid = {x[0]: (x[1], x[2], x[3], x[4], x[5]) for x in scanned_anns}
 
     if isinstance(raw_sessions, dict):
         for k, v in raw_sessions.items():
             if not (k and isinstance(v, dict)):
                 continue
             cid_s = str(k)
-            s_tp = _find_latest_transcript(str(v.get("transcriptPath") or ""), cid_s, brain_dir=brain_dir)
-            if _is_subagent_transcript(s_tp):
+            s_tp_str, s_st = _resolve_tp(str(v.get("transcriptPath") or ""), cid_s)
+            if s_tp_str is not None:
+                if _is_subagent_transcript(s_tp_str, st=s_st):
+                    continue
+            elif str(v.get("toolName") or "") == "send_message":
                 continue
-            if not s_tp and str(v.get("toolName") or "") == "send_message":
-                continue
-            is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(cid_s, annotations_dir=ann_dir)
+            hit_ann = scanned_by_cid.get(cid_s)
+            if hit_ann is not None:
+                is_pe, a_title, a_lv, a_arch, a_mt = hit_ann
+            else:
+                is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(cid_s, annotations_dir=ann_dir)
             if a_arch:
                 continue
             ann_map[cid_s] = (is_pe, a_title, a_lv, a_arch)
             ann_mtime_map[cid_s] = a_mt
             sessions_map[cid_s] = v
+            session_tp_map[cid_s] = (s_tp_str, s_st)
     if not sessions_map and raw_state_file.get("conversationId"):
         cid_top = str(raw_state_file["conversationId"])
-        s_tp = _find_latest_transcript(str(raw_state_file.get("transcriptPath") or ""), cid_top, brain_dir=brain_dir)
-        if not _is_subagent_transcript(s_tp):
-            is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(cid_top, annotations_dir=ann_dir)
+        s_tp_str, s_st = _resolve_tp(str(raw_state_file.get("transcriptPath") or ""), cid_top)
+        if not _is_subagent_transcript(s_tp_str, st=s_st):
+            hit_ann = scanned_by_cid.get(cid_top)
+            if hit_ann is not None:
+                is_pe, a_title, a_lv, a_arch, a_mt = hit_ann
+            else:
+                is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(cid_top, annotations_dir=ann_dir)
             ann_map[cid_top] = (is_pe, a_title, a_lv, a_arch)
             ann_mtime_map[cid_top] = a_mt
             sessions_map[cid_top] = raw_state_file
+            session_tp_map[cid_top] = (s_tp_str, s_st)
+
+    vf_data = load_json_cached(host_ddir / VIEW_FOCUS_CACHE_NAME)
 
     # Scan recent annotations so opening an older conversation outside state.json's window still auto-follows it.
     if scan_annotations:
         known_subs_map = raw_state_file.get("subagents") if isinstance(raw_state_file.get("subagents"), dict) else {}
         max_sess_lv = max((v[2] for v in ann_map.values()), default=0.0)
-        scanned_anns = list(_scan_recent_annotations(annotations_dir=ann_dir, limit=128))
-        prev_focus_cid = str(load_json(host_ddir / VIEW_FOCUS_CACHE_NAME).get("cid") or "").strip()
-        if prev_focus_cid and prev_focus_cid not in sessions_map and all(x[0] != prev_focus_cid for x in scanned_anns):
+        prev_focus_cid = str(vf_data.get("cid") or "").strip()
+        if prev_focus_cid and prev_focus_cid not in sessions_map and prev_focus_cid not in scanned_by_cid:
             p_pe, p_title, p_lv, p_arch, p_mt = _read_annotation_with_mtime(prev_focus_cid, annotations_dir=ann_dir)
             if p_mt > 0:
                 scanned_anns.append((prev_focus_cid, p_pe, p_title, p_lv, p_arch, p_mt))
@@ -2813,23 +3554,22 @@ def _collect_host_candidates(
                 continue
             if max_sess_lv > 0.0 and ext_lv < (max_sess_lv - VIEW_TIE_TOLERANCE_SEC):
                 continue
-            s_tp = _find_latest_transcript("", ext_cid, brain_dir=brain_dir)
-            if s_tp and not _is_subagent_transcript(s_tp):
-                ann_map[ext_cid] = (ext_pe, ext_title, ext_lv, ext_arch)
-                ann_mtime_map[ext_cid] = ext_mt
-                try:
-                    tp_mtime = s_tp.stat().st_mtime
-                except Exception:
-                    tp_mtime = 0.0
-                sessions_map[ext_cid] = {
-                    "conversationId": ext_cid,
-                    "state": "idle",
-                    "event": "",
-                    "title": ext_title,
-                    "transcriptPath": str(s_tp),
-                    "updatedAt": tp_mtime,
-                }
-            elif s_tp is None and ext_cid not in known_subs_map and (max_sess_lv <= 0.0 or ext_lv >= max_sess_lv - VIEW_TIE_TOLERANCE_SEC):
+            s_tp_str, s_st = _resolve_tp("", ext_cid)
+            if s_tp_str is not None:
+                tp_mtime = float(s_st.st_mtime) if s_st is not None else 0.0
+                if not _is_subagent_transcript(s_tp_str, st=s_st):
+                    ann_map[ext_cid] = (ext_pe, ext_title, ext_lv, ext_arch)
+                    ann_mtime_map[ext_cid] = ext_mt
+                    sessions_map[ext_cid] = {
+                        "conversationId": ext_cid,
+                        "state": "idle",
+                        "event": "",
+                        "title": ext_title,
+                        "transcriptPath": s_tp_str,
+                        "updatedAt": tp_mtime,
+                    }
+                    session_tp_map[ext_cid] = (s_tp_str, s_st)
+            elif ext_cid not in known_subs_map and (max_sess_lv <= 0.0 or ext_lv >= max_sess_lv - VIEW_TIE_TOLERANCE_SEC):
                 ann_map[ext_cid] = (ext_pe, ext_title, ext_lv, ext_arch)
                 ann_mtime_map[ext_cid] = ext_mt
                 sessions_map[ext_cid] = {
@@ -2840,6 +3580,7 @@ def _collect_host_candidates(
                     "transcriptPath": "",
                     "updatedAt": ext_lv,
                 }
+                session_tp_map[ext_cid] = (None, None)
 
     live_locked_count = 0
     candidate_ids = set(sessions_map.keys())
@@ -2851,24 +3592,27 @@ def _collect_host_candidates(
             for lcid in sorted(live_locked):
                 if lcid in sessions_map:
                     continue
-                is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(lcid, annotations_dir=ann_dir)
+                hit_ann = scanned_by_cid.get(lcid)
+                if hit_ann is not None:
+                    is_pe, a_title, a_lv, a_arch, a_mt = hit_ann
+                else:
+                    is_pe, a_title, a_lv, a_arch, a_mt = _read_annotation_with_mtime(lcid, annotations_dir=ann_dir)
                 if a_arch:
                     continue
-                s_tp = _find_latest_transcript("", lcid, brain_dir=brain_dir)
-                if s_tp and not _is_subagent_transcript(s_tp):
-                    ann_map[lcid] = (is_pe, a_title, a_lv, a_arch)
-                    ann_mtime_map[lcid] = a_mt
-                    try:
-                        tp_mtime = s_tp.stat().st_mtime
-                    except Exception:
-                        tp_mtime = 0.0
-                    sessions_map[lcid] = {
-                        "conversationId": lcid,
-                        "state": "idle",
-                        "title": a_title,
-                        "transcriptPath": str(s_tp),
-                        "updatedAt": tp_mtime,
-                    }
+                s_tp_str, s_st = _resolve_tp("", lcid)
+                if s_tp_str is not None:
+                    tp_mtime = float(s_st.st_mtime) if s_st is not None else 0.0
+                    if not _is_subagent_transcript(s_tp_str, st=s_st):
+                        ann_map[lcid] = (is_pe, a_title, a_lv, a_arch)
+                        ann_mtime_map[lcid] = a_mt
+                        sessions_map[lcid] = {
+                            "conversationId": lcid,
+                            "state": "idle",
+                            "title": a_title,
+                            "transcriptPath": s_tp_str,
+                            "updatedAt": tp_mtime,
+                        }
+                        session_tp_map[lcid] = (s_tp_str, s_st)
             live_in_map = live_locked & set(sessions_map.keys())
             if live_in_map:
                 candidate_ids = live_in_map
@@ -2881,7 +3625,7 @@ def _collect_host_candidates(
 
     filtered_sessions = {cid: sessions_map[cid] for cid in candidate_ids}
     if filtered_sessions:
-        active_conv_id = _pick_viewed_conversation(filtered_sessions, ann_map, ann_mtime_map, host_ddir, now)
+        active_conv_id = _pick_viewed_conversation(filtered_sessions, ann_map, ann_mtime_map, host_ddir, now, vf=vf_data)
         active_raw = filtered_sessions[active_conv_id]
         active_lv = float(ann_map.get(active_conv_id, (None, "", 0.0, False))[2] or 0.0)
         active_upd = float(active_raw.get("updatedAt") or 0.0)
@@ -2893,6 +3637,7 @@ def _collect_host_candidates(
         active_upd = float(raw_state_file.get("updatedAt") or 0.0)
         sort_score = active_upd
 
+    active_tp_info = session_tp_map.get(active_conv_id) if active_conv_id else None
     return {
         "hostKind": host_kind,
         "ddir": host_ddir,
@@ -2906,6 +3651,9 @@ def _collect_host_candidates(
         "liveLockedCount": live_locked_count,
         "activeUpdatedAt": active_upd,
         "sortScore": sort_score,
+        "activeTpResolved": active_tp_info is not None,
+        "activeTpStr": active_tp_info[0] if active_tp_info is not None else None,
+        "activeTpSt": active_tp_info[1] if active_tp_info is not None else None,
     }
 
 
@@ -3042,11 +3790,35 @@ def build_snapshot(
 
     hook_state = _compute_hook_state_from_record(active_raw, now, lang=lang)
     raw_subs_for_cache = raw_state_file.get("subagents") if isinstance(raw_state_file.get("subagents"), dict) else None
+    active_tp: Path | None
+    active_tp_st: os.stat_result | None = None
+    if chosen.get("activeTpResolved") and _find_latest_transcript is _DEFAULT_FIND_LATEST_TRANSCRIPT:
+        tp_s = chosen.get("activeTpStr")
+        active_tp = Path(tp_s) if tp_s else None
+        active_tp_st = chosen.get("activeTpSt")
+    else:
+        active_tp = _find_latest_transcript(
+            hook_state.get("transcriptPath", ""),
+            hook_state.get("conversationId", ""),
+            brain_dir=active_brain_dir,
+        )
+        if active_tp is not None:
+            try:
+                active_tp_st = os.stat(str(active_tp))
+            except OSError:
+                active_tp_st = None
+    active_uni: dict[str, Any] | None = None
+    if active_tp is not None and active_tp_st is not None:
+        active_uni = _sync_unified_transcript(active_tp, st=active_tp_st)
+
     context = read_context_metrics(
         hook_state,
         config,
         brain_dir=active_brain_dir,
         raw_subagents=raw_subs_for_cache,
+        pre_tp=active_tp,
+        pre_st=active_tp_st,
+        pre_uni=active_uni,
     )
 
     # Reconcile stale active state against ground-truth transcript.jsonl:
@@ -3094,27 +3866,36 @@ def build_snapshot(
             hook_state["settleState"] = ""
             hook_state["settleAfterSeconds"] = 0.0
 
-    # Cached read-only lookup of user's explicit Model Selection & live Orchestrator phase from transcript.jsonl + annotations
-    model_cache_path = cache_dir / MODEL_CACHE_NAME
-    model_cache = load_json(model_cache_path)
-    model_cache_dirty = False
-    bg_cache_path = cache_dir / BG_TASKS_CACHE_NAME
-    bg_cache = load_json(bg_cache_path)
-    bg_cache_dirty = False
-    sub_cache_path = cache_dir / SUBAGENTS_CACHE_NAME
-    sub_cache = load_json(sub_cache_path)
-    sub_cache_dirty = False
-    compact_cache_path = cache_dir / COMPACT_CACHE_NAME
-    compact_cache = load_json(compact_cache_path)
-    compact_cache_dirty = False
-    active_tp = _find_latest_transcript(
-        hook_state.get("transcriptPath", ""),
-        hook_state.get("conversationId", ""),
-        brain_dir=active_brain_dir,
-    )
-    tp_bg_tasks, bg_d = _extract_bg_tasks_from_transcript(active_tp, bg_cache)
-    if bg_d:
-        bg_cache_dirty = True
+    # Derive live bg tasks, explicit Model Selection, Orchestrator phase, goal mode & subagents
+    # directly from the single incremental unified transcript projection (0 redundant file scans / disk writes).
+    if active_uni is not None:
+        raw_bg_vals = active_uni["bg_active"].values()
+        tp_bg_tasks = _prune_expired_bg_tasks(
+            sorted(raw_bg_vals, key=lambda x: float(x.get("createdAt") or 0.0)) if raw_bg_vals else [],
+            now,
+        )
+        selected_model = str(active_uni["selected_model"] or "")
+        selected_step = int(active_uni["selected_step"])
+        plan_mode_marker: bool | None = active_uni["plan_mode"]
+        has_any_plan_sys = bool(active_uni["has_any_plan_sys"])
+        latest_planner_step = int(active_uni["phase_latest_planner_step"])
+        has_planner_after_phase = bool(active_uni["has_planner_after_phase"])
+        phase_planner_model = str(active_uni["phase_planner_model"] or "")
+        goal_mode_active = bool(active_uni["goal_active"])
+        raw_sub_vals = active_uni["sub_active"].values()
+        tp_subs = sorted(raw_sub_vals, key=lambda x: float(x.get("startedAt") or 0.0)) if raw_sub_vals else []
+    else:
+        tp_bg_tasks = []
+        selected_model = ""
+        selected_step = -1
+        plan_mode_marker = None
+        has_any_plan_sys = False
+        latest_planner_step = -1
+        has_planner_after_phase = False
+        phase_planner_model = ""
+        goal_mode_active = False
+        tp_subs = []
+
     bg_tasks = _merge_bg_tasks(tp_bg_tasks, active_raw, now)
     if bg_tasks:
         newest_bg_created = max((float(t.get("createdAt") or 0.0) for t in bg_tasks), default=0.0)
@@ -3134,16 +3915,7 @@ def build_snapshot(
             bg_tasks = []
     bg_task_count = len(bg_tasks)
     bg_finite_count = sum(1 for t in bg_tasks if not t.get("isDaemon"))
-    selected_model, selected_step, m_dirty = _extract_selected_model_from_transcript(active_tp, model_cache)
-    if m_dirty:
-        model_cache_dirty = True
-    (
-        plan_mode_marker,
-        has_any_plan_sys,
-        latest_planner_step,
-        has_planner_after_phase,
-        phase_planner_model,
-    ) = _detect_transcript_phase_details(active_tp)
+
     active_ann = ann_map.get(active_conv_id)
     ann_pe, ann_title = (
         (active_ann[0], active_ann[1])
@@ -3152,6 +3924,9 @@ def build_snapshot(
     )
 
     # Detect live compaction (NEVER replay compaction AFTER compaction has already finished and moved to next step!)
+    compact_cache_path = cache_dir / COMPACT_CACHE_NAME
+    compact_cache_ro = load_json_cached(compact_cache_path)
+    compact_cache_out: dict[str, Any] | None = None
     cp_step = int(context.get("checkpointStep") or 0)
     cp_status = str(context.get("checkpointStatus") or "").upper()
     has_after = bool(context.get("hasStepAfterCheckpoint"))
@@ -3159,19 +3934,19 @@ def build_snapshot(
     compacted_at = float(context.get("compactedAt") or 0.0)
     compact_seen_at = 0.0
     if active_conv_id and cp_step > 0:
-        prev_cp = compact_cache.get(active_conv_id) if isinstance(compact_cache.get(active_conv_id), dict) else None
+        prev_cp = compact_cache_ro.get(active_conv_id) if isinstance(compact_cache_ro.get(active_conv_id), dict) else None
         prev_step = int(prev_cp.get("step") or 0) if prev_cp else 0
         if prev_cp is None:
             if (cp_status == "RUNNING" and not has_after) or (not has_after and isinstance(compact_age, (int, float)) and 0.0 <= compact_age <= 30.0):
                 compact_seen_at = now
             else:
                 compact_seen_at = compacted_at or 0.0
-            compact_cache[active_conv_id] = {"step": cp_step, "seenAt": round(compact_seen_at, 3)}
-            compact_cache_dirty = True
+            compact_cache_out = dict(compact_cache_ro)
+            compact_cache_out[active_conv_id] = {"step": cp_step, "seenAt": round(compact_seen_at, 3)}
         elif cp_step > prev_step:
             compact_seen_at = now if not has_after else 0.0
-            compact_cache[active_conv_id] = {"step": cp_step, "seenAt": round(compact_seen_at, 3)}
-            compact_cache_dirty = True
+            compact_cache_out = dict(compact_cache_ro)
+            compact_cache_out[active_conv_id] = {"step": cp_step, "seenAt": round(compact_seen_at, 3)}
         else:
             compact_seen_at = float(prev_cp.get("seenAt") or 0.0)
     elif cp_step > 0 and not has_after and isinstance(compact_age, (int, float)) and 0.0 <= compact_age <= 10.0:
@@ -3198,7 +3973,6 @@ def build_snapshot(
             hook_state["settleState"] = fallback_settle
             hook_state["settleAfterSeconds"] = round(max(0.5, 3.2 - (seen_age or 0.0)), 2)
 
-    goal_mode_active = _detect_goal_mode_from_transcript(active_tp)
     if goal_mode_active and hook_state["effectiveState"] in {"idle", "sleepy"}:
         hook_state["effectiveState"] = "goal"
         hook_state["actionLabel"] = "目标推进中" if is_zh else "Goal Mode"
@@ -3290,9 +4064,6 @@ def build_snapshot(
     # Collect 1:1 ground-truth concurrent subagents (parent transcript + child transcript model + hook reconciliation)
     raw_subs = raw_state_file.get("subagents")
     raw_subs_dict: dict[str, Any] = raw_subs if isinstance(raw_subs, dict) else {}
-    tp_subs, sc_dirty = _extract_subagents_from_transcript(active_tp, sub_cache)
-    if sc_dirty:
-        sub_cache_dirty = True
 
     merged_subs: dict[str, dict[str, Any]] = {}
     for item in tp_subs:
@@ -3333,11 +4104,9 @@ def build_snapshot(
         s_role = str(sentry.get("role") or "")
         s_marg = str(sentry.get("modelArg") or "")
         s_hmod = str(sentry.get("hookModel") or "")
-        s_model, s_state, s_label, child_mtime, ch_dirty = _inspect_child_subagent(
-            sid, s_type, s_marg, active_model, sub_cache, lang=lang, brain_dir=active_brain_dir, hook_model=s_hmod
+        s_model, s_state, s_label, child_mtime, _ = _inspect_child_subagent(
+            sid, s_type, s_marg, active_model, _CHILD_SUBAGENT_MEM_CACHE, lang=lang, brain_dir=active_brain_dir, hook_model=s_hmod
         )
-        if ch_dirty:
-            sub_cache_dirty = True
         s_upd = max(float(sentry.get("updatedAt") or 0.0), child_mtime)
         age = max(0.0, now - s_upd) if s_upd > 0 else 0.0
         if s_upd > 0 and age > 600.0:
@@ -3356,9 +4125,6 @@ def build_snapshot(
                 "ttlRemainingSeconds": round(max(5.0, 600.0 - age), 1),
             }
         )
-
-    if sub_cache_dirty:
-        atomic_write_json(sub_cache_path, sub_cache)
 
     sub_candidates.sort(key=lambda x: x["startedAt"])
     newest_sub_started = max((float(x["startedAt"]) for x in sub_candidates), default=0.0)
@@ -3386,23 +4152,35 @@ def build_snapshot(
         item.pop("startedAt", None)
 
     title_cache_path = cache_dir / "session_titles.json"
-    title_cache = load_json(title_cache_path)
+    title_cache_ro = load_json_cached(title_cache_path)
+    has_ls_addr = bool((os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip())
+    title_cache_work = dict(title_cache_ro) if has_ls_addr else title_cache_ro
     title_cache_dirty = False
 
     active_title = ""
     if active_conv_id:
         active_title, title_cache_dirty = _resolve_session_title(
-            active_conv_id, active_raw, active_tp, title_cache, now, ann_title=ann_title
+            active_conv_id, active_raw, active_tp, title_cache_work, now, ann_title=ann_title
         )
 
-    if model_cache_dirty:
-        atomic_write_json(model_cache_path, model_cache)
-    if bg_cache_dirty:
-        atomic_write_json(bg_cache_path, bg_cache)
     if title_cache_dirty:
-        atomic_write_json(title_cache_path, title_cache)
-    if compact_cache_dirty:
-        atomic_write_json(compact_cache_path, compact_cache)
+        if len(title_cache_work) > 256:
+            ordered = sorted(
+                title_cache_work.items(),
+                key=lambda kv: float(kv[1].get("fetchedAt") or 0.0) if isinstance(kv[1], dict) else 0.0,
+                reverse=True,
+            )[:256]
+            title_cache_work = dict(ordered)
+        atomic_write_json(title_cache_path, title_cache_work)
+    if compact_cache_out is not None:
+        if len(compact_cache_out) > 256:
+            ordered_cp = sorted(
+                compact_cache_out.items(),
+                key=lambda kv: float(kv[1].get("seenAt") or 0.0) if isinstance(kv[1], dict) else 0.0,
+                reverse=True,
+            )[:256]
+            compact_cache_out = dict(ordered_cp)
+        atomic_write_json(compact_cache_path, compact_cache_out)
 
     festival_info = resolve_festival_state(proot, profile, config, orchestrator_role=orch_info["role"])
     if hook_state["effectiveState"] == "greet" and festival_info["activeFestival"] != "normal":

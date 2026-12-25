@@ -16,8 +16,11 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import sys
+from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -86,15 +89,20 @@ PALETTES: dict[str, tuple[str, str, str, str]] = {
 NON_DAILY_SPIN_SCALE = 1.0
 
 
-def _sha256_file(path: Path) -> str:
+def _sha256_file(path: Path, cache: dict[Path, str] | None = None) -> str:
+    if cache is not None and path in cache:
+        return cache[path]
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
-    return h.hexdigest()
+    digest = h.hexdigest()
+    if cache is not None:
+        cache[path] = digest
+    return digest
 
 
-def compute_entry_hash(spec: dict[str, Any]) -> str:
+def compute_entry_hash(spec: dict[str, Any], _hash_cache: dict[Path, str] | None = None) -> str:
     payload: dict[str, Any] = {
         "version": GENERATOR_VERSION,
         "kind": spec["kind"],
@@ -105,7 +113,7 @@ def compute_entry_hash(spec: dict[str, Any]) -> str:
         fp = REPO_ROOT / rel
         if not fp.is_file():
             raise FileNotFoundError(f"Missing source asset: {rel}")
-        payload["sources"][rel] = _sha256_file(fp)
+        payload["sources"][rel] = _sha256_file(fp, _hash_cache)
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
@@ -147,6 +155,7 @@ def run_check() -> int:
             f"Manifest version mismatch: got {manifest.get('version')!r}, expected {GENERATOR_VERSION!r}"
         )
     recorded = manifest.get("previews", {})
+    hash_cache: dict[Path, str] = {}
 
     for gif, spec in sorted(PREVIEW_SPECS.items()):
         out_path = PREVIEWS_DIR / gif
@@ -154,7 +163,7 @@ def run_check() -> int:
             issues.append(f"Missing generated preview: docs/previews/{gif}")
             continue
         try:
-            expected_hash = compute_entry_hash(spec)
+            expected_hash = compute_entry_hash(spec, hash_cache)
         except FileNotFoundError as exc:
             issues.append(str(exc))
             continue
@@ -177,6 +186,7 @@ def run_check() -> int:
 # Lazy Pillow/NumPy rendering (never imported during --check)
 # ---------------------------------------------------------------------------
 
+@lru_cache(maxsize=4)
 def _make_card_bg(size: int = 160):
     from PIL import Image, ImageDraw
 
@@ -198,14 +208,19 @@ def _save_gif(frames: list[Any], out_path: Path, dur_ms: int) -> None:
     from PIL import Image
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    pal_frames = [
-        f.convert("RGB").quantize(
-            colors=256,
-            method=Image.Quantize.MEDIANCUT,
-            dither=Image.Dither.FLOYDSTEINBERG,
-        )
-        for f in frames
-    ]
+    pal_by_id: dict[int, Any] = {}
+    pal_frames = []
+    for f in frames:
+        fid = id(f)
+        pf = pal_by_id.get(fid)
+        if pf is None:
+            pf = f.convert("RGB").quantize(
+                colors=256,
+                method=Image.Quantize.MEDIANCUT,
+                dither=Image.Dither.FLOYDSTEINBERG,
+            )
+            pal_by_id[fid] = pf
+        pal_frames.append(pf)
     pal_frames[0].save(
         out_path,
         format="GIF",
@@ -259,13 +274,21 @@ def _hex_rgb(hx: str) -> tuple[int, int, int]:
     return ((v >> 16) & 255, (v >> 8) & 255, v & 255)
 
 
-def _mix_rgb(a: str, b: str, t: float) -> tuple[int, int, int]:
-    ca, cb = _hex_rgb(a), _hex_rgb(b)
+PALETTES_RGB: dict[str, tuple[tuple[int, int, int], ...]] = {
+    k: tuple(_hex_rgb(c) for c in cols) for k, cols in PALETTES.items()
+}
+
+
+def _mix_rgb_tuple(ca: tuple[int, int, int], cb: tuple[int, int, int], t: float) -> tuple[int, int, int]:
     return (
         round(ca[0] + (cb[0] - ca[0]) * t),
         round(ca[1] + (cb[1] - ca[1]) * t),
         round(ca[2] + (cb[2] - ca[2]) * t),
     )
+
+
+def _mix_rgb(a: str, b: str, t: float) -> tuple[int, int, int]:
+    return _mix_rgb_tuple(_hex_rgb(a), _hex_rgb(b), t)
 
 
 def _smoothstep01(x: float) -> float:
@@ -311,6 +334,10 @@ def _sample_curated(pid: str, angle_norm: float, swapped: bool) -> tuple[int, bo
     return fi, fl == 1
 
 
+_SQRT1_2 = math.sqrt(0.5)
+_SILHOUETTE_GRID_CACHE: dict[tuple[int, int], tuple[Any, Any]] = {}
+
+
 def _build_star_field(seed: int = 202612) -> dict[str, Any]:
     rnd = _mulberry32(seed)
     planes = [
@@ -318,6 +345,9 @@ def _build_star_field(seed: int = 202612) -> dict[str, Any]:
         {"roll": -0.30, "y_ratio": 0.56, "rx": 68.0, "ry": 19.0, "dir": 1.0},
         {"roll": 0.10, "y_ratio": 0.72, "rx": 58.0, "ry": 14.0, "dir": -1.0},
     ]
+    for pl in planes:
+        pl["cos_roll"] = math.cos(pl["roll"])
+        pl["sin_roll"] = math.sin(pl["roll"])
     comets = []
     for i in range(18):
         pl = planes[i % len(planes)]
@@ -360,10 +390,12 @@ def _build_star_field(seed: int = 202612) -> dict[str, Any]:
     bursts = []
     for i in range(16):
         ang = (i / 16.0) * math.tau + (rnd() - 0.5) * 0.22
+        cos_ang = math.cos(ang)
         bursts.append({
             "theta": ang,
+            "cos_theta": cos_ang,
             "y_start": 0.18 + rnd() * 0.62,
-            "drift_x": math.cos(ang) * (36.0 + rnd() * 36.0),
+            "drift_x": cos_ang * (36.0 + rnd() * 36.0),
             "drift_y": -18.0 - rnd() * 32.0,
             "size": 3.1 + rnd() * 3.1,
             "color_idx": i % 4,
@@ -386,13 +418,27 @@ def _draw_four_point_star(draw, x: float, y: float, r: float, rot: float, rgb: t
     if alpha <= 0.02 or r <= 0.5:
         return
     a = max(0, min(255, round(alpha * 255)))
-    pts = []
-    for k in range(8):
-        ang = rot + k * (math.pi / 4.0)
-        rad = r if k % 2 == 0 else r * 0.24
-        pts.append((x + math.cos(ang) * rad, y + math.sin(ang) * rad))
+    cr0 = math.cos(rot)
+    sr0 = math.sin(rot)
+    ri = r * 0.24
+    # 8 vertices at rot + k*(pi/4) using addition formulas (2 trig calls instead of 16)
+    d1x = (cr0 - sr0) * _SQRT1_2 * ri
+    d1y = (sr0 + cr0) * _SQRT1_2 * ri
+    d3x = (-cr0 - sr0) * _SQRT1_2 * ri
+    d3y = (cr0 - sr0) * _SQRT1_2 * ri
+    rx, ry = cr0 * r, sr0 * r
+    pts = [
+        (x + rx, y + ry),
+        (x + d1x, y + d1y),
+        (x - ry, y + rx),
+        (x + d3x, y + d3y),
+        (x - rx, y - ry),
+        (x - d1x, y - d1y),
+        (x + ry, y - rx),
+        (x - d3x, y - d3y),
+    ]
     draw.polygon(pts, fill=(rgb[0], rgb[1], rgb[2], a))
-    cr = max(0.7, r * 0.24)
+    cr = max(0.7, ri)
     ca = max(0, min(255, round(alpha * 0.92 * 255)))
     draw.ellipse((x - cr, y - cr, x + cr, y + cr), fill=(255, 255, 255, ca))
 
@@ -408,37 +454,48 @@ def _tint_starlight_silhouette(mask_img, p: float, ang: float):
     import numpy as np
     from PIL import Image
 
-    arr = np.asarray(mask_img, dtype=np.float32)
+    arr = np.asarray(mask_img)
     h, w, _ = arr.shape
-    alpha = arr[..., 3] / 255.0
+    alpha = arr[..., 3].astype(np.float32) * (1.0 / 255.0)
     color_mix = max(0.0, min(1.0, (ang - 0.35) / 0.30))
-    c0 = np.array(_mix_rgb(PALETTES["neon"][0], PALETTES["carbon"][0], color_mix), dtype=np.float32)
-    c1 = np.array(_mix_rgb(PALETTES["neon"][1], PALETTES["carbon"][1], color_mix), dtype=np.float32)
-    c2 = np.array(_mix_rgb(PALETTES["neon"][2], PALETTES["carbon"][2], color_mix), dtype=np.float32)
+    pn, pc = PALETTES_RGB["neon"], PALETTES_RGB["carbon"]
+    c0 = np.array(_mix_rgb_tuple(pn[0], pc[0], color_mix), dtype=np.float32)
+    c1 = np.array(_mix_rgb_tuple(pn[1], pc[1], color_mix), dtype=np.float32)
+    c2 = np.array(_mix_rgb_tuple(pn[2], pc[2], color_mix), dtype=np.float32)
     white = np.array([255.0, 255.0, 255.0], dtype=np.float32)
 
-    t = np.clip((np.linspace(0.0, 1.0, h, dtype=np.float32) - 0.08) / 0.87, 0.0, 1.0)
-    rgb = np.zeros((h, w, 3), dtype=np.float32)
-    for y in range(h):
-        ty = float(t[y])
-        if ty < 0.30:
-            col = white + (c2 - white) * (ty / 0.30)
-        elif ty < 0.68:
-            col = c2 + (c0 - c2) * ((ty - 0.30) / 0.38)
-        else:
-            col = c0 + (c1 - c0) * ((ty - 0.68) / 0.32)
-        rgb[y, :, :] = col
+    grid_key = (h, w)
+    cached = _SILHOUETTE_GRID_CACHE.get(grid_key)
+    if cached is None:
+        t = np.clip((np.linspace(0.0, 1.0, h, dtype=np.float32) - np.float32(0.08)) / np.float32(0.87), 0.0, 1.0)
+        yy = (np.arange(h, dtype=np.float32)[:, None] - np.float32(h * 0.36)) * np.float32(0.35)
+        xx = np.arange(w, dtype=np.float32)[None, :]
+        cached = (t, yy, xx)
+        _SILHOUETTE_GRID_CACHE[grid_key] = cached
+    t, yy_term, xx = cached
+
+    col_y = np.empty((h, 3), dtype=np.float32)
+    m0 = t < 0.30
+    m1 = (~m0) & (t < 0.68)
+    m2 = ~(m0 | m1)
+    if m0.any():
+        col_y[m0] = white + (c2 - white) * (t[m0, None] / np.float32(0.30))
+    if m1.any():
+        col_y[m1] = c2 + (c0 - c2) * ((t[m1, None] - np.float32(0.30)) / np.float32(0.38))
+    if m2.any():
+        col_y[m2] = c0 + (c1 - c0) * ((t[m2, None] - np.float32(0.68)) / np.float32(0.32))
 
     # Subtle diagonal moving pearl sheen inside silhouette
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    band_x = (-0.4 + p * 1.8) * w
-    dist = np.abs((xx - band_x) + (yy - h * 0.36) * 0.35) / max(1.0, w * 0.22)
-    sheen = np.clip(1.0 - dist, 0.0, 1.0) * 0.56
-    rgb = np.clip(rgb * (1.0 - sheen[..., None]) + 255.0 * sheen[..., None], 0.0, 255.0)
+    band_x = np.float32((-0.4 + p * 1.8) * w)
+    inv_band = np.float32(1.0 / max(1.0, w * 0.22))
+    dist = np.abs((xx - band_x) + yy_term) * inv_band
+    sheen = np.clip(np.float32(1.0) - dist, 0.0, 1.0) * np.float32(0.56)
+    sheen3 = sheen[..., None]
+    rgb = np.clip(col_y[:, None, :] * (np.float32(1.0) - sheen3) + np.float32(255.0) * sheen3, 0.0, 255.0)
 
-    out = np.zeros((h, w, 4), dtype=np.uint8)
+    out = np.empty((h, w, 4), dtype=np.uint8)
     out[..., :3] = rgb.astype(np.uint8)
-    out[..., 3] = (np.clip(alpha * 0.96, 0.0, 1.0) * 255.0).astype(np.uint8)
+    out[..., 3] = (np.clip(alpha * np.float32(0.96), 0.0, 1.0) * np.float32(255.0)).astype(np.uint8)
     return Image.fromarray(out, mode="RGBA")
 
 
@@ -446,9 +503,9 @@ def _draw_particles(layer_img, cx: float, foot_y: float, scale: float, p: float,
     from PIL import ImageDraw
 
     draw = ImageDraw.Draw(layer_img, "RGBA")
-    p_from, p_to = PALETTES["neon"], PALETTES["carbon"]
+    p_from, p_to = PALETTES_RGB["neon"], PALETTES_RGB["carbon"]
     color_mix = max(0.0, min(1.0, (ang - 0.38) / 0.24))
-    pal = lambda idx: _mix_rgb(p_from[idx % 4], p_to[idx % 4], color_mix)
+    mixed_pal = tuple(_mix_rgb_tuple(p_from[i], p_to[i], color_mix) for i in range(4))
 
     env_in = min(1.0, p / 0.12)
     env_out = 1.0 - ((p - 0.82) / 0.18) ** 1.35 if p > 0.82 else 1.0
@@ -457,70 +514,80 @@ def _draw_particles(layer_img, cx: float, foot_y: float, scale: float, p: float,
     bloom = ((p - 0.56) / 0.44) ** 1.45 * 0.45 if p > 0.56 else 0.0
     rad_fac = 1.0 - pinch * 0.16 + bloom
 
-    def proj(theta: float, rx: float, ry: float, roll: float, base_y: float):
-        lx, ly = math.cos(theta) * rx, math.sin(theta) * ry
-        lz = math.sin(theta)
-        cr, sr = math.cos(roll), math.sin(roll)
-        return (cx + lx * cr - ly * sr, base_y + lx * sr + ly * cr, lz)
-
     if master_a > 0.01:
+        front_line_mul = 0.85 if front else 0.42
+        front_head_mul = 0.98 if front else 0.48
+        front_mote_mul = 0.94 if front else 0.44
+        p_tau = p * math.tau
         for c in field["comets"]:
             pl = c["plane"]
+            cr, sr = pl["cos_roll"], pl["sin_roll"]
+            pdir = pl["dir"]
             rx = pl["rx"] * scale * c["radius_mul"] * rad_fac
             ry = pl["ry"] * scale * c["radius_mul"] * (0.92 + bloom * 0.28)
             base_y = foot_y + (-124.0 * (1.0 - pl["y_ratio"]) + c["y_bias"] - bloom * 16.0) * scale
-            th_head = c["base_theta"] + pl["dir"] * p * math.tau * c["speed"]
-            col = pal(c["color_idx"])
-            tw = 0.74 + 0.26 * math.sin(p * math.tau * c["sparkle_freq"] + c["phase"])
+            th_head = c["base_theta"] + pdir * p_tau * c["speed"]
+            col = mixed_pal[c["color_idx"]]
+            tw = 0.74 + 0.26 * math.sin(p_tau * c["sparkle_freq"] + c["phase"])
 
             segs = 12
             dt = (c["trail_len"] * (0.72 + 0.48 * (1.0 - bloom))) / segs
             prev = None
+            c_size_lw = c["size"] * 0.62 * scale
             for s in range(segs + 1):
-                th = th_head - pl["dir"] * s * dt
-                px, py, pz = proj(th, rx, ry, pl["roll"], base_y)
+                th = th_head - pdir * s * dt
+                ct, st = math.cos(th), math.sin(th)
+                lx, ly = ct * rx, st * ry
+                px = cx + lx * cr - ly * sr
+                py = base_y + lx * sr + ly * cr
+                pz = st
                 in_pass = (pz >= -0.02) if front else (pz < 0.02)
                 if prev is not None and in_pass:
                     frac = 1.0 - s / segs
                     dk = 0.66 + 0.34 * ((pz + 1.0) * 0.5)
-                    lw = max(1, round(c["size"] * 0.62 * scale * frac * dk))
-                    aa = max(0, min(255, round(master_a * frac * frac * (0.85 if front else 0.42) * 255)))
+                    lw = max(1, round(c_size_lw * frac * dk))
+                    aa = max(0, min(255, round(master_a * frac * frac * front_line_mul * 255)))
                     draw.line((prev[0], prev[1], px, py), fill=(col[0], col[1], col[2], aa), width=lw)
-                prev = (px, py, pz) if in_pass else None
+                prev = (px, py) if in_pass else None
 
-            hx, hy, hz = proj(th_head, rx, ry, pl["roll"], base_y)
+            ct, st = math.cos(th_head), math.sin(th_head)
+            hz = st
             if (hz >= 0.0) if front else (hz < 0.0):
+                lx, ly = ct * rx, st * ry
+                hx = cx + lx * cr - ly * sr
+                hy = base_y + lx * sr + ly * cr
                 dk = 0.70 + 0.44 * ((hz + 1.0) * 0.5)
                 r = c["size"] * scale * dk * tw * 1.25
-                a = master_a * (0.98 if front else 0.48) * tw
+                a = master_a * front_head_mul * tw
                 _draw_four_point_star(draw, hx, hy, r, p * 2.5 + c["phase"], col, a)
 
         for m in field["motes"]:
             lp = (p - m["start_delay"]) / m["life_span"]
             if lp <= 0.0 or lp >= 1.0:
                 continue
-            ma = math.sin(lp * math.pi)
             th = m["base_theta"] + lp * math.tau * m["turns"]
             z = math.sin(th)
             if (z < 0.0) if front else (z >= 0.0):
                 continue
+            ma = math.sin(lp * math.pi)
             rx = m["rx"] * scale * (0.85 + 0.35 * lp) * rad_fac
             x = cx + math.cos(th) * rx
-            y = foot_y + (-4.0 - lp * 136.0 + math.sin(th) * 9.0) * scale
+            y = foot_y + (-4.0 - lp * 136.0 + z * 9.0) * scale
             dk = 0.68 + 0.44 * ((z + 1.0) * 0.5)
-            tw = 0.55 + 0.45 * math.sin(p * math.tau * m["twinkle_freq"] + m["phase"])
-            a = ma * tw * (0.94 if front else 0.44)
-            col = pal(m["color_idx"])
+            tw = 0.55 + 0.45 * math.sin(p_tau * m["twinkle_freq"] + m["phase"])
+            a = ma * tw * front_mote_mul
+            col = mixed_pal[m["color_idx"]]
             r = m["size"] * scale * dk
-            if m["kind"] == "star":
+            kind = m["kind"]
+            if kind == "star":
                 _draw_four_point_star(draw, x, y, r * 1.6, lp * 2.0, col, a)
-            elif m["kind"] == "diamond":
+            elif kind == "diamond":
                 _draw_diamond(draw, x, y, r * 1.25, col, a)
             else:
                 aa = max(0, min(255, round(a * 255)))
                 draw.ellipse((x - r, y - r, x + r, y + r), fill=(col[0], col[1], col[2], aa))
-                cr = max(0.5, r * 0.48)
-                draw.ellipse((x - cr, y - cr, x + cr, y + cr), fill=(255, 255, 255, round(aa * 0.84)))
+                cr_e = max(0.5, r * 0.48)
+                draw.ellipse((x - cr_e, y - cr_e, x + cr_e, y + cr_e), fill=(255, 255, 255, round(aa * 0.84)))
 
     if not front:
         return
@@ -536,7 +603,7 @@ def _draw_particles(layer_img, cx: float, foot_y: float, scale: float, p: float,
             if py > foot_y + 6.0 * scale or py < top_guide_y - 22.0 * scale:
                 continue
             tw = 0.5 + 0.5 * math.sin(vp * math.pi * 5.0 + s["sparkle"])
-            col = pal(s["color_idx"])
+            col = mixed_pal[s["color_idx"]]
             px = cx + s["x_off"] * scale * (0.65 + 0.35 * (1.0 - v_env * 0.4))
             _draw_four_point_star(draw, px, py, s["size"] * scale * (1.2 + v_env * 0.6), vp * 2.0, col, v_env * tw * 0.96)
 
@@ -561,7 +628,7 @@ def _draw_particles(layer_img, cx: float, foot_y: float, scale: float, p: float,
             tw = 0.55 + 0.45 * math.sin(weave_p * math.pi * 6.0 + s["phase"])
             px = cx + s["x_off"] * scale
             py = weave_y + (s["y_off"] / 26.0) * 12.0 * scale
-            col = _hex_rgb(pal_w[s["color_idx"] % 4])
+            col = pal_w[s["color_idx"]]
             sr = s["size"] * 0.82 * scale * (0.8 + w_env * 0.55)
             _draw_four_point_star(draw, px, py, sr, weave_p * 2.8 + s["phase"], col, w_env * tw * 0.96)
 
@@ -573,9 +640,9 @@ def _draw_particles(layer_img, cx: float, foot_y: float, scale: float, p: float,
                 continue
             eo = 1.0 - (1.0 - bp) ** 2.6
             a = math.sin(bp * math.pi) * 0.94
-            x = cx + (math.cos(b["theta"]) * 26.0 + b["drift_x"] * eo) * scale
+            x = cx + (b["cos_theta"] * 26.0 + b["drift_x"] * eo) * scale
             y = foot_y + (-116.0 * b["y_start"] + b["drift_y"] * eo) * scale
-            col = _hex_rgb(p_to[b["color_idx"] % 4])
+            col = p_to[b["color_idx"]]
             r = b["size"] * scale * (1.15 - bp * 0.42) * 1.15
             _draw_four_point_star(draw, x, y, r, bp * 2.4, col, a)
 
@@ -599,20 +666,29 @@ def _render_handoff_gif(spec: dict[str, Any], out_path: Path) -> None:
     cmd_carbon = Image.open(io.BytesIO(base64.b64decode(cmd_uri.split(",", 1)[1]))).convert("RGBA")
     cmd_carbon_ss = cmd_carbon.resize((S, S), Image.Resampling.LANCZOS)
 
+    spin_cache: dict[tuple[str, int, bool, bool], Any] = {}
+
     def get_spin_matched(pid: str, fi: int, flip: bool, match_non_daily: bool):
+        key = (pid, fi, flip, match_non_daily)
+        cached = spin_cache.get(key)
+        if cached is not None:
+            return cached
         st = strips[pid]
         cell = st.crop((fi * 160, 0, (fi + 1) * 160, 160))
         if flip:
             cell = ImageOps.mirror(cell)
         if not match_non_daily:
-            return cell.resize((S, S), Image.Resampling.LANCZOS)
-        box = round(S * NON_DAILY_SPIN_SCALE)
-        foot_y = S * (147.0 / 160.0)
-        box_top = round(foot_y - box * (147.0 / 160.0))
-        box_left = round((S - box) * 0.5)
-        layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        layer.alpha_composite(cell.resize((box, box), Image.Resampling.LANCZOS), (box_left, box_top))
-        return layer
+            res = cell.resize((S, S), Image.Resampling.LANCZOS)
+        else:
+            box = round(S * NON_DAILY_SPIN_SCALE)
+            foot_y = S * (147.0 / 160.0)
+            box_top = round(foot_y - box * (147.0 / 160.0))
+            box_left = round((S - box) * 0.5)
+            layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+            layer.alpha_composite(cell.resize((box, box), Image.Resampling.LANCZOS), (box_left, box_top))
+            res = layer
+        spin_cache[key] = res
+        return res
 
     frames = []
     total_transform_frames = 48
@@ -620,18 +696,24 @@ def _render_handoff_gif(spec: dict[str, Any], out_path: Path) -> None:
     cx = S * 0.5
     foot_y = S * (147.0 / 160.0)
     particle_scale = 0.78 * SS
+    rest_frame = None
 
     for idx in range(total_frames):
         p = min(1.0, idx / (total_transform_frames - 1)) if idx < total_transform_frames else 1.0
+        if p == 1.0 and rest_frame is not None:
+            frames.append(rest_frame)
+            continue
+
         ang, swapped, mode, weave_p = _daily_to_outfit_state(p)
         active_pid = "carbon" if swapped else "neon"
 
         frame = card_bg.copy()
 
-        # Pass 1: Back-half 3D orbiting particles
-        back_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        _draw_particles(back_layer, cx, foot_y, particle_scale, p, ang, -1.0, field, front=False)
-        frame.alpha_composite(back_layer)
+        # Pass 1: Back-half 3D orbiting particles (skipped when master_a == 0 at p=0 or p=1)
+        if 0.0 < p < 1.0:
+            back_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+            _draw_particles(back_layer, cx, foot_y, particle_scale, p, ang, -1.0, field, front=False)
+            frame.alpha_composite(back_layer)
 
         # Pass 2: Locked-size single-frame character / Starlight Silhouette / disjoint vertical weave
         if mode == "daily":
@@ -663,13 +745,28 @@ def _render_handoff_gif(spec: dict[str, Any], out_path: Path) -> None:
         frame.alpha_composite(char_layer)
 
         # Pass 3: Front-half 3D orbiting particles + veil + weave shimmer + reveal sparkles
-        front_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-        _draw_particles(front_layer, cx, foot_y, particle_scale, p, ang, weave_p, field, front=True)
-        frame.alpha_composite(front_layer)
+        if 0.0 < p < 1.0:
+            front_layer = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+            _draw_particles(front_layer, cx, foot_y, particle_scale, p, ang, weave_p, field, front=True)
+            frame.alpha_composite(front_layer)
 
-        frames.append(frame.resize((160, 160), Image.Resampling.LANCZOS))
+        rendered = frame.resize((160, 160), Image.Resampling.LANCZOS)
+        if p == 1.0:
+            rest_frame = rendered
+        frames.append(rendered)
 
     _save_gif(frames, out_path, int(spec["dur_ms"]))
+
+
+def _render_preview_task(item: tuple[str, dict[str, Any], Path]) -> str:
+    gif, spec, out_path = item
+    if spec["kind"] == "strip":
+        _render_strip_gif(spec, out_path)
+    elif spec["kind"] == "handoff":
+        _render_handoff_gif(spec, out_path)
+    else:
+        raise ValueError(f"Unknown preview kind: {spec['kind']}")
+    return gif
 
 
 def run_build(force: bool, if_pil: bool) -> int:
@@ -687,27 +784,34 @@ def run_build(force: bool, if_pil: bool) -> int:
     manifest = load_manifest()
     prev_previews = manifest.get("previews", {}) if str(manifest.get("version")) == GENERATOR_VERSION else {}
     new_previews: dict[str, dict[str, Any]] = {}
-    rebuilt = 0
+    hash_cache: dict[Path, str] = {}
+    to_build: list[tuple[str, dict[str, Any], Path]] = []
 
     for gif, spec in sorted(PREVIEW_SPECS.items()):
-        expected_hash = compute_entry_hash(spec)
+        expected_hash = compute_entry_hash(spec, hash_cache)
         out_path = PREVIEWS_DIR / gif
         recorded_hash = prev_previews.get(gif, {}).get("sha256") if isinstance(prev_previews.get(gif), dict) else None
         if force or not out_path.is_file() or recorded_hash != expected_hash:
-            if spec["kind"] == "strip":
-                _render_strip_gif(spec, out_path)
-            elif spec["kind"] == "handoff":
-                _render_handoff_gif(spec, out_path)
-            else:
-                raise ValueError(f"Unknown preview kind: {spec['kind']}")
-            rebuilt += 1
-            print(f"  rebuilt docs/previews/{gif}")
+            to_build.append((gif, spec, out_path))
         new_previews[gif] = {"sha256": expected_hash, "sources": spec["sources"]}
 
-    MANIFEST_PATH.write_text(
-        json.dumps({"version": GENERATOR_VERSION, "previews": new_previews}, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    rebuilt = len(to_build)
+    if rebuilt == 1:
+        gif = _render_preview_task(to_build[0])
+        print(f"  rebuilt docs/previews/{gif}")
+    elif rebuilt > 1:
+        # Schedule the heavy procedural handoff GIF first (LPT scheduling) across CPU cores
+        ordered_tasks = sorted(to_build, key=lambda x: (0 if x[1]["kind"] == "handoff" else 1, x[0]))
+        workers = min(rebuilt, os.cpu_count() or 4)
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            built_names = set(pool.map(_render_preview_task, ordered_tasks))
+        for gif, _, _ in to_build:
+            if gif in built_names:
+                print(f"  rebuilt docs/previews/{gif}")
+
+    manifest_text = json.dumps({"version": GENERATOR_VERSION, "previews": new_previews}, indent=2, sort_keys=True) + "\n"
+    if rebuilt > 0 or not MANIFEST_PATH.is_file() or MANIFEST_PATH.read_text(encoding="utf-8") != manifest_text:
+        MANIFEST_PATH.write_text(manifest_text, encoding="utf-8")
     print(f"README previews synced ({rebuilt} rebuilt, {len(PREVIEW_SPECS) - rebuilt} up to date).")
     return 0
 

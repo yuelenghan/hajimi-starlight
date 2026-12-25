@@ -319,41 +319,68 @@ export function drawSilkyTurnaroundFrame(
   ctx.restore();
 }
 
-// Reusable scratch canvas for zero-allocation Starlight Silhouette tinting & weave splits
-let scratchCanvas: HTMLCanvasElement | null = null;
-let scratchCtx: CanvasRenderingContext2D | null = null;
+// Dimension-keyed scratch canvas pool for zero-allocation Starlight Silhouette tinting & weave splits
+// (avoids 256<->136 backing-store thrashing when main stage and gallery tiles animate simultaneously)
+interface ScratchEntry {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+}
+const scratchPool = new Map<string, ScratchEntry>();
+const MAX_SCRATCH_POOL = 6;
 
-function ensureScratch(cw: number, ch: number): CanvasRenderingContext2D | null {
+function ensureScratch(cw: number, ch: number): ScratchEntry | null {
   if (typeof document === 'undefined') return null;
-  if (!scratchCanvas) {
-    scratchCanvas = document.createElement('canvas');
-    scratchCtx = scratchCanvas.getContext('2d');
+  const key = `${cw}x${ch}`;
+  let entry = scratchPool.get(key);
+  if (!entry) {
+    if (scratchPool.size >= MAX_SCRATCH_POOL) {
+      const oldest = scratchPool.keys().next().value;
+      if (oldest) scratchPool.delete(oldest);
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    entry = { canvas, ctx };
+    scratchPool.set(key, entry);
   }
-  if (!scratchCanvas || !scratchCtx) return null;
-  if (scratchCanvas.width !== cw || scratchCanvas.height !== ch) {
-    scratchCanvas.width = cw;
-    scratchCanvas.height = ch;
-  }
-  scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
-  scratchCtx.globalCompositeOperation = 'source-over';
-  scratchCtx.globalAlpha = 1;
-  scratchCtx.clearRect(0, 0, cw, ch);
-  return scratchCtx;
+  const { ctx } = entry;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.clearRect(0, 0, cw, ch);
+  return entry;
 }
 
-function rgbaFromHex(hex: string, alpha: number): string {
-  const [r, g, b] = hexToRgb(hex);
-  return `rgba(${r},${g},${b},${alpha})`;
+type RgbTuple = readonly [number, number, number];
+
+function hexToRgb(hex: string): RgbTuple {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-function mixRgbTuple(hexA: string, hexB: string, t: number): [number, number, number] {
-  const a = hexToRgb(hexA);
-  const b = hexToRgb(hexB);
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * t),
-    Math.round(a[1] + (b[1] - a[1]) * t),
-    Math.round(a[2] + (b[2] - a[2]) * t),
-  ];
+const HANDOFF_PALETTES_RGB: Record<HandoffPersonaId, readonly [RgbTuple, RgbTuple, RgbTuple, RgbTuple]> = {
+  neon: [hexToRgb(HANDOFF_PALETTES.neon[0]), hexToRgb(HANDOFF_PALETTES.neon[1]), hexToRgb(HANDOFF_PALETTES.neon[2]), hexToRgb(HANDOFF_PALETTES.neon[3])],
+  carbon: [hexToRgb(HANDOFF_PALETTES.carbon[0]), hexToRgb(HANDOFF_PALETTES.carbon[1]), hexToRgb(HANDOFF_PALETTES.carbon[2]), hexToRgb(HANDOFF_PALETTES.carbon[3])],
+  helium: [hexToRgb(HANDOFF_PALETTES.helium[0]), hexToRgb(HANDOFF_PALETTES.helium[1]), hexToRgb(HANDOFF_PALETTES.helium[2]), hexToRgb(HANDOFF_PALETTES.helium[3])],
+  hydrogen: [hexToRgb(HANDOFF_PALETTES.hydrogen[0]), hexToRgb(HANDOFF_PALETTES.hydrogen[1]), hexToRgb(HANDOFF_PALETTES.hydrogen[2]), hexToRgb(HANDOFF_PALETTES.hydrogen[3])],
+  opus: [hexToRgb(HANDOFF_PALETTES.opus[0]), hexToRgb(HANDOFF_PALETTES.opus[1]), hexToRgb(HANDOFF_PALETTES.opus[2]), hexToRgb(HANDOFF_PALETTES.opus[3])],
+  sonnet: [hexToRgb(HANDOFF_PALETTES.sonnet[0]), hexToRgb(HANDOFF_PALETTES.sonnet[1]), hexToRgb(HANDOFF_PALETTES.sonnet[2]), hexToRgb(HANDOFF_PALETTES.sonnet[3])],
+};
+
+function mixRgbCss(a: RgbTuple, b: RgbTuple, t: number): string {
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `rgb(${r},${g},${bl})`;
+}
+
+function mixRgbaCss(a: RgbTuple, b: RgbTuple, t: number, alpha: number): string {
+  const r = Math.round(a[0] + (b[0] - a[0]) * t);
+  const g = Math.round(a[1] + (b[1] - a[1]) * t);
+  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
+  return `rgba(${r},${g},${bl},${alpha})`;
 }
 
 function tintScratchToStarlight(
@@ -366,26 +393,23 @@ function tintScratchToStarlight(
   toPid: HandoffPersonaId,
   isLight: boolean,
 ): void {
-  const pFrom = HANDOFF_PALETTES[fromPid] || HANDOFF_PALETTES.neon;
-  const pTo = HANDOFF_PALETTES[toPid] || HANDOFF_PALETTES.neon;
+  const pFrom = HANDOFF_PALETTES_RGB[fromPid] || HANDOFF_PALETTES_RGB.neon;
+  const pTo = HANDOFF_PALETTES_RGB[toPid] || HANDOFF_PALETTES_RGB.neon;
   const colorMix = Math.max(0, Math.min(1, (angleNorm - 0.35) / 0.30));
-  const c0 = mixRgbTuple(pFrom[0], pTo[0], colorMix);
-  const c1 = mixRgbTuple(pFrom[1], pTo[1], colorMix);
-  const c2 = mixRgbTuple(pFrom[2], pTo[2], colorMix);
 
   sCtx.save();
   sCtx.globalCompositeOperation = 'source-in';
   const grad = sCtx.createLinearGradient(0, ch * 0.08, 0, ch * 0.95);
   if (isLight) {
     grad.addColorStop(0, 'rgba(255,255,255,0.96)');
-    grad.addColorStop(0.32, `rgba(${c0[0]},${c0[1]},${c0[2]},0.92)`);
-    grad.addColorStop(0.75, `rgba(${c1[0]},${c1[1]},${c1[2]},0.94)`);
-    grad.addColorStop(1, rgbaFromHex(pTo[0], 0.96));
+    grad.addColorStop(0.32, mixRgbaCss(pFrom[0], pTo[0], colorMix, 0.92));
+    grad.addColorStop(0.75, mixRgbaCss(pFrom[1], pTo[1], colorMix, 0.94));
+    grad.addColorStop(1, `rgba(${pTo[0][0]},${pTo[0][1]},${pTo[0][2]},0.96)`);
   } else {
     grad.addColorStop(0, 'rgba(255,255,255,0.98)');
-    grad.addColorStop(0.30, `rgba(${c2[0]},${c2[1]},${c2[2]},0.96)`);
-    grad.addColorStop(0.68, `rgba(${c0[0]},${c0[1]},${c0[2]},0.94)`);
-    grad.addColorStop(1, `rgba(${c1[0]},${c1[1]},${c1[2]},0.90)`);
+    grad.addColorStop(0.30, mixRgbaCss(pFrom[2], pTo[2], colorMix, 0.96));
+    grad.addColorStop(0.68, mixRgbaCss(pFrom[0], pTo[0], colorMix, 0.94));
+    grad.addColorStop(1, mixRgbaCss(pFrom[1], pTo[1], colorMix, 0.90));
   }
   sCtx.fillStyle = grad;
   sCtx.fillRect(0, 0, cw, ch);
@@ -466,8 +490,8 @@ export function drawHandoffCharacter(
     return false;
   }
 
-  const sCtx = ensureScratch(cw, ch);
-  if (!sCtx || !scratchCanvas) {
+  const scratch = ensureScratch(cw, ch);
+  if (!scratch) {
     if (outfitImg) {
       ctx.drawImage(outfitImg, 0, 0, cw, ch);
       ctx.restore();
@@ -476,6 +500,8 @@ export function drawHandoffCharacter(
     ctx.restore();
     return false;
   }
+  const sCtx = scratch.ctx;
+  const sCanvas = scratch.canvas;
 
   if (plan.renderMode === 'silhouette') {
     let drewMask = drawMatchedSpin(sCtx, true);
@@ -488,7 +514,7 @@ export function drawHandoffCharacter(
       return false;
     }
     tintScratchToStarlight(sCtx, cw, ch, p, plan.angleNorm, fromPid, toPid, isLight);
-    ctx.drawImage(scratchCanvas, 0, 0);
+    ctx.drawImage(sCanvas, 0, 0);
     ctx.restore();
     return true;
   }
@@ -532,7 +558,7 @@ export function drawHandoffCharacter(
     ctx.rect(0, 0, cw, splitY);
     ctx.clip();
     if (plan.renderMode === 'weave-to-starlight') drawColorHalf();
-    else ctx.drawImage(scratchCanvas, 0, 0);
+    else ctx.drawImage(sCanvas, 0, 0);
     ctx.restore();
   }
 
@@ -542,7 +568,7 @@ export function drawHandoffCharacter(
     ctx.beginPath();
     ctx.rect(0, splitY, cw, ch - splitY);
     ctx.clip();
-    if (plan.renderMode === 'weave-to-starlight') ctx.drawImage(scratchCanvas, 0, 0);
+    if (plan.renderMode === 'weave-to-starlight') ctx.drawImage(sCanvas, 0, 0);
     else drawColorHalf();
     ctx.restore();
   }
@@ -557,6 +583,8 @@ export function drawHandoffCharacter(
 
 interface OrbitPlane {
   roll: number;
+  cosRoll: number;
+  sinRoll: number;
   yRatio: number;
   rx: number;
   ry: number;
@@ -600,6 +628,7 @@ interface VeilSeed {
 
 interface BurstSeed {
   theta: number;
+  cosTheta26: number;
   yStart: number;
   driftX: number;
   driftY: number;
@@ -636,12 +665,16 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+function makeOrbitPlane(roll: number, yRatio: number, rx: number, ry: number, dir: number): OrbitPlane {
+  return { roll, cosRoll: Math.cos(roll), sinRoll: Math.sin(roll), yRatio, rx, ry, dir };
+}
+
 function buildParticleField(seed = 202612): ParticleField {
   const rnd = mulberry32(seed);
   const planes: OrbitPlane[] = [
-    { roll: 0.34, yRatio: 0.42, rx: 76, ry: 22, dir: 1 },
-    { roll: -0.30, yRatio: 0.56, rx: 68, ry: 19, dir: 1 },
-    { roll: 0.10, yRatio: 0.72, rx: 58, ry: 14, dir: -1 },
+    makeOrbitPlane(0.34, 0.42, 76, 22, 1),
+    makeOrbitPlane(-0.30, 0.56, 68, 19, 1),
+    makeOrbitPlane(0.10, 0.72, 58, 14, -1),
   ];
 
   const comets: CometSeed[] = [];
@@ -694,6 +727,7 @@ function buildParticleField(seed = 202612): ParticleField {
     const ang = (i / 16) * Math.PI * 2 + (rnd() - 0.5) * 0.22;
     bursts.push({
       theta: ang,
+      cosTheta26: Math.cos(ang) * 26,
       yStart: 0.18 + rnd() * 0.62,
       driftX: Math.cos(ang) * (36 + rnd() * 36),
       driftY: -18 - rnd() * 32,
@@ -719,20 +753,7 @@ function buildParticleField(seed = 202612): ParticleField {
 }
 
 const PARTICLE_FIELD = buildParticleField(202612);
-
-function hexToRgb(hex: string): [number, number, number] {
-  const n = parseInt(hex.slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-function mixColor(hexA: string, hexB: string, t: number): string {
-  const a = hexToRgb(hexA);
-  const b = hexToRgb(hexB);
-  const r = Math.round(a[0] + (b[0] - a[0]) * t);
-  const g = Math.round(a[1] + (b[1] - a[1]) * t);
-  const bl = Math.round(a[2] + (b[2] - a[2]) * t);
-  return `rgb(${r},${g},${bl})`;
-}
+const HALF_SQRT3 = Math.sqrt(3) * 0.5;
 
 function drawFourPointStar(
   ctx: CanvasRenderingContext2D,
@@ -749,12 +770,13 @@ function drawFourPointStar(
   ctx.rotate(rot);
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
   ctx.fillStyle = color;
+  const k = r * 0.16;
   ctx.beginPath();
   ctx.moveTo(0, -r);
-  ctx.quadraticCurveTo(r * 0.16, -r * 0.16, r, 0);
-  ctx.quadraticCurveTo(r * 0.16, r * 0.16, 0, r);
-  ctx.quadraticCurveTo(-r * 0.16, r * 0.16, -r, 0);
-  ctx.quadraticCurveTo(-r * 0.16, -r * 0.16, 0, -r);
+  ctx.quadraticCurveTo(k, -k, r, 0);
+  ctx.quadraticCurveTo(k, k, 0, r);
+  ctx.quadraticCurveTo(-k, k, -r, 0);
+  ctx.quadraticCurveTo(-k, -k, 0, -r);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = '#FFFFFF';
@@ -782,13 +804,16 @@ function drawClaudeStarburst(
   ctx.strokeStyle = color;
   ctx.lineWidth = Math.max(0.9, r * 0.24);
   ctx.lineCap = 'round';
-  for (let i = 0; i < 3; i++) {
-    const a = (i * Math.PI) / 3;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * -r, Math.sin(a) * -r);
-    ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-    ctx.stroke();
-  }
+  const rx = 0.5 * r;
+  const ry = HALF_SQRT3 * r;
+  ctx.beginPath();
+  ctx.moveTo(-r, 0);
+  ctx.lineTo(r, 0);
+  ctx.moveTo(-rx, -ry);
+  ctx.lineTo(rx, ry);
+  ctx.moveTo(rx, -ry);
+  ctx.lineTo(-rx, ry);
+  ctx.stroke();
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
   ctx.arc(0, 0, Math.max(0.6, r * 0.28), 0, Math.PI * 2);
@@ -819,41 +844,50 @@ function drawDiamond(
   ctx.restore();
 }
 
-interface TrailPt {
-  x: number;
-  y: number;
-  z: number;
-  frac: number;
-}
+// Reusable flat typed buffer for comet trail segments (stride 4: x, y, z, frac) -> zero GC per frame
+const TRAIL_BUF = new Float32Array(14 * 4);
 
-function drawSmoothCometTrail(
+function drawSmoothCometTrailBuf(
   ctx: CanvasRenderingContext2D,
-  pts: TrailPt[],
+  count: number,
   baseWidth: number,
   col: string,
   baseAlpha: number,
   minWidth: number,
 ): void {
-  if (pts.length < 2) return;
+  if (count < 2) return;
   ctx.save();
   ctx.strokeStyle = col;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i];
-    const p1 = pts[i + 1];
-    const pNext = i + 2 < pts.length ? pts[i + 2] : p1;
-    const midX = (p1.x + pNext.x) * 0.5;
-    const midY = (p1.y + pNext.y) * 0.5;
-    const startX = i === 0 ? p0.x : (pts[i - 1].x + p0.x) * 0.5;
-    const startY = i === 0 ? p0.y : (pts[i - 1].y + p0.y) * 0.5;
-    const frac = p1.frac;
-    const depthK = 0.66 + 0.34 * ((p1.z + 1) * 0.5);
+  const lastSeg = count - 2;
+  for (let i = 0; i < count - 1; i++) {
+    const o0 = i * 4;
+    const o1 = o0 + 4;
+    const x0 = TRAIL_BUF[o0];
+    const y0 = TRAIL_BUF[o0 + 1];
+    const x1 = TRAIL_BUF[o1];
+    const y1 = TRAIL_BUF[o1 + 1];
+    const z1 = TRAIL_BUF[o1 + 2];
+    const frac = TRAIL_BUF[o1 + 3];
+    const startX = i === 0 ? x0 : (TRAIL_BUF[o0 - 4] + x0) * 0.5;
+    const startY = i === 0 ? y0 : (TRAIL_BUF[o0 - 3] + y0) * 0.5;
+    let endX: number;
+    let endY: number;
+    if (i === lastSeg) {
+      endX = x1;
+      endY = y1;
+    } else {
+      const o2 = o1 + 4;
+      endX = (x1 + TRAIL_BUF[o2]) * 0.5;
+      endY = (y1 + TRAIL_BUF[o2 + 1]) * 0.5;
+    }
+    const depthK = 0.66 + 0.34 * ((z1 + 1) * 0.5);
     ctx.lineWidth = Math.max(minWidth, baseWidth * frac * depthK);
     ctx.globalAlpha = baseAlpha * frac * frac;
     ctx.beginPath();
     ctx.moveTo(startX, startY);
-    ctx.quadraticCurveTo(p0.x, p0.y, i === pts.length - 2 ? p1.x : midX, i === pts.length - 2 ? p1.y : midY);
+    ctx.quadraticCurveTo(x0, y0, endX, endY);
     ctx.stroke();
   }
   ctx.restore();
@@ -879,104 +913,119 @@ export function drawHandoffParticleLayer(
   const frontPass = pass === 'front';
   const pFrom = HANDOFF_PALETTES[fromPid] || HANDOFF_PALETTES.neon;
   const pTo = HANDOFF_PALETTES[toPid] || HANDOFF_PALETTES.neon;
+  const pFromRgb = HANDOFF_PALETTES_RGB[fromPid] || HANDOFF_PALETTES_RGB.neon;
+  const pToRgb = HANDOFF_PALETTES_RGB[toPid] || HANDOFF_PALETTES_RGB.neon;
   const swapped = angleNorm >= 0.50;
   const activePid = swapped ? toPid : fromPid;
   const activeClaude = isClaudeEmblem(activePid);
   const targetClaude = isClaudeEmblem(toPid);
   const colorMix = Math.max(0, Math.min(1, (angleNorm - 0.38) / 0.24));
-  const paletteColor = (idx: number) => mixColor(pFrom[idx % 4], pTo[idx % 4], colorMix);
+  const blended0 = colorMix <= 0 ? pFrom[0] : colorMix >= 1 ? pTo[0] : mixRgbCss(pFromRgb[0], pToRgb[0], colorMix);
+  const blended1 = colorMix <= 0 ? pFrom[1] : colorMix >= 1 ? pTo[1] : mixRgbCss(pFromRgb[1], pToRgb[1], colorMix);
+  const blended2 = colorMix <= 0 ? pFrom[2] : colorMix >= 1 ? pTo[2] : mixRgbCss(pFromRgb[2], pToRgb[2], colorMix);
+  const blended3 = colorMix <= 0 ? pFrom[3] : colorMix >= 1 ? pTo[3] : mixRgbCss(pFromRgb[3], pToRgb[3], colorMix);
+  const blended: readonly [string, string, string, string] = [blended0, blended1, blended2, blended3];
 
   const envIn = Math.min(1, p / 0.12);
   const envOut = p > 0.82 ? 1 - Math.pow((p - 0.82) / 0.18, 1.35) : 1;
   const masterAlpha = envIn * envOut;
 
-  const pinch = Math.exp(-Math.pow((angleNorm - 0.50) / 0.16, 2));
+  const pinchArg = (angleNorm - 0.50) / 0.16;
+  const pinch = Math.exp(-(pinchArg * pinchArg));
   const bloom = p > 0.56 ? Math.pow((p - 0.56) / 0.44, 1.45) * 0.45 : 0;
   const radiusFactor = 1.0 - pinch * 0.16 + bloom;
   const minLineW = 0.7 * Math.min(1, scale);
-
-  const projectOrbit = (theta: number, rx: number, ry: number, roll: number, baseY: number) => {
-    const lx = Math.cos(theta) * rx;
-    const ly = Math.sin(theta) * ry;
-    const lz = Math.sin(theta);
-    const cr = Math.cos(roll);
-    const sr = Math.sin(roll);
-    return {
-      x: cx + lx * cr - ly * sr,
-      y: baseY + lx * sr + ly * cr,
-      z: lz,
-    };
-  };
+  const twoPi = Math.PI * 2;
+  const twoPiP = twoPi * p;
 
   if (masterAlpha > 0.01) {
     // Layer 1: 18 Orbital Star-Comets across 3 counter-tilted 3D planes
-    for (const c of PARTICLE_FIELD.comets) {
-      const pl = c.plane;
-      const rx = pl.rx * scale * c.radiusMul * radiusFactor;
-      const ry = pl.ry * scale * c.radiusMul * (0.92 + bloom * 0.28);
-      const baseY = footY + (-124 * (1 - pl.yRatio) + c.yBias - bloom * 16) * scale;
-      const thetaHead = c.baseTheta + pl.dir * p * Math.PI * 2 * c.speed;
-      const col = paletteColor(c.colorIdx);
-      const twinkle = 0.74 + 0.26 * Math.sin(p * Math.PI * 2 * c.sparkleFreq + c.phase);
+    const trailAlpha = masterAlpha * (frontPass ? 0.85 : 0.42);
+    const headBaseAlpha = masterAlpha * (frontPass ? 0.98 : 0.48);
+    const segs = 12;
+    const invSegs = 1 / segs;
+    const bloomRy = 0.92 + bloom * 0.28;
+    const bloomTrail = 0.72 + 0.48 * (1 - bloom);
+    const bloomShiftY = bloom * 16;
 
-      const segs = 12;
-      const dt = (c.trailLen * (0.72 + 0.48 * (1 - bloom))) / segs;
-      let run: TrailPt[] = [];
-      const flush = () => {
-        if (run.length >= 2) {
-          drawSmoothCometTrail(
-            ctx,
-            run,
-            c.size * 0.62 * scale,
-            col,
-            masterAlpha * (frontPass ? 0.85 : 0.42),
-            minLineW,
-          );
-        }
-        run = [];
-      };
+    for (let ci = 0; ci < PARTICLE_FIELD.comets.length; ci++) {
+      const c = PARTICLE_FIELD.comets[ci];
+      const pl = c.plane;
+      const cr = pl.cosRoll;
+      const sr = pl.sinRoll;
+      const rx = pl.rx * scale * c.radiusMul * radiusFactor;
+      const ry = pl.ry * scale * c.radiusMul * bloomRy;
+      const baseY = footY + (-124 * (1 - pl.yRatio) + c.yBias - bloomShiftY) * scale;
+      const thetaHead = c.baseTheta + pl.dir * twoPiP * c.speed;
+      const col = blended[c.colorIdx];
+      const twinkle = 0.74 + 0.26 * Math.sin(twoPiP * c.sparkleFreq + c.phase);
+
+      const dt = (c.trailLen * bloomTrail) * invSegs;
+      const dirDt = pl.dir * dt;
+      let runCount = 0;
+      const trailBaseW = c.size * 0.62 * scale;
       for (let s = 0; s <= segs; s++) {
-        const th = thetaHead - pl.dir * s * dt;
-        const pt = projectOrbit(th, rx, ry, pl.roll, baseY);
-        const inThisPass = frontPass ? pt.z >= -0.02 : pt.z < 0.02;
+        const th = thetaHead - s * dirDt;
+        const cth = Math.cos(th);
+        const sth = Math.sin(th);
+        const lx = cth * rx;
+        const ly = sth * ry;
+        const inThisPass = frontPass ? sth >= -0.02 : sth < 0.02;
         if (inThisPass) {
-          run.push({ x: pt.x, y: pt.y, z: pt.z, frac: 1 - s / segs });
-        } else {
-          flush();
+          const off = runCount * 4;
+          TRAIL_BUF[off] = cx + lx * cr - ly * sr;
+          TRAIL_BUF[off + 1] = baseY + lx * sr + ly * cr;
+          TRAIL_BUF[off + 2] = sth;
+          TRAIL_BUF[off + 3] = 1 - s * invSegs;
+          runCount += 1;
+        } else if (runCount > 0) {
+          if (runCount >= 2) {
+            drawSmoothCometTrailBuf(ctx, runCount, trailBaseW, col, trailAlpha, minLineW);
+          }
+          runCount = 0;
         }
       }
-      flush();
+      if (runCount >= 2) {
+        drawSmoothCometTrailBuf(ctx, runCount, trailBaseW, col, trailAlpha, minLineW);
+      }
 
-      const head = projectOrbit(thetaHead, rx, ry, pl.roll, baseY);
-      const headInPass = frontPass ? head.z >= 0 : head.z < 0;
+      const hc = Math.cos(thetaHead);
+      const hs = Math.sin(thetaHead);
+      const headInPass = frontPass ? hs >= 0 : hs < 0;
       if (headInPass) {
-        const depthK = 0.70 + 0.44 * ((head.z + 1) * 0.5);
+        const hlx = hc * rx;
+        const hly = hs * ry;
+        const hx = cx + hlx * cr - hly * sr;
+        const hy = baseY + hlx * sr + hly * cr;
+        const depthK = 0.70 + 0.44 * ((hs + 1) * 0.5);
         const r = c.size * scale * depthK * twinkle;
-        const a = masterAlpha * (frontPass ? 0.98 : 0.48) * twinkle;
+        const a = headBaseAlpha * twinkle;
         if (c.isEmblem && activeClaude) {
-          drawClaudeStarburst(ctx, head.x, head.y, r * 1.15, p * 4 + c.phase, col, a);
+          drawClaudeStarburst(ctx, hx, hy, r * 1.15, p * 4 + c.phase, col, a);
         } else {
-          drawFourPointStar(ctx, head.x, head.y, r * 1.25, p * 2.5 + c.phase, col, a);
+          drawFourPointStar(ctx, hx, hy, r * 1.25, p * 2.5 + c.phase, col, a);
         }
       }
     }
 
     // Layer 2: 36 Ascending Helical Stardust Motes
-    for (const m of PARTICLE_FIELD.motes) {
+    const motePassAlpha = frontPass ? 0.94 : 0.44;
+    for (let mi = 0; mi < PARTICLE_FIELD.motes.length; mi++) {
+      const m = PARTICLE_FIELD.motes[mi];
       const localP = (p - m.startDelay) / m.lifeSpan;
       if (localP <= 0 || localP >= 1) continue;
-      const mAlpha = Math.sin(localP * Math.PI);
-      const theta = m.baseTheta + localP * Math.PI * 2 * m.turns;
+      const theta = m.baseTheta + localP * twoPi * m.turns;
       const z = Math.sin(theta);
       if (frontPass ? z < 0 : z >= 0) continue;
 
+      const mAlpha = Math.sin(localP * Math.PI);
       const rx = m.rx * scale * (0.85 + 0.35 * localP) * radiusFactor;
       const x = cx + Math.cos(theta) * rx;
-      const y = footY + (-4 - localP * 136 + Math.sin(theta) * 9) * scale;
+      const y = footY + (-4 - localP * 136 + z * 9) * scale;
       const depthK = 0.68 + 0.44 * ((z + 1) * 0.5);
-      const tw = 0.55 + 0.45 * Math.sin(p * Math.PI * 2 * m.twinkleFreq + m.phase);
-      const a = mAlpha * tw * (frontPass ? 0.94 : 0.44);
-      const col = paletteColor(m.colorIdx);
+      const tw = 0.55 + 0.45 * Math.sin(twoPiP * m.twinkleFreq + m.phase);
+      const a = mAlpha * tw * motePassAlpha;
+      const col = blended[m.colorIdx];
       const r = m.size * scale * depthK;
 
       if (m.kind === 'star') {
@@ -992,12 +1041,12 @@ export function drawHandoffParticleLayer(
         ctx.globalAlpha = a;
         ctx.fillStyle = col;
         ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.arc(x, y, r, 0, twoPi);
         ctx.fill();
         ctx.fillStyle = '#FFFFFF';
         ctx.globalAlpha = a * 0.84;
         ctx.beginPath();
-        ctx.arc(x, y, r * 0.48, 0, Math.PI * 2);
+        ctx.arc(x, y, r * 0.48, 0, twoPi);
         ctx.fill();
         ctx.restore();
       }
@@ -1012,16 +1061,22 @@ export function drawHandoffParticleLayer(
     const vp = (angleNorm - 0.40) / 0.22;
     const vEnv = Math.sin(vp * Math.PI);
     const sweepY = footY - vp * 124 * scale;
-    for (const s of PARTICLE_FIELD.veil) {
+    const xMul = scale * (0.65 + 0.35 * (1 - vEnv * 0.4));
+    const maxPy = footY + 6 * scale;
+    const minPy = topGuideY - 22 * scale;
+    const rScale = scale * (activeClaude ? (1.1 + vEnv * 0.5) : (1.2 + vEnv * 0.6));
+    const rot = activeClaude ? vp * 2.5 : vp * 2;
+    for (let vi = 0; vi < PARTICLE_FIELD.veil.length; vi++) {
+      const s = PARTICLE_FIELD.veil[vi];
       const py = sweepY + (s.yPhase - 0.5) * 44 * scale;
-      if (py > footY + 6 * scale || py < topGuideY - 22 * scale) continue;
+      if (py > maxPy || py < minPy) continue;
       const tw = 0.5 + 0.5 * Math.sin(vp * Math.PI * 5 + s.sparkle);
-      const col = paletteColor(s.colorIdx);
-      const px = cx + s.xOff * scale * (0.65 + 0.35 * (1 - vEnv * 0.4));
+      const col = blended[s.colorIdx];
+      const px = cx + s.xOff * xMul;
       if (activeClaude) {
-        drawClaudeStarburst(ctx, px, py, s.size * scale * (1.1 + vEnv * 0.5), vp * 2.5, col, vEnv * tw * 0.96);
+        drawClaudeStarburst(ctx, px, py, s.size * rScale, rot, col, vEnv * tw * 0.96);
       } else {
-        drawFourPointStar(ctx, px, py, s.size * scale * (1.2 + vEnv * 0.6), vp * 2, col, vEnv * tw * 0.96);
+        drawFourPointStar(ctx, px, py, s.size * rScale, rot, col, vEnv * tw * 0.96);
       }
     }
   }
@@ -1042,13 +1097,15 @@ export function drawHandoffParticleLayer(
 
     const sweepPalette = angleNorm >= 0.50 ? pTo : pFrom;
     const sweepClaude = isClaudeEmblem(angleNorm >= 0.50 ? toPid : fromPid);
+    const rMul = 0.82 * scale * (0.8 + wEnv * 0.55);
+    const yScale = (12 / 26) * scale;
     for (let i = 0; i < 14; i++) {
       const s = PARTICLE_FIELD.swapSweep[i];
       const tw = 0.55 + 0.45 * Math.sin(weaveProgress * Math.PI * 6 + s.phase);
       const px = cx + s.xOff * scale;
-      const py = weaveY + (s.yOff / 26) * 12 * scale;
-      const col = sweepPalette[s.colorIdx % 4];
-      const sr = s.size * 0.82 * scale * (0.8 + wEnv * 0.55);
+      const py = weaveY + s.yOff * yScale;
+      const col = sweepPalette[s.colorIdx];
+      const sr = s.size * rMul;
       if (sweepClaude) {
         drawClaudeStarburst(ctx, px, py, sr, weaveProgress * 3.5 + s.phase, col, wEnv * tw * 0.96);
       } else {
@@ -1059,14 +1116,15 @@ export function drawHandoffParticleLayer(
 
   // Layer 4: 16 Post-180° Reveal Tangential Sparkles
   if (angleNorm > 0.48 && p < 0.97) {
-    for (const b of PARTICLE_FIELD.bursts) {
+    for (let bi = 0; bi < PARTICLE_FIELD.bursts.length; bi++) {
+      const b = PARTICLE_FIELD.bursts[bi];
       const bp = (p - 0.48 - b.delay) / 0.42;
       if (bp <= 0 || bp >= 1) continue;
       const easeOut = 1 - Math.pow(1 - bp, 2.6);
       const a = Math.sin(bp * Math.PI) * 0.94;
-      const x = cx + (Math.cos(b.theta) * 26 + b.driftX * easeOut) * scale;
+      const x = cx + (b.cosTheta26 + b.driftX * easeOut) * scale;
       const y = footY + (-116 * b.yStart + b.driftY * easeOut) * scale;
-      const col = pTo[b.colorIdx % 4];
+      const col = pTo[b.colorIdx];
       const r = b.size * scale * (1.15 - bp * 0.42);
       if (b.isEmblem && targetClaude) {
         drawClaudeStarburst(ctx, x, y, r, bp * 3.2, col, a);

@@ -19,8 +19,10 @@ import argparse
 import base64
 import io
 import math
+import os
 import random
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -38,35 +40,39 @@ def _encode_webp_b64(img: Image.Image, quality: int = 86) -> str:
 
 def _feather_horizontal(img: Image.Image, side: str, feather_px: int = 76) -> Image.Image:
     """Apply a smooth cosine alpha feather on the inner edge of a side border strip."""
-    rgba = np.array(img.convert("RGBA"), dtype=np.float32)
-    h, w, _ = rgba.shape
+    rgba = np.array(img.convert("RGBA"), dtype=np.uint8)
+    _, w, _ = rgba.shape
     f = min(feather_px, w)
     ramp = 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, f, dtype=np.float32)))  # 1 -> 0
-    alpha = np.ones((1, w), dtype=np.float32)
     if side == "left":
-        alpha[0, w - f :] = ramp
+        rgba[:, w - f :, 3] = np.clip(
+            rgba[:, w - f :, 3].astype(np.float32) * ramp[None, :], 0, 255
+        ).astype(np.uint8)
     else:
-        alpha[0, :f] = ramp[::-1]
-    rgba[:, :, 3] = np.clip(rgba[:, :, 3] * alpha, 0, 255)
-    return Image.fromarray(rgba.astype(np.uint8), mode="RGBA")
+        rgba[:, :f, 3] = np.clip(
+            rgba[:, :f, 3].astype(np.float32) * ramp[::-1][None, :], 0, 255
+        ).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA")
 
 
 def _feather_portrait_left_bottom(img: Image.Image, left_px: int = 160, bottom_px: int = 70) -> Image.Image:
     """Softly feather left and bottom edges of the right-anchored home portrait into the sky."""
-    rgba = np.array(img.convert("RGBA"), dtype=np.float32)
+    rgba = np.array(img.convert("RGBA"), dtype=np.uint8)
     h, w, _ = rgba.shape
+    alpha = rgba[:, :, 3].astype(np.float32)
     fl = min(left_px, w)
     ramp_l = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, fl, dtype=np.float32)))  # 0 -> 1
-    rgba[:, :fl, 3] *= ramp_l[None, :]
+    alpha[:, :fl] *= ramp_l[None, :]
     fb = min(bottom_px, h)
     ramp_b = 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, fb, dtype=np.float32)))  # 1 -> 0
-    rgba[h - fb :, :, 3] *= ramp_b[:, None]
-    return Image.fromarray(np.clip(rgba, 0, 255).astype(np.uint8), mode="RGBA")
+    alpha[h - fb :, :] *= ramp_b[:, None]
+    rgba[:, :, 3] = np.clip(alpha, 0, 255).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA")
 
 
 def _detect_warm_lights(strip_rgb: Image.Image, mode: str, max_lights: int = 10) -> list[tuple[float, float, float]]:
     """Detect painted golden firefly / starlight orbs in a border strip."""
-    arr = np.array(strip_rgb.convert("RGB"), dtype=np.float32)
+    arr = np.asarray(strip_rgb.convert("RGB"), dtype=np.float32)
     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
     if mode == "dark":
         score = np.maximum(0.0, (r * 0.55 + g * 0.45) - 145.0) * np.maximum(0.0, (r - b) / 60.0)
@@ -78,7 +84,7 @@ def _detect_warm_lights(strip_rgb: Image.Image, mode: str, max_lights: int = 10)
         thresh = 18.0
 
     h, w = score.shape
-    work = score.copy()
+    work = score
     lights: list[tuple[float, float, float]] = []
     min_dist = 46
     for _ in range(max_lights):
@@ -97,8 +103,7 @@ def _detect_warm_lights(strip_rgb: Image.Image, mode: str, max_lights: int = 10)
 
 def _detect_hairpin_star(home_rgb: Image.Image) -> tuple[float, float]:
     """Locate the warm golden 4-point star hairpin on the catgirl in home-wallpaper.webp."""
-    arr = np.array(home_rgb.convert("RGB"), dtype=np.float32)
-    sub = arr[150:320, 740:960]
+    sub = np.asarray(home_rgb.crop((740, 150, 960, 320)).convert("RGB"), dtype=np.float32)
     r, g, b = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
     gold = np.maximum(0.0, r - 180.0) * np.maximum(0.0, g - 135.0) * np.maximum(0.0, (r - b) - 55.0)
     if float(gold.max()) > 1.0:
@@ -333,8 +338,9 @@ def build_framed_wallpaper_svg(
     strip_w: int,
     seed_offset: int,
     living: bool = False,
+    src_im: Image.Image | None = None,
 ) -> str:
-    im = Image.open(src_webp).convert("RGB")
+    im = src_im if src_im is not None else Image.open(src_webp).convert("RGB")
     w, h = im.size  # 1344 x 756
     assert (w, h) == (1344, 756), f"Unexpected wallpaper size {im.size}"
 
@@ -351,8 +357,13 @@ def build_framed_wallpaper_svg(
     right_lights = _detect_warm_lights(right_crop, mode, max_lights=9)
 
     feather_px = 156 if mode == "dark" else 110
-    left_b64 = _encode_webp_b64(_feather_horizontal(left_crop, "left", feather_px=feather_px), quality=86)
-    right_b64 = _encode_webp_b64(_feather_horizontal(right_crop, "right", feather_px=feather_px), quality=86)
+    left_feathered = _feather_horizontal(left_crop, "left", feather_px=feather_px)
+    right_feathered = _feather_horizontal(right_crop, "right", feather_px=feather_px)
+    with ThreadPoolExecutor(max_workers=2) as enc_pool:
+        f_left = enc_pool.submit(_encode_webp_b64, left_feathered, 86)
+        f_right = enc_pool.submit(_encode_webp_b64, right_feathered, 86)
+        left_b64 = f_left.result()
+        right_b64 = f_right.result()
 
     bg = "#0F1222" if mode == "dark" else "#F6F6FB"
     aura_c = "#8B7CFF" if mode == "dark" else "#A78BFA"
@@ -454,10 +465,10 @@ def build_home_dark_svg(src_webp: Path, living: bool = False) -> str:
 
     pin_x, pin_y = _detect_hairpin_star(im)
 
-    arr_home = np.array(im, dtype=np.float32)
+    arr_u8 = np.asarray(im)
 
     def _sample_hex(y0: int, y1: int) -> str:
-        avg = arr_home[y0:y1, 80:360, :].mean(axis=(0, 1))
+        avg = arr_u8[y0:y1, 80:360, :].astype(np.float32).mean(axis=(0, 1))
         return f"#{int(round(avg[0])):02X}{int(round(avg[1])):02X}{int(round(avg[2])):02X}"
 
     sky_top = _sample_hex(0, 120)
@@ -815,20 +826,54 @@ def main() -> None:
     args = parser.parse_args()
     living = bool(args.living)
 
-    outputs: dict[str, str] = {
-        "chat-dark.svg": build_framed_wallpaper_svg(
-            ASSETS_DIR / "chat-dark.webp", mode="dark", is_home=False, strip_w=420, seed_offset=0, living=living
-        ),
-        "chat-light.svg": build_framed_wallpaper_svg(
-            ASSETS_DIR / "chat-light.webp", mode="light", is_home=False, strip_w=368, seed_offset=100, living=living
-        ),
-        "home-dark.svg": build_home_dark_svg(ASSETS_DIR / "home-wallpaper.webp", living=living),
-        "home-light.svg": build_framed_wallpaper_svg(
-            ASSETS_DIR / "chat-light.webp", mode="light", is_home=True, strip_w=368, seed_offset=200, living=living
-        ),
-        "home-mist.svg": build_home_mist_svg(living=living),
-        "chat-mist.svg": build_chat_mist_svg(living=living),
-    }
+    # Decode chat-light.webp once for both chat-light.svg and home-light.svg
+    chat_light_im = Image.open(ASSETS_DIR / "chat-light.webp").convert("RGB")
+
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 4)) as pool:
+        fut_chat_dark = pool.submit(
+            build_framed_wallpaper_svg,
+            ASSETS_DIR / "chat-dark.webp",
+            mode="dark",
+            is_home=False,
+            strip_w=420,
+            seed_offset=0,
+            living=living,
+        )
+        fut_chat_light = pool.submit(
+            build_framed_wallpaper_svg,
+            ASSETS_DIR / "chat-light.webp",
+            mode="light",
+            is_home=False,
+            strip_w=368,
+            seed_offset=100,
+            living=living,
+            src_im=chat_light_im,
+        )
+        fut_home_dark = pool.submit(
+            build_home_dark_svg,
+            ASSETS_DIR / "home-wallpaper.webp",
+            living=living,
+        )
+        fut_home_light = pool.submit(
+            build_framed_wallpaper_svg,
+            ASSETS_DIR / "chat-light.webp",
+            mode="light",
+            is_home=True,
+            strip_w=368,
+            seed_offset=200,
+            living=living,
+            src_im=chat_light_im,
+        )
+        home_mist = build_home_mist_svg(living=living)
+        chat_mist = build_chat_mist_svg(living=living)
+        outputs: dict[str, str] = {
+            "chat-dark.svg": fut_chat_dark.result(),
+            "chat-light.svg": fut_chat_light.result(),
+            "home-dark.svg": fut_home_dark.result(),
+            "home-light.svg": fut_home_light.result(),
+            "home-mist.svg": home_mist,
+            "chat-mist.svg": chat_mist,
+        }
 
     mode_str = "living" if living else "static zero-repaint"
     for fname, svg_text in outputs.items():

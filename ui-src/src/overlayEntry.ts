@@ -61,9 +61,17 @@ function postToHost(msg: unknown): void {
 }
 
 let lastVisualInsetsSig = '';
+let lastHitRectsSig = '';
+let hitRectsRaf: number | null = null;
+
+const actorEl = pet.root.querySelector('#petActor') as HTMLElement | null;
+const pillsRowEl = pet.root.querySelector('.status-pills-row') as HTMLElement | null;
+const hoverCardEl = pet.root.querySelector('.hover-card') as HTMLElement | null;
+const perchCacheEl = pet.root.querySelector('#perchCacheCell') as HTMLElement | null;
+const hcCacheWrapEl = pet.root.querySelector('#hcCacheWrap') as HTMLElement | null;
 
 // Report interactive hit rects & dynamic visual insets (so clones + smoke NEVER clip past screen bounds!)
-function reportHitRects(): void {
+function flushHitRects(): void {
   const rects: Array<{ x: number; y: number; w: number; h: number; kind: string }> = [];
   const panelH = window.innerHeight || 900;
   let minLeft = Infinity;
@@ -78,7 +86,11 @@ function reportHitRects(): void {
     maxBottom = Math.max(maxBottom, r.bottom + pad);
   };
 
-  if (pet.isCollapsed()) {
+  const collapsedNow = pet.isCollapsed();
+  const cardOpenNow = pet.isCardOpen();
+  const expectedClones = collapsedNow ? 0 : pet.getExpectedCloneSlotCount();
+
+  if (collapsedNow) {
     const r = pet.orb.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) rects.push({ x: r.left, y: r.top, w: r.width, h: r.height, kind: 'orb' });
   } else {
@@ -96,7 +108,6 @@ function reportHitRects(): void {
     if (br.width > 0 && br.height > 0) {
       rects.push({ x: br.left, y: br.top, w: br.width, h: br.height, kind: 'buddy' });
     }
-    const actorEl = pet.root.querySelector('#petActor') as HTMLElement | null;
     if (actorEl) {
       const ar = actorEl.getBoundingClientRect();
       if (ar.width > 0 && ar.height > 0) {
@@ -107,83 +118,88 @@ function reportHitRects(): void {
     if (pr.width > 0 && pr.height > 0) {
       rects.push({ x: pr.left, y: pr.top, w: pr.width, h: pr.height, kind: 'perch' });
     }
-    pet.root.querySelectorAll('.pet-clone').forEach((clone) => {
-      if (clone.classList.contains('leaving')) return;
+    const clones = pet.root.querySelectorAll('.pet-clone');
+    for (let i = 0; i < clones.length; i++) {
+      const clone = clones[i];
+      if (clone.classList.contains('leaving')) continue;
       const cr = clone.getBoundingClientRect();
       if (cr.width > 0 && cr.height > 0) {
         rects.push({ x: cr.left, y: cr.top, w: cr.width, h: cr.height, kind: 'clone' });
         expandBounds(cr, 6);
       }
-    });
-    pet.root.querySelectorAll('.bg-drone').forEach((orb) => {
-      if (orb.classList.contains('bg-leaving')) return;
+    }
+    const drones = pet.root.querySelectorAll('.bg-drone');
+    for (let i = 0; i < drones.length; i++) {
+      const orb = drones[i];
+      if (orb.classList.contains('bg-leaving')) continue;
       const or = orb.getBoundingClientRect();
       if (or.width > 0 && or.height > 0) expandBounds(or, 4);
-    });
-    const pillsRow = pet.root.querySelector('.status-pills-row') as HTMLElement | null;
-    if (pillsRow && pillsRow.querySelector('.show')) {
-      expandBounds(pillsRow.getBoundingClientRect(), 2);
+    }
+    if (pillsRowEl && pillsRowEl.querySelector('.show')) {
+      expandBounds(pillsRowEl.getBoundingClientRect(), 2);
     }
     // Reserve theoretical clone slot bounds immediately during 920ms summon hand-seal so clones never materialize off-screen
-    const expectedClones = pet.getExpectedCloneSlotCount();
-    if (expectedClones > 0) {
-      const sr = pet.root.getBoundingClientRect();
-      if (sr.width > 0 && sr.height > 0) {
-        const slotLeft = sr.left + 4 - 6;
-        const slotRight = sr.right - 4 + 6;
-        const slotTop = expectedClones >= 7
-          ? sr.bottom - (118 + 56) - 6
-          : expectedClones >= 5
-            ? sr.bottom - (102 + 56) - 6
-            : expectedClones >= 3
-              ? sr.bottom - (66 + 56) - 6
-              : sr.bottom - (14 + 56) - 6;
-        minLeft = Math.min(minLeft, slotLeft);
-        maxRight = Math.max(maxRight, slotRight);
-        minTop = Math.min(minTop, slotTop);
-        maxBottom = Math.max(maxBottom, sr.bottom);
-      }
+    if (expectedClones > 0 && sr.width > 0 && sr.height > 0) {
+      const slotLeft = sr.left + 4 - 6;
+      const slotRight = sr.right - 4 + 6;
+      const slotTop = expectedClones >= 7
+        ? sr.bottom - (118 + 56) - 6
+        : expectedClones >= 5
+          ? sr.bottom - (102 + 56) - 6
+          : expectedClones >= 3
+            ? sr.bottom - (66 + 56) - 6
+            : sr.bottom - (14 + 56) - 6;
+      minLeft = Math.min(minLeft, slotLeft);
+      maxRight = Math.max(maxRight, slotRight);
+      minTop = Math.min(minTop, slotTop);
+      maxBottom = Math.max(maxBottom, sr.bottom);
     }
   }
-  if (pet.isCardOpen()) {
-    const card = pet.root.querySelector('.hover-card') as HTMLElement | null;
-    if (card) {
-      const cr = card.getBoundingClientRect();
-      if (cr.width > 0 && cr.height > 0) rects.push({ x: cr.left, y: cr.top, w: cr.width, h: cr.height, kind: 'card' });
-    }
+  if (cardOpenNow && hoverCardEl) {
+    const cr = hoverCardEl.getBoundingClientRect();
+    if (cr.width > 0 && cr.height > 0) rects.push({ x: cr.left, y: cr.top, w: cr.width, h: cr.height, kind: 'card' });
   }
   if (pet.isBuddyWheelOpen()) {
-    pet.root.querySelectorAll('.buddy-wheel .bw-btn').forEach((btn) => {
-      const br = btn.getBoundingClientRect();
+    const btns = pet.root.querySelectorAll('.buddy-wheel .bw-btn');
+    for (let i = 0; i < btns.length; i++) {
+      const br = btns[i].getBoundingClientRect();
       if (br.width > 0 && br.height > 0) {
         rects.push({ x: br.left, y: br.top, w: br.width, h: br.height, kind: 'card' });
         expandBounds(br, 4);
       }
-    });
+    }
   }
   const cacheHoverRects: Array<{ x: number; y: number; w: number; h: number; kind: 'perch' | 'card' }> = [];
-  if (!pet.isCollapsed() && !pet.isCardOpen()) {
-    const pcc = pet.root.querySelector('#perchCacheCell') as HTMLElement | null;
-    if (pcc) {
-      const r = pcc.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) cacheHoverRects.push({ x: r.left, y: r.top, w: r.width, h: r.height, kind: 'perch' });
-    }
+  if (!collapsedNow && !cardOpenNow && perchCacheEl) {
+    const r = perchCacheEl.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) cacheHoverRects.push({ x: r.left, y: r.top, w: r.width, h: r.height, kind: 'perch' });
   }
-  if (pet.isCardOpen()) {
-    const hcw = pet.root.querySelector('#hcCacheWrap') as HTMLElement | null;
-    if (hcw) {
-      const r = hcw.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) cacheHoverRects.push({ x: r.left, y: r.top, w: r.width, h: r.height, kind: 'card' });
-    }
+  if (cardOpenNow && hcCacheWrapEl) {
+    const r = hcCacheWrapEl.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) cacheHoverRects.push({ x: r.left, y: r.top, w: r.width, h: r.height, kind: 'card' });
   }
-  postToHost({ type: 'hitRects', rects, cacheHoverRects });
 
-  if (!pet.isCollapsed() && Number.isFinite(minLeft) && Number.isFinite(maxRight)) {
+  let hitSig = '';
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    hitSig += `${r.kind}:${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.w)},${Math.round(r.h)};`;
+  }
+  hitSig += '|';
+  for (let i = 0; i < cacheHoverRects.length; i++) {
+    const r = cacheHoverRects[i];
+    hitSig += `${r.kind}:${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.w)},${Math.round(r.h)};`;
+  }
+  if (hitSig !== lastHitRectsSig) {
+    lastHitRectsSig = hitSig;
+    postToHost({ type: 'hitRects', rects, cacheHoverRects });
+  }
+
+  if (!collapsedNow && Number.isFinite(minLeft) && Number.isFinite(maxRight)) {
     const left = Math.max(4, Math.floor(minLeft));
     const right = Math.min(360, Math.ceil(maxRight));
     const bottom = Math.max(380, Math.floor(panelH - maxBottom));
     const top = Math.min(760, Math.ceil(panelH - minTop));
-    const expanded = pet.getExpectedCloneSlotCount() > 0 || pet.root.classList.contains('has-bg-tasks');
+    const expanded = expectedClones > 0 || pet.root.classList.contains('has-bg-tasks');
     const sig = `${left}|${right}|${bottom}|${top}|${expanded}`;
     if (sig !== lastVisualInsetsSig) {
       lastVisualInsetsSig = sig;
@@ -192,11 +208,22 @@ function reportHitRects(): void {
   }
 }
 
+function reportHitRects(): void {
+  if (hitRectsRaf !== null) return;
+  if (typeof requestAnimationFrame === 'function') {
+    hitRectsRaf = requestAnimationFrame(() => {
+      hitRectsRaf = null;
+      flushHitRects();
+    });
+  } else {
+    flushHitRects();
+  }
+}
+
 if (typeof ResizeObserver !== 'undefined') {
   const ro = new ResizeObserver(() => reportHitRects());
   ro.observe(pet.root);
-  const hcEl = pet.root.querySelector('.hover-card');
-  if (hcEl) ro.observe(hcEl);
+  if (hoverCardEl) ro.observe(hoverCardEl);
 }
 window.addEventListener('resize', reportHitRects);
 
@@ -204,6 +231,7 @@ window.addEventListener('resize', reportHitRects);
 // fall back to OS preference only when Antigravity reports "system" or unavailable.
 let themePref: 'auto' | 'dark' | 'light' = 'auto';
 let lastThemeInfo: TelemetrySnapshot['theme'] | undefined;
+let lastAppliedThemeSig = '';
 const colorSchemeMq = typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-color-scheme: light)')
   : null;
@@ -217,6 +245,9 @@ function applyEffectiveTheme(): void {
   } else {
     effective = colorSchemeMq?.matches ? 'light' : 'dark';
   }
+  const sig = `${effective}|${lastThemeInfo?.preset || ''}|${lastThemeInfo?.accent || ''}|${lastThemeInfo?.surface || ''}|${lastThemeInfo?.background || ''}|${lastThemeInfo?.card || ''}`;
+  if (sig === lastAppliedThemeSig) return;
+  lastAppliedThemeSig = sig;
   pet.setTheme(effective, lastThemeInfo);
 }
 
@@ -303,5 +334,5 @@ window.__HAJIMI_SET_CACHE_HOVER__ = (zone: 'perch' | 'card' | '') => {
   pet.setCacheHover(zone === 'perch' || zone === 'card' ? zone : '');
 };
 
-reportHitRects();
+flushHitRects();
 postToHost({ type: 'ready' });

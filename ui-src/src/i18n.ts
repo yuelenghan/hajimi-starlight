@@ -2128,10 +2128,20 @@ export const TOUCH_LINES_I18N: Record<Lang, Record<PersonaKey, {
   },
 };
 
+const isoParseCache = new Map<string, number>();
+
 export function fmtCountdown(iso: string, fallbackText: string, lang: Lang = DEFAULT_LANG): string {
   const isZh = lang === 'zh';
   if (!iso) return fallbackText || (isZh ? '满额' : 'Full');
-  const target = Date.parse(iso);
+  let target = isoParseCache.get(iso);
+  if (target === undefined) {
+    target = Date.parse(iso);
+    if (isoParseCache.size >= 32) {
+      const first = isoParseCache.keys().next().value;
+      if (first !== undefined) isoParseCache.delete(first);
+    }
+    isoParseCache.set(iso, target);
+  }
   if (Number.isNaN(target)) return fallbackText || (isZh ? '待刷新' : 'Pending');
   const sec = Math.max(0, Math.floor((target - Date.now()) / 1000));
   if (sec <= 0) return isZh ? '即将重置' : 'Resetting soon';

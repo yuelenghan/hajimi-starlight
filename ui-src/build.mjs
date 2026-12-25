@@ -58,14 +58,28 @@ const KNOWN_GLOBALS = new Set([
 ]);
 
 function stripCommentsAndStrings(src) {
-  let out = '';
+  const parts = [];
+  let chunkStart = 0;
   let i = 0;
   const n = src.length;
   const stack = []; // template literal brace depth stack
   let prevNonWs = '';
+  let tailBuf = '';
+
+  const flushTo = (end) => {
+    if (end > chunkStart) {
+      const seg = src.slice(chunkStart, end);
+      parts.push(seg);
+      tailBuf = seg.length >= 16 ? seg.slice(-16) : (tailBuf + seg).slice(-16);
+    }
+  };
+  const emit = (lit) => {
+    parts.push(lit);
+    tailBuf = lit.length >= 16 ? lit.slice(-16) : (tailBuf + lit).slice(-16);
+  };
 
   const canStartRegex = () =>
-    !prevNonWs || '=([{,;:!&|?~+-*%^<>'.includes(prevNonWs) || /\b(return|throw|case|in|of|typeof|void|delete|new|else|do)$/.test(out.slice(-12));
+    !prevNonWs || '=([{,;:!&|?~+-*%^<>'.includes(prevNonWs) || /\b(return|throw|case|in|of|typeof|void|delete|new|else|do)$/.test(tailBuf);
 
   while (i < n) {
     const ch = src[i];
@@ -73,19 +87,24 @@ function stripCommentsAndStrings(src) {
 
     // Line comment
     if (ch === '/' && next === '/') {
+      flushTo(i);
       while (i < n && src[i] !== '\n') i++;
+      chunkStart = i;
       continue;
     }
     // Block comment
     if (ch === '/' && next === '*') {
+      flushTo(i);
       i += 2;
       while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i++;
       i += 2;
-      out += ' ';
+      emit(' ');
+      chunkStart = i;
       continue;
     }
     // Single/double string
     if (ch === "'" || ch === '"') {
+      flushTo(i);
       const q = ch;
       i++;
       while (i < n) {
@@ -93,33 +112,37 @@ function stripCommentsAndStrings(src) {
         if (src[i] === q) { i++; break; }
         i++;
       }
-      out += ' "" ';
+      emit(' "" ');
       prevNonWs = '"';
+      chunkStart = i;
       continue;
     }
     // Template literal (preserve ${...} expressions)
     if (ch === '`') {
+      flushTo(i);
       i++;
-      out += ' "" ';
+      emit(' "" ');
       while (i < n) {
         if (src[i] === '\\') { i += 2; continue; }
         if (src[i] === '`') { i++; break; }
         if (src[i] === '$' && src[i + 1] === '{') {
           i += 2;
           stack.push(0);
-          out += ' ( ';
+          emit(' ( ');
           prevNonWs = '(';
           break;
         }
         i++;
       }
+      chunkStart = i;
       continue;
     }
     // Closing brace ending a template interpolation
     if (ch === '}' && stack.length > 0 && stack[stack.length - 1] === 0) {
+      flushTo(i);
       stack.pop();
       i++;
-      out += ' ) ';
+      emit(' ) ');
       prevNonWs = ')';
       while (i < n) {
         if (src[i] === '\\') { i += 2; continue; }
@@ -127,45 +150,51 @@ function stripCommentsAndStrings(src) {
         if (src[i] === '$' && src[i + 1] === '{') {
           i += 2;
           stack.push(0);
-          out += ' ( ';
+          emit(' ( ');
           prevNonWs = '(';
           break;
         }
         i++;
       }
+      chunkStart = i;
       continue;
     }
     if (ch === '{' && stack.length > 0) stack[stack.length - 1]++;
     if (ch === '}' && stack.length > 0) stack[stack.length - 1]--;
 
     // Regex literal
-    if (ch === '/' && next !== '/' && next !== '*' && canStartRegex()) {
-      let j = i + 1;
-      let inClass = false;
-      let valid = true;
-      while (j < n) {
-        const c = src[j];
-        if (c === '\\') { j += 2; continue; }
-        if (c === '\n' || c === '\r') { valid = false; break; }
-        if (c === '[') inClass = true;
-        else if (c === ']') inClass = false;
-        else if (c === '/' && !inClass) { j++; break; }
-        j++;
+    if (ch === '/' && next !== '/' && next !== '*') {
+      flushTo(i);
+      if (canStartRegex()) {
+        let j = i + 1;
+        let inClass = false;
+        let valid = true;
+        while (j < n) {
+          const c = src[j];
+          if (c === '\\') { j += 2; continue; }
+          if (c === '\n' || c === '\r') { valid = false; break; }
+          if (c === '[') inClass = true;
+          else if (c === ']') inClass = false;
+          else if (c === '/' && !inClass) { j++; break; }
+          j++;
+        }
+        if (valid && j > i + 1 && j <= n) {
+          while (j < n && /[a-z]/i.test(src[j])) j++;
+          emit(' /r/ ');
+          prevNonWs = '/';
+          i = j;
+          chunkStart = i;
+          continue;
+        }
       }
-      if (valid && j > i + 1 && j <= n) {
-        while (j < n && /[a-z]/i.test(src[j])) j++;
-        out += ' /r/ ';
-        prevNonWs = '/';
-        i = j;
-        continue;
-      }
+      chunkStart = i;
     }
 
-    out += ch;
-    if (!/\s/.test(ch)) prevNonWs = ch;
+    if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') prevNonWs = ch;
     i++;
   }
-  return out;
+  flushTo(n);
+  return parts.join('');
 }
 
 function collectPatternBindings(pat, declared) {
@@ -176,6 +205,16 @@ function collectPatternBindings(pat, declared) {
   }
 }
 
+const STUB_STATIC_SPRITES_PLUGIN = {
+  name: 'stub-static-sprites-for-gate',
+  setup(build) {
+    build.onLoad({ filter: /sprites\.generated\.ts$/ }, () => ({
+      contents: 'export const SPRITES: Record<string, string> = {}; export const PERSONA_SPRITES: Record<string, Record<string, string>> = {};',
+      loader: 'ts',
+    }));
+  },
+};
+
 async function assertNoUndeclaredCalls(entryPoint, label) {
   const unmin = (
     await esbuild.build({
@@ -185,6 +224,7 @@ async function assertNoUndeclaredCalls(entryPoint, label) {
       target: ['es2020'],
       minify: false,
       write: false,
+      plugins: [STUB_STATIC_SPRITES_PLUGIN],
     })
   ).outputFiles[0].text;
 
@@ -258,18 +298,29 @@ async function assertNoUndeclaredCalls(entryPoint, label) {
 const uiDir = process.env.HAJIMI_UI_OUT || path.resolve('..', 'ui');
 fs.mkdirSync(uiDir, { recursive: true });
 
-// 1. Bundle stage.html (Official MCP App aux_pane / global view)
-await assertNoUndeclaredCalls('src/stageEntry.ts', 'stageEntry');
-const stageJs = (
-  await esbuild.build({
+// Run static gates and production esbuild bundles concurrently for stage.html & overlay.html
+const [, , stageBuild, overlayBuild] = await Promise.all([
+  assertNoUndeclaredCalls('src/stageEntry.ts', 'stageEntry'),
+  assertNoUndeclaredCalls('src/overlayEntry.ts', 'overlayEntry'),
+  esbuild.build({
     entryPoints: ['src/stageEntry.ts'],
     bundle: true,
     format: 'iife',
     target: ['es2020'],
     minify: true,
     write: false,
-  })
-).outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
+  }),
+  esbuild.build({
+    entryPoints: ['src/overlayEntry.ts'],
+    bundle: true,
+    format: 'iife',
+    target: ['es2020'],
+    minify: true,
+    write: false,
+  }),
+]);
+const stageJs = stageBuild.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
+const overlayJs = overlayBuild.outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
 
 const stageCss = `
   :root {
@@ -891,19 +942,7 @@ const stageHtml = `<!doctype html>
 </html>`;
 fs.writeFileSync(path.join(uiDir, 'stage.html'), stageHtml, 'utf-8');
 
-// 2. Bundle overlay.html (Lightweight transparent macOS floating widget)
-await assertNoUndeclaredCalls('src/overlayEntry.ts', 'overlayEntry');
-const overlayJs = (
-  await esbuild.build({
-    entryPoints: ['src/overlayEntry.ts'],
-    bundle: true,
-    format: 'iife',
-    target: ['es2020'],
-    minify: true,
-    write: false,
-  })
-).outputFiles[0].text.replace(/<\/script>/gi, '<\\/script>');
-
+// 2. Write overlay.html (Lightweight transparent macOS floating widget; overlayJs built in parallel above)
 const overlayCss = `
   * { box-sizing: border-box; }
   html, body {

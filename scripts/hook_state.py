@@ -84,22 +84,65 @@ def _is_subagent_session(
     raw_tp: str,
     known_subs: dict | None = None,
     brain_dir: Path | None = None,
+    verified_main: bool = False,
 ) -> bool:
     if root_id and conv_id and root_id != conv_id:
         return True
     if known_subs and conv_id in known_subs:
         return True
-    tp: Path | None = None
+    if verified_main:
+        return False
+    tp_str: str | None = None
+    tp_st: os.stat_result | None = None
     if raw_tp and raw_tp.endswith("transcript.jsonl"):
-        p = Path(raw_tp).expanduser()
-        if p.is_file():
-            tp = p
-    if tp is None and conv_id and len(conv_id) >= 32:
-        broot = brain_dir if brain_dir is not None else (Path.home() / ".gemini/antigravity/brain")
-        p = broot / conv_id / ".system_generated/logs/transcript.jsonl"
-        if p.is_file():
-            tp = p
-    return is_subagent_transcript(tp)
+        p_str = os.path.expanduser(raw_tp) if "~" in raw_tp else raw_tp
+        try:
+            st = os.stat(p_str)
+            if os.path.isfile(p_str):
+                tp_str = p_str
+                tp_st = st
+        except OSError:
+            pass
+    if tp_str is None and conv_id and len(conv_id) >= 32:
+        broot = str(brain_dir) if brain_dir is not None else os.path.join(os.path.expanduser("~"), ".gemini/antigravity/brain")
+        p_str = f"{broot}/{conv_id}/.system_generated/logs/transcript.jsonl"
+        try:
+            tp_st = os.stat(p_str)
+            tp_str = p_str
+        except OSError:
+            pass
+    return is_subagent_transcript(tp_str, st=tp_st)
+
+
+def _check_transcript_status(
+    conv_id: str,
+    root_id: str,
+    raw_tp: str,
+    brain_dir: Path,
+) -> tuple[bool, bool, str]:
+    """Return (is_subagent, verified_main_on_disk, resolved_tp_str) with a single stat/read."""
+    if root_id and conv_id and root_id != conv_id:
+        return True, False, ""
+    tp_str = ""
+    tp_st: os.stat_result | None = None
+    if raw_tp and raw_tp.endswith("transcript.jsonl"):
+        try:
+            tp_st = os.stat(raw_tp)
+            tp_str = raw_tp
+        except OSError:
+            tp_st = None
+    if tp_st is None and conv_id and len(conv_id) >= 32:
+        cand = f"{brain_dir}/{conv_id}/.system_generated/logs/transcript.jsonl"
+        try:
+            tp_st = os.stat(cand)
+            tp_str = cand
+        except OSError:
+            tp_st = None
+    if tp_st is None:
+        return False, False, tp_str
+    if is_subagent_transcript(tp_str, st=tp_st):
+        return True, False, tp_str
+    return False, tp_st.st_size > 0, tp_str
 
 
 def map_event(payload: dict, prev_work_state: str = "", prev_work_label: str = "") -> tuple[str, str, str, str]:
@@ -259,7 +302,7 @@ def main() -> None:
         conv_id = str(payload.get("conversationId") or "").strip()[:48]
         root_id = str(payload.get("rootConversationId") or "").strip()[:48]
         raw_tp = str(payload.get("transcriptPath") or "").strip()
-        raw_tp_expanded = str(Path(raw_tp).expanduser()) if raw_tp else ""
+        raw_tp_expanded = (os.path.expanduser(raw_tp) if "~" in raw_tp else raw_tp) if raw_tp else ""
         raw_tool_name = str((payload.get("toolCall") or {}).get("name") or "").strip()[:48]
 
         # Skip noisy checklist/internal tools for both main & subagent events
@@ -305,17 +348,25 @@ def main() -> None:
                 sys.stdout.write("{}\n")
             return
 
-        # Pre-check subagent status & fetch conversation title BEFORE acquiring state.lock
-        pre_sub_check = _is_subagent_session(conv_id, root_id, raw_tp_expanded, brain_dir=brain_dir)
+        # Pre-check subagent status, read annotation metadata & fetch conversation title BEFORE acquiring state.lock
+        pre_sub_check, verified_main_disk, resolved_tp_disk = _check_transcript_status(
+            conv_id, root_id, raw_tp_expanded, brain_dir
+        )
+        ann_pe: bool | None = None
+        ann_title = ""
         fetched_title = ""
-        if not pre_sub_check and conv_id and (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip():
-            snap_no_lock = load_json(state_path)
-            s_map = snap_no_lock.get("sessions") if isinstance(snap_no_lock.get("sessions"), dict) else {}
-            prev_no_lock = s_map.get(conv_id) if isinstance(s_map.get(conv_id), dict) else {}
-            prev_title = str(prev_no_lock.get("title") or "").strip()
-            prev_title_at = float(prev_no_lock.get("titleFetchedAt") or 0.0)
-            if not prev_title or (now - prev_title_at) > 45.0:
-                fetched_title = fetch_conversation_title(conv_id)
+        ls_title_attempted = False
+        if not pre_sub_check and conv_id:
+            ann_pe, ann_title = _read_annotation_plan_execute(conv_id, annotations_dir=ann_dir)
+            if (os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip():
+                snap_no_lock = load_json(state_path)
+                s_map = snap_no_lock.get("sessions") if isinstance(snap_no_lock.get("sessions"), dict) else {}
+                prev_no_lock = s_map.get(conv_id) if isinstance(s_map.get(conv_id), dict) else {}
+                prev_title = str(prev_no_lock.get("title") or "").strip()
+                prev_title_at = float(prev_no_lock.get("titleFetchedAt") or 0.0)
+                if (not prev_title and (now - prev_title_at) > 30.0) or (prev_title and (now - prev_title_at) > 45.0):
+                    ls_title_attempted = True
+                    fetched_title = fetch_conversation_title(conv_id)
 
         with _state_lock(data_dir):
             prev = load_json(state_path)
@@ -323,7 +374,7 @@ def main() -> None:
             known_subs: dict = dict(raw_subs) if isinstance(raw_subs, dict) else {}
 
             # Track concurrent subagents in their own bucket so they render as flanking clones without hijacking main state
-            if _is_subagent_session(conv_id, root_id, raw_tp_expanded, known_subs, brain_dir=brain_dir):
+            if pre_sub_check or (conv_id and conv_id in known_subs):
                 if conv_id:
                     prev_sub = known_subs.get(conv_id) if isinstance(known_subs.get(conv_id), dict) else {}
                     s_state, _, s_tool, s_label = map_event(
@@ -425,25 +476,25 @@ def main() -> None:
             raw_payload_model = str(payload.get("modelName") or "").strip()[:64]
             model_name = raw_payload_model or str(prev_sess.get("modelName") or "")
 
-            ann_pe, ann_title = _read_annotation_plan_execute(conv_id, annotations_dir=ann_dir)
-
             cwd_raw = str(payload.get("cwd") or "").strip()
-            ws_label = Path(cwd_raw).name[:18] if cwd_raw and cwd_raw != "/" else str(prev_sess.get("workspaceName") or "")
+            ws_label = os.path.basename(cwd_raw.rstrip("/\\"))[:18] if cwd_raw and cwd_raw != "/" else str(prev_sess.get("workspaceName") or "")
 
             sess_title = str(prev_sess.get("title") or "").strip()
             title_fetched_at = float(prev_sess.get("titleFetchedAt") or 0.0)
             if fetched_title:
                 sess_title = fetched_title
                 title_fetched_at = now
-            elif ann_title:
-                sess_title = ann_title
+            else:
+                if ls_title_attempted:
+                    title_fetched_at = now
+                if ann_title:
+                    sess_title = ann_title
 
             # Only persist transcriptPath when it legitimately points to transcript.jsonl
             if raw_tp_expanded.endswith("transcript.jsonl"):
                 transcript_path = raw_tp_expanded
-            elif conv_id and len(conv_id) >= 32:
-                fallback_tp = brain_dir / conv_id / ".system_generated/logs/transcript.jsonl"
-                transcript_path = str(fallback_tp) if fallback_tp.is_file() else str(prev_sess.get("transcriptPath") or "")
+            elif resolved_tp_disk:
+                transcript_path = resolved_tp_disk
             else:
                 transcript_path = str(prev_sess.get("transcriptPath") or "")
 
@@ -525,8 +576,8 @@ def main() -> None:
                 action_label = str(prev_sess.get("actionLabel") or action_label)
                 tool_name = str(prev_sess.get("toolName") or tool_name)
             elif event_name == "PreInvocation":
-                tp_pm = _scan_transcript_plan_mode(transcript_path)
                 if orch_enabled:
+                    tp_pm = _scan_transcript_plan_mode(transcript_path)
                     if tp_pm is True:
                         orch_phase = "commander"
                     elif tp_pm is False:
@@ -702,6 +753,7 @@ def main() -> None:
                 if (event_name == "SessionStart" or prev_created_at <= 0.0)
                 else round(prev_created_at, 3)
             )
+            verified_main = bool(verified_main_disk or prev_sess.get("transcriptVerifiedMain"))
             session_entry = {
                 "state": state,
                 "bubble": bubble,
@@ -723,6 +775,7 @@ def main() -> None:
                 "title": sess_title,
                 "titleFetchedAt": round(title_fetched_at, 3),
                 "transcriptPath": transcript_path,
+                "transcriptVerifiedMain": verified_main,
                 "toolCount": tool_count,
                 "lastWorkState": last_work_state,
                 "lastWorkLabel": last_work_label,
@@ -745,6 +798,7 @@ def main() -> None:
                     str(entry_v.get("transcriptPath") or ""),
                     known_subs,
                     brain_dir=brain_dir,
+                    verified_main=bool(entry_v.get("transcriptVerifiedMain")),
                 )
             }
             if len(sessions) > 24:
@@ -763,7 +817,7 @@ def main() -> None:
             # Passive Bond growth: completing a real coding turn (Stop with >=1 tool call, throttled 60s) grants +1 Bond
             if event_name == "Stop" and tool_count >= 1:
                 try:
-                    is_live_cli = data_dir.resolve() == DEFAULT_CLI_DATA_DIR.resolve()
+                    is_live_cli = os.path.realpath(str(data_dir)) == os.path.realpath(str(DEFAULT_CLI_DATA_DIR))
                 except Exception:
                     is_live_cli = False
                 prof_dir = DEFAULT_DATA_DIR if (is_live_cli and DEFAULT_DATA_DIR.parent.parent.is_dir()) else data_dir

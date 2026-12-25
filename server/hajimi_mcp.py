@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import base64
+from collections import OrderedDict
 import fcntl
+import json
 import os
 import subprocess
 import sys
@@ -26,6 +29,17 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 STAGE_HTML_PATH = PLUGIN_ROOT / "ui" / "stage.html"
 DEFAULT_DATA_DIR = Path.home() / ".gemini/antigravity/plugin_data/hajimi-starlight"
 APP_URI = "ui://hajimi-starlight/stage.html"
+
+_VALID_PERSONAS = frozenset({"neon", "carbon", "helium", "hydrogen", "opus", "sonnet"})
+_VALID_ACTIONS = frozenset(
+    {"idle", "sleepy", "error", "coding", "read", "sew", "think", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "run", "spin"}
+)
+_VALID_FESTIVALS = frozenset({"commander", "christmas", "spring", "midautumn", "halloween"})
+
+_STAGE_HTML_CACHE: tuple[str, int, int, int, str] | None = None
+_FESTIVAL_PACK_CACHE: dict[str, tuple[str, int, int, int, Any]] = {}
+_STRIP_URI_CACHE: OrderedDict[tuple[str, str, str], tuple[str, int, int, int, str]] = OrderedDict()
+_STRIP_URI_CACHE_MAX = 128
 
 sys.path.insert(0, str(PLUGIN_ROOT / "adapters"))
 import shared_io  # noqa: E402
@@ -57,9 +71,22 @@ mcp = FastMCP("hajimi-starlight-stage")
     meta={"ui": {"prefersBorder": False}},
 )
 def stage_html() -> str:
-    if STAGE_HTML_PATH.is_file():
-        return STAGE_HTML_PATH.read_text(encoding="utf-8")
-    return "<!doctype html><html><body><p>stage.html not found</p></body></html>"
+    global _STAGE_HTML_CACHE
+    path_str = str(STAGE_HTML_PATH)
+    try:
+        st = os.stat(path_str)
+    except OSError:
+        _STAGE_HTML_CACHE = None
+        return "<!doctype html><html><body><p>stage.html not found</p></body></html>"
+    ino = int(getattr(st, "st_ino", 0) or 0)
+    size = int(st.st_size)
+    mtime_ns = int(st.st_mtime_ns)
+    cached = _STAGE_HTML_CACHE
+    if cached is not None and cached[0] == path_str and cached[1] == ino and cached[2] == size and cached[3] == mtime_ns:
+        return cached[4]
+    text = STAGE_HTML_PATH.read_text(encoding="utf-8")
+    _STAGE_HTML_CACHE = (path_str, ino, size, mtime_ns, text)
+    return text
 
 
 @mcp.tool(
@@ -190,18 +217,32 @@ def set_hajimi_prefs(
     lang: str | None = None,
 ) -> types.CallToolResult:
     parts = []
-    if showBubble is not None:
-        telemetry.set_show_bubble(DATA_DIR, bool(showBubble))
-        parts.append(f"showBubble:{bool(showBubble)}")
-    if alwaysOnTop is not None:
-        telemetry.set_always_on_top(DATA_DIR, bool(alwaysOnTop))
-        parts.append(f"alwaysOnTop:{bool(alwaysOnTop)}")
-    if outfitMode is not None:
-        telemetry.set_outfit_mode(DATA_DIR, outfitMode)
-        parts.append(f"outfit:{outfitMode}")
-    if lang is not None:
-        telemetry.set_lang(DATA_DIR, lang)
-        parts.append(f"lang:{lang}")
+    changed = (showBubble is not None) or (alwaysOnTop is not None) or (outfitMode is not None) or (lang is not None)
+    if changed:
+        store_dir = telemetry._resolve_shared_store_dir(DATA_DIR)
+        prof = telemetry.read_profile(store_dir)
+        if showBubble is not None:
+            prof["showBubble"] = bool(showBubble)
+            parts.append(f"showBubble:{bool(showBubble)}")
+        if alwaysOnTop is not None:
+            aot_val = bool(alwaysOnTop)
+            prof["alwaysOnTop"] = aot_val
+            parts.append(f"alwaysOnTop:{aot_val}")
+        if outfitMode is not None:
+            cleaned_om = str(outfitMode or "auto").strip().lower()
+            prof["outfitMode"] = cleaned_om if cleaned_om in telemetry.VALID_OUTFIT_MODES else "auto"
+            parts.append(f"outfit:{outfitMode}")
+        if lang is not None:
+            cleaned_lg = str(lang or "en").strip().lower()
+            prof["lang"] = cleaned_lg if cleaned_lg in telemetry.VALID_LANGS else "en"
+            parts.append(f"lang:{lang}")
+        shared_io.atomic_write_json(store_dir / "pet_profile.json", prof)
+        if alwaysOnTop is not None:
+            anchor_path = store_dir / "overlay_anchor.json"
+            anchor = shared_io.load_json(anchor_path)
+            if anchor:
+                anchor["followActiveOnly"] = not bool(alwaysOnTop)
+                shared_io.atomic_write_json(anchor_path, anchor)
     snap = telemetry.build_snapshot(data_dir=DATA_DIR, plugin_root=PLUGIN_ROOT)
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=",".join(parts) or "unchanged")],
@@ -216,26 +257,55 @@ def set_hajimi_prefs(
     meta={"ui": {"visibility": ["app"]}},
 )
 def get_hajimi_festival_pack(festivalId: str) -> types.CallToolResult:
-    import json as _json
     fid = str(festivalId or "").strip().lower()
-    if fid not in {"commander", "christmas", "spring", "midautumn", "halloween"}:
+    if fid not in _VALID_FESTIVALS:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="invalid")],
             structuredContent={"festivalId": fid, "pack": None},
         )
-    fest_dir = PLUGIN_ROOT / "assets" / "pet" / "festivals"
-    json_path = fest_dir / f"{fid}.json"
-    js_path = fest_dir / f"{fid}.js"
-    data = None
-    if json_path.is_file():
-        data = _json.loads(json_path.read_text(encoding="utf-8"))
-    elif js_path.is_file():
-        raw = js_path.read_text(encoding="utf-8").strip()
-        marker = f'["{fid}"]='
-        idx = raw.find(marker)
-        if idx != -1:
-            payload = raw[idx + len(marker):].strip().rstrip(";")
-            data = _json.loads(payload)
+    fest_dir = f"{PLUGIN_ROOT}/assets/pet/festivals"
+    json_path_str = f"{fest_dir}/{fid}.json"
+    js_path_str = f"{fest_dir}/{fid}.js"
+    src_path_str = ""
+    src_is_json = False
+    st: os.stat_result | None = None
+    try:
+        st = os.stat(json_path_str)
+        src_path_str = json_path_str
+        src_is_json = True
+    except OSError:
+        try:
+            st = os.stat(js_path_str)
+            src_path_str = js_path_str
+        except OSError:
+            st = None
+    if st is None:
+        _FESTIVAL_PACK_CACHE.pop(fid, None)
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text="missing")],
+            structuredContent={"festivalId": fid, "pack": None},
+        )
+    ino = int(getattr(st, "st_ino", 0) or 0)
+    size = int(st.st_size)
+    mtime_ns = int(st.st_mtime_ns)
+    cached = _FESTIVAL_PACK_CACHE.get(fid)
+    if cached is not None and cached[0] == src_path_str and cached[1] == ino and cached[2] == size and cached[3] == mtime_ns:
+        data = cached[4]
+    else:
+        data = None
+        if src_is_json:
+            with open(src_path_str, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        else:
+            with open(src_path_str, "r", encoding="utf-8") as fh:
+                raw = fh.read().strip()
+            marker = f'["{fid}"]='
+            idx = raw.find(marker)
+            if idx != -1:
+                payload = raw[idx + len(marker):].strip().rstrip(";")
+                data = json.loads(payload)
+        if data is not None:
+            _FESTIVAL_PACK_CACHE[fid] = (src_path_str, ino, size, mtime_ns, data)
     if data is None:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="missing")],
@@ -254,30 +324,50 @@ def get_hajimi_festival_pack(festivalId: str) -> types.CallToolResult:
     meta={"ui": {"visibility": ["app"]}},
 )
 def get_hajimi_strip(personaId: str, actionKey: str, festivalId: str = "normal") -> types.CallToolResult:
-    import base64 as _b64
     pid = str(personaId or "").strip().lower()
     act = str(actionKey or "").strip().lower()
     fid = str(festivalId or "normal").strip().lower()
-    valid_p = {"neon", "carbon", "helium", "hydrogen", "opus", "sonnet"}
-    valid_a = {"idle", "sleepy", "error", "coding", "read", "sew", "think", "draw", "compact", "bg", "summon", "celebrate", "greet", "goal", "run", "spin"}
-    valid_f = {"commander", "christmas", "spring", "midautumn", "halloween"}
-    if pid not in valid_p or act not in valid_a:
+    if pid not in _VALID_PERSONAS or act not in _VALID_ACTIONS:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="invalid")],
             structuredContent={"dataUri": None},
         )
-    fest_sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / fid / pid / f"{act}.webp" if fid in valid_f else None
-    if fest_sp is not None and fest_sp.is_file():
-        sp = fest_sp
+    strips_root = f"{PLUGIN_ROOT}/assets/pet/strips"
+    sp_str = ""
+    st: os.stat_result | None = None
+    if fid in _VALID_FESTIVALS:
+        cand = f"{strips_root}/{fid}/{pid}/{act}.webp"
+        try:
+            st = os.stat(cand)
+            sp_str = cand
+        except OSError:
+            st = None
+    if st is None:
+        cand = f"{strips_root}/{pid}/{act}.webp"
+        try:
+            st = os.stat(cand)
+            sp_str = cand
+        except OSError:
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text="missing")],
+                structuredContent={"dataUri": None},
+            )
+    ino = int(getattr(st, "st_ino", 0) or 0)
+    size = int(st.st_size)
+    mtime_ns = int(st.st_mtime_ns)
+    ckey = (pid, act, fid)
+    cached = _STRIP_URI_CACHE.get(ckey)
+    if cached is not None and cached[0] == sp_str and cached[1] == ino and cached[2] == size and cached[3] == mtime_ns:
+        _STRIP_URI_CACHE.move_to_end(ckey)
+        uri = cached[4]
     else:
-        sp = PLUGIN_ROOT / "assets" / "pet" / "strips" / pid / f"{act}.webp"
-    if not sp.is_file():
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text="missing")],
-            structuredContent={"dataUri": None},
-        )
-    raw = sp.read_bytes()
-    uri = "data:image/webp;base64," + _b64.b64encode(raw).decode("ascii")
+        with open(sp_str, "rb") as fh:
+            raw = fh.read()
+        uri = "data:image/webp;base64," + base64.b64encode(raw).decode("ascii")
+        _STRIP_URI_CACHE[ckey] = (sp_str, ino, size, mtime_ns, uri)
+        _STRIP_URI_CACHE.move_to_end(ckey)
+        while len(_STRIP_URI_CACHE) > _STRIP_URI_CACHE_MAX:
+            _STRIP_URI_CACHE.popitem(last=False)
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=f"ok:{pid}/{act}")],
         structuredContent={"personaId": pid, "actionKey": act, "dataUri": uri},

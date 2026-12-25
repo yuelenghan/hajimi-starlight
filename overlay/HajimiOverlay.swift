@@ -41,6 +41,7 @@ final class TelemetryWorker {
     private var inPipe: Pipe?
     private var outPipe: Pipe?
     private var readBuffer = Data()
+    private var scanOffset = 0
 
     init(pythonBin: String, telemetryScript: URL, dataDir: URL) {
         self.pythonBin = pythonBin
@@ -67,6 +68,7 @@ final class TelemetryWorker {
             self.inPipe = ip
             self.outPipe = op
             self.readBuffer.removeAll(keepingCapacity: true)
+            self.scanOffset = 0
             return true
         } catch {
             teardown()
@@ -89,15 +91,20 @@ final class TelemetryWorker {
         inPipe = nil
         outPipe = nil
         readBuffer.removeAll(keepingCapacity: false)
+        scanOffset = 0
     }
 
     private func readNextLine(from handle: FileHandle) -> Data? {
         while true {
-            if let nlIdx = readBuffer.firstIndex(of: 0x0A) {
+            let searchStart = readBuffer.startIndex + scanOffset
+            if searchStart < readBuffer.endIndex,
+               let nlIdx = readBuffer[searchStart...].firstIndex(of: 0x0A) {
                 let line = readBuffer.subdata(in: readBuffer.startIndex..<nlIdx)
                 readBuffer.removeSubrange(readBuffer.startIndex...nlIdx)
+                scanOffset = 0
                 return line
             }
+            scanOffset = readBuffer.count
             let chunk = handle.availableData
             if chunk.isEmpty {
                 return nil
@@ -187,22 +194,18 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var dirWatcher: DispatchSourceFileSystemObject?
     private var configDirFD: CInt = -1
     private var configDirWatcher: DispatchSourceFileSystemObject?
-    private var configDebounceWork: DispatchWorkItem?
     private var appStorageDirFD: CInt = -1
     private var appStorageDirWatcher: DispatchSourceFileSystemObject?
-    private var appStorageDebounceWork: DispatchWorkItem?
     private var lastAppStorageSig: String = ""
     private var distributedObservers: [NSObjectProtocol] = []
     private var annotationsDirFD: CInt = -1
     private var annotationsDirWatcher: DispatchSourceFileSystemObject?
-    private var annotationsDebounceWork: DispatchWorkItem?
     private var cliDirFD: CInt = -1
     private var cliDirWatcher: DispatchSourceFileSystemObject?
     private var cliAnnotationsDirFD: CInt = -1
     private var cliAnnotationsDirWatcher: DispatchSourceFileSystemObject?
     private var cliPresenceDirFD: CInt = -1
     private var cliPresenceDirWatcher: DispatchSourceFileSystemObject?
-    private var cliDebounceWork: DispatchWorkItem?
     private var cliPidWatchers: [pid_t: DispatchSourceProcess] = [:]
     private var activeHostSource: String = "auto"
     private var lastKnownHostSource: String = "app"
@@ -210,6 +213,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var activeCliPids: [pid_t] = []
     private var lastCliStateSig: String = ""
     private var watchedTranscriptPath: String = ""
+    private var watchedTranscriptInode: UInt64 = 0
     private var transcriptFD: CInt = -1
     private var transcriptWatcher: DispatchSourceFileSystemObject?
     private var transcriptDirFD: CInt = -1
@@ -217,19 +221,21 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private var transcriptRetryWork: DispatchWorkItem?
     private var transcriptRetryCount: Int = 0
     private var mouseUpSyncWork: DispatchWorkItem?
+    private var syncCoalesceWork: DispatchWorkItem?
     private var hostClickRefreshWork1: DispatchWorkItem?
     private var hostClickRefreshWork2: DispatchWorkItem?
     private var fsEventStream: FSEventStreamRef? = nil
     private var watchedFsEventPaths: Set<String> = []
-    private var fsEventsDebounceWork: DispatchWorkItem?
     private var lastTranscriptSig: String = ""
-    private var transcriptDebounceWork: DispatchWorkItem?
-    private var debounceWork: DispatchWorkItem?
+    private var unifiedTelemetryDebounceWork: DispatchWorkItem?
+    private var unifiedTelemetryDeadline: CFAbsoluteTime = 0
+    private var lastWatcherCheckAt: CFAbsoluteTime = 0
+    private var cachedPrimaryMaxY: CGFloat = 900
     private var workspaceObservers: [NSObjectProtocol] = []
     private var appObservers: [NSObjectProtocol] = []
     private var lastStateSig: String = ""
     private var lastProfileSig: String = ""
-    private var lastConfigMtime: Date?
+    private var lastConfigMtimeNs: Int64 = 0
     private var detectedAntigravityTheme: String = "dark"
 
     private var isPolling = false
@@ -289,8 +295,48 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         loadShowBubblePref()
     }
 
+    private func refreshScreenMetricsCache() {
+        cachedPrimaryMaxY = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 900
+    }
+
+    private func cancelUnifiedTelemetryDebounce() {
+        unifiedTelemetryDebounceWork?.cancel()
+        unifiedTelemetryDebounceWork = nil
+        unifiedTelemetryDeadline = 0
+    }
+
+    private func scheduleTelemetryFetch(delay: TimeInterval, allowInvisibleSync: Bool = false) {
+        guard !userHidden else { return }
+        if !allowInvisibleSync && !window.isVisible { return }
+        let targetDeadline = CFAbsoluteTimeGetCurrent() + delay
+        if unifiedTelemetryDebounceWork != nil && unifiedTelemetryDeadline <= targetDeadline + 0.005 {
+            return
+        }
+        unifiedTelemetryDebounceWork?.cancel()
+        unifiedTelemetryDeadline = targetDeadline
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.unifiedTelemetryDebounceWork = nil
+            self.unifiedTelemetryDeadline = 0
+            guard !self.userHidden else { return }
+            if !self.window.isVisible {
+                if allowInvisibleSync {
+                    self.syncWithAntigravityWindow(force: false)
+                } else {
+                    return
+                }
+            }
+            if self.window.isVisible {
+                self.fetchTelemetry(forceRefresh: false)
+            }
+        }
+        unifiedTelemetryDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        refreshScreenMetricsCache()
         setupWindow()
         setupMouseMonitor()
         setupStatusBar()
@@ -320,32 +366,74 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         }
     }
 
+    private static func cCharArrayString<T>(_ tuple: T) -> String {
+        return withUnsafeBytes(of: tuple) { raw -> String in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let len = bytes.firstIndex(of: 0) ?? bytes.count
+            return String(decoding: bytes.prefix(len), as: UTF8.self)
+        }
+    }
+
+    private static func listAllPids() -> [pid_t] {
+        let est = proc_listallpids(nil, 0)
+        guard est > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(est) + 64)
+        let actual = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride)))
+        guard actual > 0 else { return [] }
+        let count = min(actual, pids.count)
+        if count < pids.count {
+            pids.removeLast(pids.count - count)
+        }
+        return pids
+    }
+
+    private static func procArgs(for pid: pid_t) -> [String]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size: Int = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0,
+              size > MemoryLayout<Int32>.size else {
+            return nil
+        }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, UInt32(mib.count), &buf, &size, nil, 0) == 0,
+              size > MemoryLayout<Int32>.size else {
+            return nil
+        }
+        var argc: Int32 = 0
+        _ = memcpy(&argc, &buf, MemoryLayout<Int32>.size)
+        guard argc > 0, argc < 4096 else { return nil }
+        var idx = MemoryLayout<Int32>.size
+        let limit = min(size, buf.count)
+        while idx < limit && buf[idx] != 0 { idx += 1 }
+        while idx < limit && buf[idx] == 0 { idx += 1 }
+        var result: [String] = []
+        result.reserveCapacity(Int(argc))
+        for _ in 0..<Int(argc) {
+            if idx >= limit { break }
+            let start = idx
+            while idx < limit && buf[idx] != 0 { idx += 1 }
+            if idx > start {
+                result.append(String(decoding: buf[start..<idx], as: UTF8.self))
+            } else {
+                result.append("")
+            }
+            idx += 1
+        }
+        return result
+    }
+
     private func findSurvivingMcpOwnerPid(excluding deadPid: pid_t) -> pid_t? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-axo", "pid=,args="]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        proc.standardInput = FileHandle.nullDevice
-        do {
-            try proc.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0,
-                  let text = String(data: data, encoding: .utf8) else { return nil }
-            for line in text.split(separator: "\n") {
-                if !line.contains("hajimi_mcp.py") { continue }
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard let firstTok = trimmed.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace }).first,
-                      let pid = pid_t(firstTok),
-                      pid > 1,
-                      pid != deadPid,
-                      kill(pid, 0) == 0 else { continue }
+        let myUid = getuid()
+        let infoSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        for pid in HajimiOverlayApp.listAllPids() {
+            if pid <= 1 || pid == deadPid { continue }
+            var bsd = proc_bsdinfo()
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, infoSize) == infoSize,
+                  bsd.pbi_uid == myUid else { continue }
+            guard let argv = HajimiOverlayApp.procArgs(for: pid) else { continue }
+            if argv.contains(where: { $0.contains("hajimi_mcp.py") }) && kill(pid, 0) == 0 {
                 return pid
             }
-        } catch {
-            return nil
         }
         return nil
     }
@@ -390,16 +478,12 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         cliPidWatchers.removeAll()
         pendingSingleClick?.cancel()
         pendingSingleClick = nil
-        debounceWork?.cancel()
-        configDebounceWork?.cancel()
-        appStorageDebounceWork?.cancel()
-        annotationsDebounceWork?.cancel()
-        fsEventsDebounceWork?.cancel()
+        cancelUnifiedTelemetryDebounce()
+        syncCoalesceWork?.cancel()
+        syncCoalesceWork = nil
         mouseUpSyncWork?.cancel()
         hostClickRefreshWork1?.cancel()
         hostClickRefreshWork2?.cancel()
-        cliDebounceWork?.cancel()
-        transcriptDebounceWork?.cancel()
         stopMetadataFsEventStream()
         dirWatcher?.cancel()
         configDirWatcher?.cancel()
@@ -502,13 +586,15 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                   !jsonStr.isEmpty else {
                 return
             }
+            // Parse snapshot JSON on pollQueue off the main thread
+            let parsedObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if parsedObj?["error"] != nil {
+                return
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    if obj["error"] != nil { return }
-                    if syncHostState {
-                        self.syncHostStateFromSnapshot(obj)
-                    }
+                if syncHostState, let obj = parsedObj {
+                    self.syncHostStateFromSnapshot(obj)
                 }
                 let js = "window.__HAJIMI_UPDATE__ && window.__HAJIMI_UPDATE__(\(jsonStr));"
                 self.webView.evaluateJavaScript(js, completionHandler: nil)
@@ -609,7 +695,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 900
+        let primaryMaxY = cachedPrimaryMaxY
         for w in list {
             let pid = w[kCGWindowOwnerPID as String] as? Int ?? -1
             let layer = w[kCGWindowLayer as String] as? Int ?? -1
@@ -633,60 +719,56 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         return findAntigravityWindowFrame()
     }
 
-    private func findInteractiveAgyPids(ownedBy frontPid: pid_t) -> [pid_t] {
-        let nonInteractiveTokens: Set<String> = [
-            "-p", "--print", "--prompt", "--help", "-h",
-            "help", "usage", "plugin", "plugins", "mcp", "server",
-            "login", "logout", "update", "acp", "changelog", "models",
-            "conversations", "install", "mic-serve", "remote-control",
-            "agent", "agents",
-        ]
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-axo", "pid=,ppid=,tty=,args="]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = FileHandle.nullDevice
-        proc.standardInput = FileHandle.nullDevice
-        guard (try? proc.run()) != nil else { return [] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0,
-              let text = String(data: data, encoding: .utf8) else { return [] }
+    private static let nonInteractiveAgyTokens: Set<String> = [
+        "-p", "--print", "--prompt", "--help", "-h",
+        "help", "usage", "plugin", "plugins", "mcp", "server",
+        "login", "logout", "update", "acp", "changelog", "models",
+        "conversations", "install", "mic-serve", "remote-control",
+        "agent", "agents",
+    ]
 
-        var ppidOf: [pid_t: pid_t] = [:]
-        var basenameOf: [pid_t: String] = [:]
-        var ttyOf: [pid_t: String] = [:]
+    private func findInteractiveAgyPids(ownedBy frontPid: pid_t) -> [pid_t] {
+        let allPids = HajimiOverlayApp.listAllPids()
+        if allPids.isEmpty { return [] }
+
+        let infoSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        var ppidOf: [pid_t: pid_t] = Dictionary(minimumCapacity: allPids.count)
+        var basenameOf: [pid_t: String] = Dictionary(minimumCapacity: allPids.count)
         var agyCandidates: [pid_t] = []
         var multiplexerPids: [pid_t] = []
 
-        for rawLine in text.split(separator: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            let parts = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
-            guard parts.count >= 4,
-                  let pid = pid_t(parts[0]),
-                  let ppid = pid_t(parts[1]) else { continue }
-            let tty = String(parts[2])
-            let argsStr = String(parts[3])
-            let argTokens = argsStr.split(omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace }).map(String.init)
-            guard let cmd0 = argTokens.first else { continue }
-            let base = URL(fileURLWithPath: cmd0).lastPathComponent.lowercased()
-            ppidOf[pid] = ppid
-            basenameOf[pid] = base
-            ttyOf[pid] = tty
-            let hasRealTty = !tty.isEmpty && tty != "?" && tty != "??"
-            if hasRealTty && (base == "tmux" || base == "screen") {
-                multiplexerPids.append(pid)
-            }
-            if hasRealTty && base == "agy" {
-                let tailTokens = argTokens.dropFirst().map { $0.lowercased() }
-                let isNonInteractive = tailTokens.contains { tok in
-                    nonInteractiveTokens.contains(tok) || tok.hasPrefix("--print=") || tok.hasPrefix("--prompt=")
-                }
-                if !isNonInteractive {
+        for pid in allPids {
+            if pid <= 0 { continue }
+            var bsd = proc_bsdinfo()
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, infoSize) == infoSize else { continue }
+            ppidOf[pid] = pid_t(bsd.pbi_ppid)
+            let nameRaw = HajimiOverlayApp.cCharArrayString(bsd.pbi_name)
+            let commRaw = nameRaw.isEmpty ? HajimiOverlayApp.cCharArrayString(bsd.pbi_comm) : nameRaw
+            var base = commRaw.lowercased()
+            let hasRealTty = bsd.e_tdev != 0 && bsd.e_tdev != UInt32.max
+
+            if hasRealTty {
+                if let argTokens = HajimiOverlayApp.procArgs(for: pid), let cmd0 = argTokens.first, !cmd0.isEmpty {
+                    base = URL(fileURLWithPath: cmd0).lastPathComponent.lowercased()
+                    if base == "agy" {
+                        let isNonInteractive = argTokens.dropFirst().contains { tok in
+                            let low = tok.lowercased()
+                            return HajimiOverlayApp.nonInteractiveAgyTokens.contains(low)
+                                || low.hasPrefix("--print=")
+                                || low.hasPrefix("--prompt=")
+                        }
+                        if !isNonInteractive {
+                            agyCandidates.append(pid)
+                        }
+                    }
+                } else if base == "agy" {
                     agyCandidates.append(pid)
                 }
+                if base == "tmux" || base == "screen" {
+                    multiplexerPids.append(pid)
+                }
             }
+            basenameOf[pid] = base
         }
         if agyCandidates.isEmpty { return [] }
 
@@ -760,7 +842,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? NSScreen.main?.frame.maxY ?? 900
+        let primaryMaxY = cachedPrimaryMaxY
 
         // CGWindowListCopyWindowInfo returns windows in front-to-back Z-order; pick the frontmost main window.
         for w in list {
@@ -1174,6 +1256,9 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                     }
                     return
                 }
+                if self.window.ignoresMouseEvents && !self.cachedHitBoundsInScreen.contains(loc) {
+                    return
+                }
                 self.updateMousePassthrough(at: loc)
             case .leftMouseUp:
                 if self.mouseDownActive {
@@ -1198,7 +1283,8 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
 
                     // Clicking a conversation in Antigravity overwrites annotations/<cid>.pbtxt in-place
                     // (which APFS directory kqueue ignores); probe at +100ms and +420ms so switches reflect immediately.
-                    if !self.userHidden && !self.isPointInHitRects(loc) && self.resolveFrontmostHost() != nil {
+                    let isHostFront = self.alwaysOnTop ? (self.resolveFrontmostHost() != nil) : (self.activeHostOwnerPid != nil)
+                    if !self.userHidden && !self.isPointInHitRects(loc) && isHostFront {
                         self.hostClickRefreshWork1?.cancel()
                         self.hostClickRefreshWork2?.cancel()
                         let w1 = DispatchWorkItem { [weak self] in
@@ -1217,9 +1303,11 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 }
             case .leftMouseDown:
                 if self.window.isVisible && !self.isPointInHitRects(loc) {
-                    self.isCardOpen = false
-                    self.setCacheHoverZone("")
-                    self.webView.evaluateJavaScript("window.__HAJIMI_CLOSE_OVERLAYS__ && window.__HAJIMI_CLOSE_OVERLAYS__();", completionHandler: nil)
+                    if self.isCardOpen || !self.hoveredCacheZone.isEmpty {
+                        self.isCardOpen = false
+                        self.setCacheHoverZone("")
+                        self.webView.evaluateJavaScript("window.__HAJIMI_CLOSE_OVERLAYS__ && window.__HAJIMI_CLOSE_OVERLAYS__();", completionHandler: nil)
+                    }
                 } else if self.window.isVisible && self.window.ignoresMouseEvents,
                           let kind = self.hitRectKind(loc) {
                     // Immediate grab/click support if pointer was stationary or moved quickly before ignoresMouseEvents flipped
@@ -1527,7 +1615,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     @objc private func toggleVisible() {
         userHidden.toggle()
         if userHidden {
-            debounceWork?.cancel()
+            cancelUnifiedTelemetryDebounce()
             setWebViewPaused(true)
             window.orderOut(nil)
         } else {
@@ -1657,6 +1745,17 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         NSApp.terminate(nil)
     }
 
+    private func scheduleCoalescedWindowSync() {
+        syncCoalesceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.syncCoalesceWork = nil
+            self.syncWithAntigravityWindow(force: false)
+        }
+        syncCoalesceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: work)
+    }
+
     private func setupWorkspaceObserver() {
         let wsCenter = NSWorkspace.shared.notificationCenter
         let wsNames: [NSNotification.Name] = [
@@ -1668,7 +1767,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         ]
         for name in wsNames {
             let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.syncWithAntigravityWindow(force: false)
+                self?.scheduleCoalescedWindowSync()
             }
             workspaceObservers.append(obs)
         }
@@ -1677,7 +1776,9 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.syncWithAntigravityWindow(force: true)
+            guard let self = self else { return }
+            self.refreshScreenMetricsCache()
+            self.syncWithAntigravityWindow(force: true)
         }
         appObservers.append(screenObs)
         let themeObs = DistributedNotificationCenter.default().addObserver(
@@ -1692,6 +1793,10 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func syncWithAntigravityWindow(force: Bool) {
+        if force {
+            syncCoalesceWork?.cancel()
+            syncCoalesceWork = nil
+        }
         if isDragging || mouseDownActive || userHidden { return }
         ensureDirectoryWatchersAttached()
         let host = resolveFrontmostHost()
@@ -1707,6 +1812,16 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         activeCliPids = nextPids
         if enableCliHost {
             updateCliPidWatchers(nextPids)
+        }
+
+        // Fast short-circuit BEFORE expensive WindowServer CGWindowListCopyWindowInfo IPC when no host is frontmost
+        if !alwaysOnTop && anchor.followActiveOnly && !runDragTest && !runTopmostTest && host == nil {
+            if window.isVisible {
+                cancelUnifiedTelemetryDebounce()
+                setWebViewPaused(true)
+                window.orderOut(nil)
+            }
+            return
         }
 
         let target: NSRect?
@@ -1747,7 +1862,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 setWebViewPaused(false)
                 becameVisible = true
             } else if !show && window.isVisible {
-                debounceWork?.cancel()
+                cancelUnifiedTelemetryDebounce()
                 setWebViewPaused(true)
                 window.orderOut(nil)
                 return
@@ -1896,15 +2011,16 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         fetchTelemetry(forceRefresh: false)
     }
 
-    private func fileMtime(_ url: URL) -> Date? {
-        return (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+    private func fileMtimeNs(_ url: URL) -> Int64 {
+        var st: Darwin.stat = .init()
+        guard Darwin.stat(url.path, &st) == 0 else { return 0 }
+        return Int64(st.st_mtimespec.tv_sec) &* 1_000_000_000 &+ Int64(st.st_mtimespec.tv_nsec)
     }
 
     private func fileSig(_ url: URL) -> String {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return "" }
-        let mt = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let sz = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        return "\(mt):\(sz)"
+        var st: Darwin.stat = .init()
+        guard Darwin.stat(url.path, &st) == 0 else { return "" }
+        return "\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec):\(st.st_size):\(st.st_ino)"
     }
 
     private func startDataDirWatcher() {
@@ -1930,13 +2046,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             }
             self.lastStateSig = curState
             self.lastProfileSig = curProf
-            guard self.window.isVisible && !self.userHidden else { return }
-            self.debounceWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.fetchTelemetry(forceRefresh: false)
-            }
-            self.debounceWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02, execute: work)
+            self.scheduleTelemetryFetch(delay: 0.02, allowInvisibleSync: false)
         }
         source.setCancelHandler {
             close(fd)
@@ -1948,7 +2058,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     private func startConfigDirWatcher() {
         let configDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config")
         let configFile = configDir.appendingPathComponent("config.json")
-        lastConfigMtime = fileMtime(configFile)
+        lastConfigMtimeNs = fileMtimeNs(configFile)
 
         let fd = open(configDir.path, O_EVTONLY)
         guard fd >= 0 else { return }
@@ -1960,18 +2070,12 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         )
         source.setEventHandler { [weak self] in
             guard let self = self else { return }
-            let cur = self.fileMtime(configFile)
-            if cur == self.lastConfigMtime {
+            let cur = self.fileMtimeNs(configFile)
+            if cur == self.lastConfigMtimeNs {
                 return
             }
-            self.lastConfigMtime = cur
-            guard !self.userHidden else { return }
-            self.configDebounceWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.fetchTelemetry(forceRefresh: false)
-            }
-            self.configDebounceWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: work)
+            self.lastConfigMtimeNs = cur
+            self.scheduleTelemetryFetch(delay: 0.10, allowInvisibleSync: false)
         }
         source.setCancelHandler {
             close(fd)
@@ -2002,13 +2106,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
                 return
             }
             self.lastAppStorageSig = cur
-            guard !self.userHidden else { return }
-            self.appStorageDebounceWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.fetchTelemetry(forceRefresh: false)
-            }
-            self.appStorageDebounceWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+            self.scheduleTelemetryFetch(delay: 0.12, allowInvisibleSync: false)
         }
         source.setCancelHandler {
             close(fd)
@@ -2032,13 +2130,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         )
         source.setEventHandler { [weak self] in
             guard let self = self else { return }
-            guard self.window.isVisible && !self.userHidden else { return }
-            self.annotationsDebounceWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.fetchTelemetry(forceRefresh: false)
-            }
-            self.annotationsDebounceWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+            self.scheduleTelemetryFetch(delay: 0.04, allowInvisibleSync: false)
         }
         source.setCancelHandler {
             close(fd)
@@ -2055,21 +2147,23 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         }
         guard !sig.isEmpty, sig != lastTranscriptSig else { return }
         lastTranscriptSig = sig
-        transcriptDebounceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.fetchTelemetry(forceRefresh: false)
-        }
-        transcriptDebounceWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+        scheduleTelemetryFetch(delay: 0.04, allowInvisibleSync: false)
     }
 
     private func rebindTranscriptFileWatcher(tp: URL) {
+        var st: Darwin.stat = .init()
+        let curInode: UInt64 = (Darwin.stat(tp.path, &st) == 0) ? UInt64(st.st_ino) : 0
+        if transcriptWatcher != nil && curInode != 0 && curInode == watchedTranscriptInode {
+            return
+        }
         transcriptWatcher?.cancel()
         transcriptWatcher = nil
         transcriptFD = -1
+        watchedTranscriptInode = 0
         let fd = open(tp.path, O_EVTONLY)
         guard fd >= 0 else { return }
         transcriptFD = fd
+        watchedTranscriptInode = curInode
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.write, .extend, .rename, .delete, .attrib],
@@ -2089,19 +2183,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func scheduleCliRefresh() {
-        guard !self.userHidden else { return }
-        self.cliDebounceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self, !self.userHidden else { return }
-            if !self.window.isVisible {
-                self.syncWithAntigravityWindow(force: false)
-            }
-            if self.window.isVisible {
-                self.fetchTelemetry(forceRefresh: false)
-            }
-        }
-        self.cliDebounceWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
+        scheduleTelemetryFetch(delay: 0.03, allowInvisibleSync: true)
     }
 
     private func stopMetadataFsEventStream() {
@@ -2113,20 +2195,17 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         watchedFsEventPaths.removeAll()
     }
 
-    fileprivate func handleMetadataFsEvent() {
+    fileprivate func handleMetadataFsEvent(isCliHint: Bool = false) {
         guard !userHidden else { return }
-        fsEventsDebounceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self, !self.userHidden else { return }
-            if !self.window.isVisible {
-                self.syncWithAntigravityWindow(force: false)
-            }
-            if self.window.isVisible {
-                self.fetchTelemetry(forceRefresh: false)
-            }
-        }
-        fsEventsDebounceWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+        let allowSync = alwaysOnTop || isCliHint
+        scheduleTelemetryFetch(delay: 0.04, allowInvisibleSync: allowSync)
+    }
+
+    private static func isRelevantMetadataFsPath(_ path: String) -> Bool {
+        if path.hasSuffix(".pbtxt") { return true }
+        if path.hasSuffix("/app_storage.json") || path.hasSuffix("/config.json") { return true }
+        if path.hasSuffix("/annotations") || path.hasSuffix("/config") { return true }
+        return false
     }
 
     private func startOrUpdateMetadataFsEventStream() {
@@ -2157,10 +2236,27 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
             release: nil,
             copyDescription: nil
         )
-        let cb: FSEventStreamCallback = { _, info, _, _, _, _ in
+        let cb: FSEventStreamCallback = { _, info, _, eventPaths, _, _ in
             guard let info = info else { return }
             let app = Unmanaged<HajimiOverlayApp>.fromOpaque(info).takeUnretainedValue()
-            app.handleMetadataFsEvent()
+            guard let cfPaths = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue() as? [String],
+                  !cfPaths.isEmpty else {
+                app.handleMetadataFsEvent()
+                return
+            }
+            var relevant = false
+            var cliHint = false
+            for p in cfPaths {
+                if HajimiOverlayApp.isRelevantMetadataFsPath(p) {
+                    relevant = true
+                    if p.contains("antigravity-cli") {
+                        cliHint = true
+                    }
+                }
+            }
+            if relevant {
+                app.handleMetadataFsEvent(isCliHint: cliHint)
+            }
         }
         let flags = FSEventStreamCreateFlags(
             kFSEventStreamCreateFlagFileEvents |
@@ -2188,6 +2284,14 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
     }
 
     private func ensureDirectoryWatchersAttached() {
+        let now = CFAbsoluteTimeGetCurrent()
+        let allAttached = annotationsDirWatcher != nil
+            && fsEventStream != nil
+            && (!enableCliHost || (cliDirWatcher != nil && cliAnnotationsDirWatcher != nil && cliPresenceDirWatcher != nil))
+        if allAttached && (now - lastWatcherCheckAt) < 5.0 {
+            return
+        }
+        lastWatcherCheckAt = now
         if annotationsDirWatcher == nil {
             startAnnotationsDirWatcher()
         }
@@ -2264,6 +2368,7 @@ final class HajimiOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHa
         transcriptWatcher?.cancel()
         transcriptWatcher = nil
         transcriptFD = -1
+        watchedTranscriptInode = 0
         transcriptDirWatcher?.cancel()
         transcriptDirWatcher = nil
         transcriptDirFD = -1

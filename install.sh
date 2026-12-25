@@ -97,13 +97,18 @@ def patch_hooks(obj):
             patch_hooks(item)
 
 patch_hooks(hooks_data)
-hooks_path.write_text(json.dumps(hooks_data, indent=2) + "\n", encoding="utf-8")
+new_hooks_text = json.dumps(hooks_data, indent=2) + "\n"
+if new_hooks_text != hooks_text:
+    hooks_path.write_text(new_hooks_text, encoding="utf-8")
 
 mcp_path = target / "mcp_config.json"
-mcp_data = json.loads(mcp_path.read_text(encoding="utf-8"))
+mcp_text = mcp_path.read_text(encoding="utf-8")
+mcp_data = json.loads(mcp_text)
 if "mcpServers" in mcp_data and "stage" in mcp_data["mcpServers"]:
     mcp_data["mcpServers"]["stage"]["command"] = mcp_py
-mcp_path.write_text(json.dumps(mcp_data, indent=2) + "\n", encoding="utf-8")
+new_mcp_text = json.dumps(mcp_data, indent=2) + "\n"
+if new_mcp_text != mcp_text:
+    mcp_path.write_text(new_mcp_text, encoding="utf-8")
 PY
 
 chmod +x "${TARGET_DIR}/scripts/"*.sh "${TARGET_DIR}/scripts/hook_state.py" "${TARGET_DIR}/adapters/telemetry.py" "${TARGET_DIR}/server/hajimi_mcp.py"
@@ -116,27 +121,40 @@ fi
 # Build macOS floating desktop companion if on macOS with swiftc
 if [[ "$(uname -s)" == "Darwin" ]]; then
   if command -v swiftc >/dev/null 2>&1; then
-    echo "✦ Compiling macOS floating companion (bin/hajimi-overlay)..."
     mkdir -p "${TARGET_DIR}/bin"
-    TMP_OVERLAY_BIN="${TARGET_DIR}/bin/hajimi-overlay.tmp"
-    if ! /usr/bin/swiftc -O -framework Cocoa -framework WebKit \
-      "${TARGET_DIR}/overlay/HajimiOverlay.swift" \
-      -o "${TMP_OVERLAY_BIN}" 2>/dev/null; then
-      # Fallback for macOS CLT upgrades that leave a duplicate SwiftBridging module.modulemap
-      TMP_SWIFT_RES="$(mktemp -d)"
-      mkdir -p "${TMP_SWIFT_RES}/usr/lib" "${TMP_SWIFT_RES}/usr/include/swift"
-      ln -s /Library/Developer/CommandLineTools/usr/lib/swift "${TMP_SWIFT_RES}/usr/lib/swift"
-      for f in /Library/Developer/CommandLineTools/usr/include/swift/*; do
-        [[ "$(basename "${f}")" == "module.modulemap" ]] && continue
-        ln -s "${f}" "${TMP_SWIFT_RES}/usr/include/swift/$(basename "${f}")"
-      done
-      /usr/bin/swiftc -O -resource-dir "${TMP_SWIFT_RES}/usr/lib/swift" \
-        -framework Cocoa -framework WebKit \
-        "${TARGET_DIR}/overlay/HajimiOverlay.swift" \
-        -o "${TMP_OVERLAY_BIN}"
-      rm -rf "${TMP_SWIFT_RES}"
+    SWIFT_SRC="${TARGET_DIR}/overlay/HajimiOverlay.swift"
+    OVERLAY_BIN="${TARGET_DIR}/bin/hajimi-overlay"
+    OVERLAY_STAMP="${TARGET_DIR}/bin/.hajimi-overlay.stamp"
+    SWIFT_HASH="$(shasum -a 256 "${SWIFT_SRC}" 2>/dev/null | awk '{print $1}' || true)"
+    SWIFT_VER="$(/usr/bin/swiftc --version 2>/dev/null | head -n 1 || true)"
+    SWIFT_SIG="${SWIFT_HASH}|${SWIFT_VER}"
+    if [[ -n "${SWIFT_HASH}" && -x "${OVERLAY_BIN}" && -f "${OVERLAY_STAMP}" && "$(cat "${OVERLAY_STAMP}" 2>/dev/null || true)" == "${SWIFT_SIG}" ]]; then
+      echo "✦ macOS floating companion (bin/hajimi-overlay) is up to date."
+    else
+      echo "✦ Compiling macOS floating companion (bin/hajimi-overlay)..."
+      TMP_OVERLAY_BIN="${TARGET_DIR}/bin/hajimi-overlay.tmp"
+      if ! /usr/bin/swiftc -O -framework Cocoa -framework WebKit \
+        "${SWIFT_SRC}" \
+        -o "${TMP_OVERLAY_BIN}" 2>/dev/null; then
+        # Fallback for macOS CLT upgrades that leave a duplicate SwiftBridging module.modulemap
+        TMP_SWIFT_RES="$(mktemp -d)"
+        mkdir -p "${TMP_SWIFT_RES}/usr/lib" "${TMP_SWIFT_RES}/usr/include/swift"
+        ln -s /Library/Developer/CommandLineTools/usr/lib/swift "${TMP_SWIFT_RES}/usr/lib/swift"
+        for f in /Library/Developer/CommandLineTools/usr/include/swift/*; do
+          [[ "$(basename "${f}")" == "module.modulemap" ]] && continue
+          ln -s "${f}" "${TMP_SWIFT_RES}/usr/include/swift/$(basename "${f}")"
+        done
+        /usr/bin/swiftc -O -resource-dir "${TMP_SWIFT_RES}/usr/lib/swift" \
+          -framework Cocoa -framework WebKit \
+          "${SWIFT_SRC}" \
+          -o "${TMP_OVERLAY_BIN}"
+        rm -rf "${TMP_SWIFT_RES}"
+      fi
+      mv -f "${TMP_OVERLAY_BIN}" "${OVERLAY_BIN}"
+      if [[ -n "${SWIFT_HASH}" ]]; then
+        printf '%s\n' "${SWIFT_SIG}" > "${OVERLAY_STAMP}"
+      fi
     fi
-    mv -f "${TMP_OVERLAY_BIN}" "${TARGET_DIR}/bin/hajimi-overlay"
   else
     echo "⚠ swiftc not found. Install Xcode Command Line Tools (\`xcode-select --install\`) to build the macOS floating overlay."
   fi
@@ -152,13 +170,14 @@ REFRESHED="$("${PYTHON_BIN}" - <<'PY'
 import json
 import os
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 daemon_specs = [
     (Path.home() / ".gemini/antigravity/daemon", "hub_*.json"),
     (Path.home() / ".gemini/antigravity-cli/daemon", "cli_*.json"),
 ]
-refreshed = 0
+targets = []
 for daemon_dir, pattern in daemon_specs:
     if not daemon_dir.is_dir():
         continue
@@ -170,18 +189,33 @@ for daemon_dir, pattern in daemon_specs:
                 os.kill(pid, 0)
             port = int(hub.get("httpPort") or hub.get("port") or 0)
             csrf = str(hub.get("csrfToken") or "")
-            if not port:
-                continue
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RefreshMcpServers",
-                data=json.dumps({"serverName": "hajimi-starlight_stage"}).encode("utf-8"),
-                headers={"Content-Type": "application/json", "x-codeium-csrf-token": csrf},
-            )
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                if resp.status == 200:
-                    refreshed += 1
+            if port:
+                targets.append((port, csrf))
         except Exception:
             continue
+
+payload = json.dumps({"serverName": "hajimi-starlight_stage"}).encode("utf-8")
+
+def _refresh_one(target):
+    port, csrf = target
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RefreshMcpServers",
+            data=payload,
+            headers={"Content-Type": "application/json", "x-codeium-csrf-token": csrf},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return 1 if resp.status == 200 else 0
+    except Exception:
+        return 0
+
+if not targets:
+    refreshed = 0
+elif len(targets) == 1:
+    refreshed = _refresh_one(targets[0])
+else:
+    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        refreshed = sum(pool.map(_refresh_one, targets))
 print(refreshed)
 PY
 )"

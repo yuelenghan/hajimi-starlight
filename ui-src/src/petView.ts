@@ -3412,7 +3412,7 @@ export function createPetWidget(
         </div>
 
         <div class="pet-shadow" id="petShadow" aria-hidden="true"></div>
-        <canvas class="fx-handoff-canvas fx-handoff-back" id="fxHandoffBack" width="544" height="408" aria-hidden="true"></canvas>
+        <canvas class="fx-handoff-canvas fx-handoff-back" id="fxHandoffBack" width="0" height="0" aria-hidden="true"></canvas>
 
         <div class="pet-actor" id="petActor" title="Click to interact">
           <div class="pet-touch-wrap" id="petTouchWrap">
@@ -3425,7 +3425,7 @@ export function createPetWidget(
           </div>
           <div class="pet-touch-layer" id="petTouchLayer" aria-hidden="true"></div>
         </div>
-        <canvas class="fx-handoff-canvas fx-handoff-front" id="fxHandoffFront" width="544" height="408" aria-hidden="true"></canvas>
+        <canvas class="fx-handoff-canvas fx-handoff-front" id="fxHandoffFront" width="0" height="0" aria-hidden="true"></canvas>
 
         <button class="pet-buddy-btn" id="petBuddyBtn" type="button" title="Click: details · Double-click: bubble · Right-click/hold: quick menu" aria-label="Starlight Hub: click details, double-click bubble, right-click quick menu" aria-pressed="true">
           <svg class="buddy-ring" viewBox="0 0 46 46" aria-hidden="true">
@@ -3816,10 +3816,19 @@ export function createPetWidget(
     return festivalInFlight[fid]!;
   }
 
+  const hcWbBtns = Array.from(hcWbList.querySelectorAll<HTMLButtonElement>('.wb-btn'));
+  const hcSwDots = Array.from(hcSwList.querySelectorAll<HTMLButtonElement>('.sw-dot'));
+  let lastWardrobeMode: OutfitMode | '' = '';
+  let lastTemperamentPid: PersonaId | '' = '';
+  let lastPersonaUiSig = '';
+  let lastOrbClaude: boolean | null = null;
+
   function applyWardrobeUi(mode: OutfitMode): void {
-    hcWbList.querySelectorAll<HTMLButtonElement>('.wb-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.om === mode);
-    });
+    if (mode === lastWardrobeMode) return;
+    lastWardrobeMode = mode;
+    for (let i = 0; i < hcWbBtns.length; i++) {
+      hcWbBtns[i].classList.toggle('active', hcWbBtns[i].dataset.om === mode);
+    }
   }
 
   function commitFestivalChange(fid: FestivalId, reRenderPose = true): void {
@@ -3828,6 +3837,7 @@ export function createPetWidget(
       return;
     }
     currentFestival = fid;
+    lastPersonaUiSig = '';
     stage.dataset.festival = fid;
     const inHandoff = handoffRaf !== null || pendingLiveHandoff !== null;
     if (!inHandoff) {
@@ -3894,7 +3904,7 @@ export function createPetWidget(
     commitFestivalChange(fid, true);
   }
 
-  hcWbList.querySelectorAll<HTMLButtonElement>('.wb-btn').forEach((btn) => {
+  hcWbBtns.forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const mode = (btn.dataset.om || 'auto') as OutfitMode;
@@ -3910,6 +3920,8 @@ export function createPetWidget(
   });
 
   function applyPersonaTemperament(pid: PersonaId): void {
+    if (pid === lastTemperamentPid) return;
+    lastTemperamentPid = pid;
     const t = PERSONA_TEMPERAMENT[pid] || PERSONA_TEMPERAMENT.neon;
     stage.dataset.temperament = t.tier;
     stage.style.setProperty('--read-dur', `${t.readDurSec}s`);
@@ -3930,41 +3942,49 @@ export function createPetWidget(
   const ORB_CLAUDE_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="#D97757"><rect x="11.05" y="1.7" width="1.9" height="8.8" rx="0.95" transform="rotate(-3 12 12)"/><rect x="11.15" y="2.5" width="1.7" height="8.0" rx="0.85" transform="rotate(28 12 12)"/><rect x="11.0" y="1.9" width="2.0" height="8.6" rx="1.0" transform="rotate(59 12 12)"/><rect x="11.1" y="2.4" width="1.8" height="8.1" rx="0.9" transform="rotate(91 12 12)"/><rect x="11.05" y="1.8" width="1.9" height="8.7" rx="0.95" transform="rotate(121 12 12)"/><rect x="11.15" y="2.6" width="1.7" height="7.9" rx="0.85" transform="rotate(152 12 12)"/><rect x="11.0" y="1.75" width="2.0" height="8.75" rx="1.0" transform="rotate(182 12 12)"/><rect x="11.15" y="2.45" width="1.7" height="8.05" rx="0.85" transform="rotate(213 12 12)"/><rect x="11.05" y="1.95" width="1.9" height="8.55" rx="0.95" transform="rotate(243 12 12)"/><rect x="11.1" y="2.55" width="1.8" height="7.95" rx="0.9" transform="rotate(274 12 12)"/><rect x="11.0" y="1.85" width="2.0" height="8.65" rx="1.0" transform="rotate(304 12 12)"/><rect x="11.15" y="2.35" width="1.7" height="8.15" rx="0.85" transform="rotate(334 12 12)"/><circle cx="12" cy="12" r="4.25"/></g></svg>`;
 
   function applyPersonaUi(active: PersonaId): void {
+    const orchRole = lastSnap?.orchestrator?.role || '';
+    const orchEnabled = lastSnap?.orchestrator?.enabled ? 1 : 0;
+    const sig = `${active}|${currentFestival}|${currentLang}|${orchRole}|${orchEnabled}|${overridePersona ?? ''}`;
+    if (sig === lastPersonaUiSig) return;
+    lastPersonaUiSig = sig;
+
     applyPersonaTemperament(active);
     const meta = PERSONA_I18N[currentLang][active];
     const ui = UI_STRINGS[currentLang];
     const claude = isClaudePersona(active);
     const emblem = claude ? '✳' : '✦';
-    buddyBtn.classList.toggle('is-claude', claude);
-    bfBody.setAttribute('fill', claude ? 'url(#bfGradCla)' : 'url(#bfGradGem)');
-    syncFamiliarGeometry(morphCurrent);
-    if (orbEmblem) orbEmblem.innerHTML = claude ? ORB_CLAUDE_SVG : ORB_GEMINI_SVG;
-    if (wbNormalBtn) wbNormalBtn.textContent = emblem;
-    if (fxStar1) fxStar1.textContent = emblem;
-    if (fxDeepMote1) fxDeepMote1.textContent = emblem;
-    if (fxCrankSpark) fxCrankSpark.textContent = emblem;
-    if (fxPackSnap) fxPackSnap.textContent = emblem;
-    buddySparkIcons.forEach((el, idx) => { el.textContent = idx === 4 ? '✧' : emblem; });
-    buddyTwinkleIcons.forEach((el, idx) => { el.textContent = idx === 1 ? '✧' : emblem; });
-    const gradCols = claude
-      ? ['#D97757', '#F6C177', '#FDA4AF', '#FDE68A']
-      : ['#4285F4', '#FBBC04', '#34A853', '#EA4335'];
-    paintGradStops.forEach((st, idx) => {
-      if (gradCols[idx]) st.setAttribute('stop-color', gradCols[idx]);
-    });
+    if (lastOrbClaude !== claude) {
+      lastOrbClaude = claude;
+      buddyBtn.classList.toggle('is-claude', claude);
+      bfBody.setAttribute('fill', claude ? 'url(#bfGradCla)' : 'url(#bfGradGem)');
+      syncFamiliarGeometry(morphCurrent);
+      if (orbEmblem) orbEmblem.innerHTML = claude ? ORB_CLAUDE_SVG : ORB_GEMINI_SVG;
+      if (wbNormalBtn) wbNormalBtn.textContent = emblem;
+      if (fxStar1) fxStar1.textContent = emblem;
+      if (fxDeepMote1) fxDeepMote1.textContent = emblem;
+      if (fxCrankSpark) fxCrankSpark.textContent = emblem;
+      if (fxPackSnap) fxPackSnap.textContent = emblem;
+      buddySparkIcons.forEach((el, idx) => { el.textContent = idx === 4 ? '✧' : emblem; });
+      buddyTwinkleIcons.forEach((el, idx) => { el.textContent = idx === 1 ? '✧' : emblem; });
+      const gradCols = claude
+        ? ['#D97757', '#F6C177', '#FDA4AF', '#FDE68A']
+        : ['#4285F4', '#FBBC04', '#34A853', '#EA4335'];
+      paintGradStops.forEach((st, idx) => {
+        if (gradCols[idx]) st.setAttribute('stop-color', gradCols[idx]);
+      });
+    }
     const fBadge = currentFestival !== 'normal' ? ` ${FESTIVAL_META[currentFestival].emoji}` : '';
     hcTitleText.textContent = (claude ? (currentLang === 'zh' ? '✳ Claude 伴侣' : '✳ Claude') : (currentLang === 'zh' ? '✦ 哈基米星夜' : '✦ Hajimi')) + fBadge;
-    const orchRole = lastSnap?.orchestrator?.role;
     const rolePill = orchRole === 'commander'
       ? `<span class="hc-role-pill commander">🎖️ ${escHtml(ui.roleCommander)}</span>`
-      : orchRole === 'executor' && lastSnap?.orchestrator?.enabled
+      : orchRole === 'executor' && orchEnabled
         ? `<span class="hc-role-pill executor">⚡ ${escHtml(ui.roleExecutor)}</span>`
         : '';
     hcPersonaName.innerHTML = `<span class="hc-sw-title">${emblem} ${escHtml(meta.name)}</span>${rolePill}`;
     hcSwAuto.classList.toggle('active', overridePersona === null);
-    hcSwList.querySelectorAll<HTMLButtonElement>('.sw-dot').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.pid === active);
-    });
+    for (let i = 0; i < hcSwDots.length; i++) {
+      hcSwDots[i].classList.toggle('active', hcSwDots[i].dataset.pid === active);
+    }
     if (activeCloneDom.size > 0) updateClonePillsAndSlots(activeCloneDom.size);
     if (lastMood) applyBubble(lastMood);
   }
@@ -4188,16 +4208,41 @@ export function createPetWidget(
   // =========================================================================
   // 60 FPS Retina Canvas Renderer + Pre-Decoded Optical-Flow Strip Cache
   // =========================================================================
+  const MAX_IMG_CACHE = 64;
   const imgCache = new Map<string, HTMLImageElement>();
   const MAX_STRIP_CACHE = 48;
   const stripCache = new Map<string, { img: HTMLImageElement; cols: number; cyclic: boolean; ready: boolean; failed: boolean }>();
   let clipRaf: number | null = null;
+  let clipSleepTimer: number | null = null;
+  let clipWakeFn: (() => void) | null = null;
   let fpsRenderedFrames = 0;
   let activeRenderMode = 'img';
   let activeStripCols = 0;
-  let lastCanvasDrawKey = '';
+  let renderSurface: 'img' | 'canvas' | 'webgl' = 'img';
+  let lastCanvasDrawImg: HTMLImageElement | null = null;
+  let lastCanvasDrawIdx = -2;
+
+  function cancelClipSchedule(): void {
+    if (clipRaf !== null) {
+      cancelAnimationFrame(clipRaf);
+      clipRaf = null;
+    }
+    if (clipSleepTimer !== null) {
+      window.clearTimeout(clipSleepTimer);
+      clipSleepTimer = null;
+    }
+    clipWakeFn = null;
+  }
+
+  function setRenderSurface(next: 'img' | 'canvas' | 'webgl'): void {
+    if (next === renderSurface) return;
+    renderSurface = next;
+    petFlip.classList.toggle('use-canvas', next === 'canvas');
+    petFlip.classList.toggle('use-webgl', next === 'webgl');
+  }
 
   function setRenderMode(mode: string, cols = 0): void {
+    if (mode === activeRenderMode && cols === activeStripCols) return;
     activeRenderMode = mode;
     activeStripCols = cols;
     stage.dataset.renderMode = mode;
@@ -4207,7 +4252,16 @@ export function createPetWidget(
   function getCachedImage(src: string): HTMLImageElement | null {
     if (!src) return null;
     const existing = imgCache.get(src);
-    if (existing) return existing.complete && existing.naturalWidth > 0 ? existing : null;
+    if (existing) {
+      imgCache.delete(src);
+      imgCache.set(src, existing);
+      return existing.complete && existing.naturalWidth > 0 ? existing : null;
+    }
+    while (imgCache.size >= MAX_IMG_CACHE) {
+      const oldestKey = imgCache.keys().next().value;
+      if (!oldestKey) break;
+      imgCache.delete(oldestKey);
+    }
     const im = new Image();
     im.decoding = 'async';
     im.src = src;
@@ -4323,6 +4377,15 @@ export function createPetWidget(
     if (cols === 9 || cols === 10) return [0, cols - 1];
     return Array.from({ length: Math.max(1, cols) }, (_, i) => i);
   }
+  const crispKfCache = new Map<number, number[]>();
+  function getCachedCrispKeyframes(cols: number): number[] {
+    let cached = crispKfCache.get(cols);
+    if (!cached) {
+      cached = crispKeyframesForCols(cols);
+      crispKfCache.set(cols, cached);
+    }
+    return cached;
+  }
 
   // Crisp single-frame anime cel renderer (ZERO baked-in ghost frames, ZERO double-exposure).
   // `norm` is normalized progress in [0, 1) for cyclic strips or [0, 1] for non-cyclic strips.
@@ -4332,7 +4395,7 @@ export function createPetWidget(
     cyclic: boolean,
   ): void {
     if (!petCtx || !entry.img.naturalWidth || !entry.img.naturalHeight) return;
-    const keys = crispKeyframesForCols(entry.cols);
+    const keys = getCachedCrispKeyframes(entry.cols);
     let idx: number;
     if (cyclic) {
       const wrapped = ((norm % 1) + 1) % 1;
@@ -4341,11 +4404,10 @@ export function createPetWidget(
       const clamped = Math.max(0, Math.min(1, norm));
       idx = keys[Math.round(clamped * (keys.length - 1))];
     }
-    const drawKey = `strip:${entry.img.src}#${idx}`;
-    petFlip.classList.remove('use-webgl');
-    petFlip.classList.add('use-canvas');
-    if (drawKey === lastCanvasDrawKey) return;
-    lastCanvasDrawKey = drawKey;
+    setRenderSurface('canvas');
+    if (entry.img === lastCanvasDrawImg && idx === lastCanvasDrawIdx) return;
+    lastCanvasDrawImg = entry.img;
+    lastCanvasDrawIdx = idx;
 
     const sw = entry.img.naturalWidth / entry.cols;
     const sh = entry.img.naturalHeight;
@@ -4363,11 +4425,10 @@ export function createPetWidget(
     if (!petCtx || !src) return false;
     const im = getCachedImage(src);
     if (!im) return false;
-    const drawKey = `img:${src}`;
-    petFlip.classList.remove('use-webgl');
-    petFlip.classList.add('use-canvas');
-    if (drawKey === lastCanvasDrawKey) return true;
-    lastCanvasDrawKey = drawKey;
+    setRenderSurface('canvas');
+    if (im === lastCanvasDrawImg && lastCanvasDrawIdx === -1) return true;
+    lastCanvasDrawImg = im;
+    lastCanvasDrawIdx = -1;
     const cw = petCanvas.width;
     const ch = petCanvas.height;
     petCtx.clearRect(0, 0, cw, ch);
@@ -4392,6 +4453,13 @@ export function createPetWidget(
     meshTouchMode = mode;
     meshTouchStartAt = performance.now();
     meshTouchDurMs = durMs;
+    // Immediately wake any low-FPS idle/sleepy sleep timer so touch feedback is instant at 60-120fps
+    if (clipSleepTimer !== null && clipWakeFn) {
+      window.clearTimeout(clipSleepTimer);
+      clipSleepTimer = null;
+      const wake = clipWakeFn;
+      wake();
+    }
   }
 
   // Per-persona temperament speed & energy multipliers:
@@ -4405,17 +4473,21 @@ export function createPetWidget(
     opus: 1.36,
   };
 
-  function buildMeshDynamic(profileKey: string): {
-    isCatgirl: boolean;
-    touchX: number;
-    touchY: number;
-    touchStrength: number;
-    touchMode: number;
-    earFoldBias: number;
-    tailSpeedMult: number;
-    earRateMult: number;
-    headBobMult: number;
-  } {
+  const dampedMeshProfileCache: Record<string, typeof MESH_PROFILES[string]> = {};
+
+  const meshDynamicScratch = {
+    isCatgirl: true,
+    touchX: 0,
+    touchY: 0,
+    touchStrength: 0,
+    touchMode: 0,
+    earFoldBias: 0,
+    tailSpeedMult: 1,
+    earRateMult: 1,
+    headBobMult: 0.55,
+  };
+
+  function buildMeshDynamic(profileKey: string): typeof meshDynamicScratch {
     const isCatgirl = !isClaudePersona(currentPersona);
     const tCfg = PERSONA_TEMPERAMENT[currentPersona] || PERSONA_TEMPERAMENT.neon;
     const now = performance.now();
@@ -4428,29 +4500,24 @@ export function createPetWidget(
         meshTouchMode = 0;
       }
     }
-    const earFoldBias = (currentPersona === 'hydrogen' && profileKey === 'thinking') ? 0.65 : 0.0;
-    const tailSpeedMult = currentPersona === 'hydrogen' ? 1.80
+    meshDynamicScratch.isCatgirl = isCatgirl;
+    meshDynamicScratch.touchX = meshTouchX;
+    meshDynamicScratch.touchY = meshTouchY;
+    meshDynamicScratch.touchStrength = touchStrength;
+    meshDynamicScratch.touchMode = touchStrength > 0.002 ? meshTouchMode : 0;
+    meshDynamicScratch.earFoldBias = (currentPersona === 'hydrogen' && profileKey === 'thinking') ? 0.65 : 0.0;
+    meshDynamicScratch.tailSpeedMult = currentPersona === 'hydrogen' ? 1.80
       : currentPersona === 'helium' ? 1.65
         : currentPersona === 'neon' ? 0.78
           : currentPersona === 'carbon' ? 0.62
             : 1.0;
-    const earRateMult = currentPersona === 'hydrogen' ? 1.85
+    meshDynamicScratch.earRateMult = currentPersona === 'hydrogen' ? 1.85
       : currentPersona === 'helium' ? 1.65
         : currentPersona === 'neon' ? 0.76
           : currentPersona === 'carbon' ? 0.60
             : 1.0;
-    const headBobMult = tCfg.tier === 'turbo' ? 1.55 : (tCfg.tier === 'titan' ? 0.42 : 0.55);
-    return {
-      isCatgirl,
-      touchX: meshTouchX,
-      touchY: meshTouchY,
-      touchStrength,
-      touchMode: touchStrength > 0.002 ? meshTouchMode : 0,
-      earFoldBias,
-      tailSpeedMult,
-      earRateMult,
-      headBobMult,
-    };
+    meshDynamicScratch.headBobMult = tCfg.tier === 'turbo' ? 1.55 : (tCfg.tier === 'titan' ? 0.42 : 0.55);
+    return meshDynamicScratch;
   }
 
   function drawMeshFrame(
@@ -4464,8 +4531,12 @@ export function createPetWidget(
     const profile = MESH_PROFILES[profileKey] || MESH_PROFILES.idle;
     const dyn = buildMeshDynamic(profileKey);
     const damp = (totalCols >= 15 && dyn.touchStrength <= 0.001) ? 0.35 : 1.0;
-    const effProfile = damp < 1.0
-      ? {
+    let effProfile = profile;
+    if (damp < 1.0) {
+      const cacheKey = profileKey in MESH_PROFILES ? profileKey : 'idle';
+      let cached = dampedMeshProfileCache[cacheKey];
+      if (!cached) {
+        cached = {
           ...profile,
           breathAmp: profile.breathAmp * 0.30,
           swayAmp: 0.0,
@@ -4473,32 +4544,38 @@ export function createPetWidget(
           headBobAmp: 0.0,
           tailAmp: (profile.tailAmp ?? 0.014) * damp,
           earTwitchAmp: (profile.earTwitchAmp ?? 0.014) * damp,
-        }
-      : profile;
+        };
+        dampedMeshProfileCache[cacheKey] = cached;
+      }
+      effProfile = cached;
+    }
     const ok = meshRenderer.draw(img, frameIdx, totalCols, timeSec, effProfile, dyn);
     if (ok) {
-      petFlip.classList.remove('use-canvas');
-      petFlip.classList.add('use-webgl');
+      setRenderSurface('webgl');
       fpsRenderedFrames += 1;
     }
     return ok;
   }
 
   function disableCanvasLayer(): void {
-    lastCanvasDrawKey = '';
+    lastCanvasDrawImg = null;
+    lastCanvasDrawIdx = -2;
     meshRenderer.clear();
     if (petCtx) petCtx.clearRect(0, 0, petCanvas.width, petCanvas.height);
-    petFlip.classList.remove('use-canvas');
-    petFlip.classList.remove('use-webgl');
+    setRenderSurface('img');
   }
 
   function clearHandoffFxCanvases(): void {
     fxHandoffBack.classList.remove('active');
     fxHandoffFront.classList.remove('active');
-    fxHandoffBackCtx?.setTransform(1, 0, 0, 1, 0, 0);
-    fxHandoffBackCtx?.clearRect(0, 0, fxHandoffBack.width, fxHandoffBack.height);
-    fxHandoffFrontCtx?.setTransform(1, 0, 0, 1, 0, 0);
-    fxHandoffFrontCtx?.clearRect(0, 0, fxHandoffFront.width, fxHandoffFront.height);
+    if (fxHandoffBack.width !== 0 || fxHandoffBack.height !== 0) {
+      fxHandoffBack.width = 0;
+      fxHandoffBack.height = 0;
+    }
+    if (fxHandoffFront.width !== 0 || fxHandoffFront.height !== 0) {
+      fxHandoffFront.width = 0;
+      fxHandoffFront.height = 0;
+    }
   }
 
   function stopHandoffMorph(): void {
@@ -4512,7 +4589,8 @@ export function createPetWidget(
       handoffLoopTimer = null;
     }
     activeHandoffTarget = null;
-    lastCanvasDrawKey = '';
+    lastCanvasDrawImg = null;
+    lastCanvasDrawIdx = -2;
     petImgPrev.classList.remove('fading');
     clearHandoffFxCanvases();
     actor.classList.remove('is-spinning');
@@ -4551,7 +4629,8 @@ export function createPetWidget(
     }
     stage.classList.remove('persona-swap');
     petImgPrev.classList.remove('fading');
-    lastCanvasDrawKey = '';
+    lastCanvasDrawImg = null;
+    lastCanvasDrawIdx = -2;
     const effFromNonDaily = fromNonDaily ?? (currentFestival !== 'normal');
     const effToNonDaily = toNonDaily ?? (currentFestival !== 'normal');
     const effDur = durationMs ?? ((effFromNonDaily || effToNonDaily) ? HANDOFF_OUTFIT_DURATION_MS : HANDOFF_DURATION_MS);
@@ -4576,6 +4655,16 @@ export function createPetWidget(
       return;
     }
 
+    // Lazily allocate 544x408 handoff FX backing stores only while a handoff runs
+    if (fxHandoffBack.width !== 544 || fxHandoffBack.height !== 408) {
+      fxHandoffBack.width = 544;
+      fxHandoffBack.height = 408;
+    }
+    if (fxHandoffFront.width !== 544 || fxHandoffFront.height !== 408) {
+      fxHandoffFront.width = 544;
+      fxHandoffFront.height = 408;
+    }
+
     const HANDOFF_MODEL_WAIT_MAX_MS = 2200;
     const fxScale = 2;
     const fxCx = fxHandoffFront.width * 0.5;
@@ -4583,6 +4672,7 @@ export function createPetWidget(
     const t0 = performance.now();
     let effectiveStart = t0;
     let holdStartAt: number | null = null;
+    let fxCanvasesShown = false;
 
     const step = (now: number) => {
       if (handoffGen !== gen || paused || collapsed || document.hidden || !petCtx) {
@@ -4651,7 +4741,7 @@ export function createPetWidget(
       });
 
       if (fxHandoffBackCtx) {
-        fxHandoffBack.classList.add('active');
+        if (!fxCanvasesShown) fxHandoffBack.classList.add('active');
         fxHandoffBackCtx.setTransform(1, 0, 0, 1, 0, 0);
         fxHandoffBackCtx.clearRect(0, 0, fxHandoffBack.width, fxHandoffBack.height);
         drawHandoffParticleLayer(fxHandoffBackCtx, {
@@ -4666,7 +4756,7 @@ export function createPetWidget(
         });
       }
       if (fxHandoffFrontCtx) {
-        fxHandoffFront.classList.add('active');
+        if (!fxCanvasesShown) fxHandoffFront.classList.add('active');
         fxHandoffFrontCtx.setTransform(1, 0, 0, 1, 0, 0);
         fxHandoffFrontCtx.clearRect(0, 0, fxHandoffFront.width, fxHandoffFront.height);
         drawHandoffParticleLayer(fxHandoffFrontCtx, {
@@ -4681,9 +4771,9 @@ export function createPetWidget(
           weaveProgress: plan.weaveProgress,
         });
       }
+      fxCanvasesShown = true;
 
-      petFlip.classList.remove('use-webgl');
-      petFlip.classList.add('use-canvas');
+      setRenderSurface('canvas');
       petShadow.style.transform = '';
       petShadow.style.opacity = '';
       fpsRenderedFrames += 1;
@@ -4759,10 +4849,7 @@ export function createPetWidget(
       window.clearInterval(runTimer);
       runTimer = null;
     }
-    if (clipRaf !== null) {
-      cancelAnimationFrame(clipRaf);
-      clipRaf = null;
-    }
+    cancelClipSchedule();
     if (gaitRaf !== null) {
       cancelAnimationFrame(gaitRaf);
       gaitRaf = null;
@@ -4793,9 +4880,27 @@ export function createPetWidget(
     return 16; // ~60 FPS cap for active work states
   }
 
+  function scheduleNextClipTick(step: (now: number) => void, minInterval: number): void {
+    if (minInterval >= 50) {
+      clipRaf = null;
+      clipWakeFn = () => {
+        if (paused || collapsed || document.hidden || clipRaf !== null) return;
+        clipRaf = requestAnimationFrame(step);
+      };
+      clipSleepTimer = window.setTimeout(() => {
+        clipSleepTimer = null;
+        if (paused || collapsed || document.hidden) return;
+        clipRaf = requestAnimationFrame(step);
+      }, Math.max(12, Math.floor(minInterval - 8)));
+    } else {
+      clipWakeFn = null;
+      clipRaf = requestAnimationFrame(step);
+    }
+  }
+
   function startMeshPoseLoop(src: string, profileKey: string, blinkSrc?: string): void {
     if (runTimer !== null) { window.clearInterval(runTimer); runTimer = null; }
-    if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
+    cancelClipSchedule();
     if (!src) return;
     getCachedImage(src);
     if (blinkSrc && blinkSrc !== src) getCachedImage(blinkSrc);
@@ -4812,12 +4917,13 @@ export function createPetWidget(
 
     const step = (now: number) => {
       if (paused || collapsed || document.hidden) {
-        clipRaf = null;
+        cancelClipSchedule();
         return;
       }
       const minInterval = getAdaptiveFrameIntervalMs(profileKey, now);
       if (lastDrawTs > 0 && minInterval > 0 && (now - lastDrawTs) < minInterval) {
-        clipRaf = requestAnimationFrame(step);
+        const remaining = minInterval - (now - lastDrawTs);
+        scheduleNextClipTick(step, remaining >= 24 ? remaining : 0);
         return;
       }
       lastDrawTs = now;
@@ -4841,7 +4947,7 @@ export function createPetWidget(
       } else {
         setPetFrame(activeSrc, true);
       }
-      clipRaf = requestAnimationFrame(step);
+      scheduleNextClipTick(step, minInterval);
     };
     setRenderMode('webgl-60fps', 1);
     clipRaf = requestAnimationFrame(step);
@@ -4855,7 +4961,7 @@ export function createPetWidget(
     forceBase = false,
   ): void {
     if (runTimer !== null) { window.clearInterval(runTimer); runTimer = null; }
-    if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
+    cancelClipSchedule();
     petCanvas.style.transform = '';
     frames.forEach((f) => getCachedImage(f));
     const strip = actionKey ? getStripFor(currentPersona, actionKey, forceBase) : null;
@@ -4917,19 +5023,20 @@ export function createPetWidget(
 
     const step = (now: number) => {
       if (paused || collapsed || document.hidden) {
-        clipRaf = null;
+        cancelClipSchedule();
         return;
       }
       const minInterval = getAdaptiveFrameIntervalMs(actionKey || profileKey, now);
       if (lastDrawTs > 0 && minInterval > 0 && (now - lastDrawTs) < minInterval) {
-        clipRaf = requestAnimationFrame(step);
+        const remaining = minInterval - (now - lastDrawTs);
+        scheduleNextClipTick(step, remaining >= 24 ? remaining : 0);
         return;
       }
       lastDrawTs = now;
       const elapsed = now - startTs;
       const timeSec = elapsed / 1000;
       if (strip && strip.ready && !strip.failed) {
-        const keys = crispKeyframesForCols(strip.cols);
+        const keys = getCachedCrispKeyframes(strip.cols);
         let celIdx: number;
         if (keys.length >= 15) {
           const phase = (elapsed % strip18Ms) / strip18Ms;
@@ -4976,7 +5083,7 @@ export function createPetWidget(
           setRenderMode('img', 0);
         }
       }
-      clipRaf = requestAnimationFrame(step);
+      scheduleNextClipTick(step, minInterval);
     };
     clipRaf = requestAnimationFrame(step);
   }
@@ -4989,7 +5096,7 @@ export function createPetWidget(
   // or animates a single crisp festival celebratory pose along a springy parabola when no 18f celebrate strip exists.
   function startCelebrateJump(cheerFrame: string, jumpFrame: string): void {
     if (gaitRaf !== null) { cancelAnimationFrame(gaitRaf); gaitRaf = null; }
-    if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
+    cancelClipSchedule();
     if (runTimer !== null) { window.clearInterval(runTimer); runTimer = null; }
     const celStrip = getStripFor(currentPersona, 'celebrate');
     getCachedImage(cheerFrame);
@@ -5012,10 +5119,10 @@ export function createPetWidget(
       }
       const elapsed = now - startTs;
       const hasReady18 = Boolean(
-        celStrip && celStrip.ready && !celStrip.failed && crispKeyframesForCols(celStrip.cols).length >= 12
+        celStrip && celStrip.ready && !celStrip.failed && getCachedCrispKeyframes(celStrip.cols).length >= 12
       );
       if (hasReady18 && celStrip) {
-        const cKeys = crispKeyframesForCols(celStrip.cols);
+        const cKeys = getCachedCrispKeyframes(celStrip.cols);
         const sp = (elapsed % stripCycleMs) / stripCycleMs;
         const cIdx = cKeys[Math.floor(sp * cKeys.length) % cKeys.length];
         if (drawMeshFrame(celStrip.img, cIdx, celStrip.cols, elapsed / 1000, 'celebrate')) {
@@ -5089,7 +5196,7 @@ export function createPetWidget(
   // Smooth 60fps chakra-pulse summoning loop for non-daily outfits (ZERO 2-frame hard-cutting!)
   function startSummonPulse(sealSrc: string): void {
     if (gaitRaf !== null) { cancelAnimationFrame(gaitRaf); gaitRaf = null; }
-    if (clipRaf !== null) { cancelAnimationFrame(clipRaf); clipRaf = null; }
+    cancelClipSchedule();
     if (runTimer !== null) { window.clearInterval(runTimer); runTimer = null; }
     if (!sealSrc) return;
     getCachedImage(sealSrc);
@@ -5216,7 +5323,7 @@ export function createPetWidget(
         gaitX = skidStartX + skidOldDir * skidDist * slideFrac;
         if (runStrip && runStrip.ready && !runStrip.failed) {
           if (drawMeshFrame(runStrip.img, 0, runStrip.cols, timeSec, 'run')) {
-            setRenderMode('webgl-60fps', crispKeyframesForCols(runStrip.cols).length);
+            setRenderMode('webgl-60fps', getCachedCrispKeyframes(runStrip.cols).length);
           } else {
             drawCanvasStripCel(runStrip, 0, false);
           }
@@ -5251,7 +5358,7 @@ export function createPetWidget(
         const p = Math.min(1, (now - pivotStartAt) / PIVOT_MS);
         if (idleStrip && idleStrip.ready && !idleStrip.failed) {
           if (drawMeshFrame(idleStrip.img, 0, idleStrip.cols, timeSec, 'idle')) {
-            setRenderMode('webgl-60fps', crispKeyframesForCols(idleStrip.cols).length);
+            setRenderMode('webgl-60fps', getCachedCrispKeyframes(idleStrip.cols).length);
           } else {
             drawCanvasStripCel(idleStrip, 0, false);
           }
@@ -5305,7 +5412,7 @@ export function createPetWidget(
           if (gaitPhase >= Math.PI * 2) gaitPhase -= Math.PI * 2;
           const normPhase = gaitPhase / (Math.PI * 2);
           if (runStrip && runStrip.ready && !runStrip.failed) {
-            const keys = crispKeyframesForCols(runStrip.cols);
+            const keys = getCachedCrispKeyframes(runStrip.cols);
             const cIdx = keys[Math.floor(normPhase * keys.length) % keys.length];
             if (drawMeshFrame(runStrip.img, cIdx, runStrip.cols, timeSec, 'run')) {
               setRenderMode('webgl-60fps', keys.length);
@@ -5629,6 +5736,7 @@ export function createPetWidget(
   }
 
   let lastBubbleHeight = 0;
+  let lastBubbleRenderSig = '';
   function syncBubbleHeight(forceNotify = false): void {
     const h = stage.classList.contains('has-bubble') ? Math.ceil(bubbleEl.offsetHeight) : 0;
     const changed = h !== lastBubbleHeight;
@@ -5639,42 +5747,40 @@ export function createPetWidget(
 
   function applyBubble(mood: PetMood): void {
     const now = Date.now();
+    let isVis = false;
+    let text = '';
+    let isWarn = false;
+    let isGold = false;
+
     if (interactBubbleText && now < interactBubbleUntil) {
-      if (!showBubble) {
-        const prev = stage.classList.contains('has-bubble');
-        bubbleEl.classList.remove('visible');
-        stage.classList.remove('has-bubble');
-        syncBubbleHeight(prev);
-        return;
+      if (showBubble) {
+        isVis = true;
+        text = interactBubbleText;
+        isGold = true;
       }
-      bubbleEl.textContent = interactBubbleText;
-      bubbleEl.classList.add('visible');
-      bubbleEl.classList.remove('warn');
-      bubbleEl.classList.add('gold');
-      const prev = stage.classList.contains('has-bubble');
-      stage.classList.add('has-bubble');
-      syncBubbleHeight(!prev);
-      return;
+    } else if (showBubble) {
+      const raw = lastCustomBaseBubble;
+      text = raw ? formatBubbleForPersona(raw, mood) : '';
+      isVis = Boolean(text && (lastPreviewMode || ACTIVE_BUBBLE_MOODS.has(mood)));
+      if (isVis) {
+        isWarn = mood === 'error' || mood === 'quota_warn';
+        isGold = mood === 'celebrate' || mood === 'happy' || mood === 'running' || mood === 'goal';
+      }
     }
-    if (!showBubble) {
-      const prev = stage.classList.contains('has-bubble');
-      bubbleEl.classList.remove('visible');
-      stage.classList.remove('has-bubble');
-      syncBubbleHeight(prev);
-      return;
-    }
-    const raw = lastCustomBaseBubble;
-    const text = raw ? formatBubbleForPersona(raw, mood) : '';
-    const isVis = Boolean(text && (lastPreviewMode || ACTIVE_BUBBLE_MOODS.has(mood)));
+
+    const sig = isVis ? `1|${isWarn ? 1 : 0}|${isGold ? 1 : 0}|${text}` : '0';
+    if (sig === lastBubbleRenderSig) return;
+    lastBubbleRenderSig = sig;
+
+    const prev = stage.classList.contains('has-bubble');
     if (isVis) {
       bubbleEl.textContent = text;
       bubbleEl.classList.add('visible');
-      bubbleEl.classList.toggle('warn', mood === 'error' || mood === 'quota_warn');
-      bubbleEl.classList.toggle('gold', mood === 'celebrate' || mood === 'happy' || mood === 'running' || mood === 'goal');
+      bubbleEl.classList.toggle('warn', isWarn);
+      bubbleEl.classList.toggle('gold', isGold);
     } else {
       bubbleEl.classList.remove('visible');
     }
-    const prev = stage.classList.contains('has-bubble');
     stage.classList.toggle('has-bubble', isVis);
     syncBubbleHeight(prev !== isVis);
   }
@@ -5898,10 +6004,15 @@ export function createPetWidget(
     hcTopPinBtn.style.opacity = alwaysOnTop ? '1' : '0.68';
   }
 
+  let lastAffSig = '';
   function renderAffectionUi(): void {
+    const themeMode = stage.dataset.theme || '';
+    const sig = `${localAffection}|${currentLang}|${themeMode}`;
+    if (sig === lastAffSig) return;
+    lastAffSig = sig;
     const info = getBondInfo(localAffection, currentLang);
     hcAffLv.textContent = `${info.icon} Lv.${info.level} · ${info.title}`;
-    hcAffLv.style.color = stage.dataset.theme === 'light' ? '' : info.accent;
+    hcAffLv.style.color = themeMode === 'light' ? '' : info.accent;
     hcAffFill.style.width = `${info.progressPct}%`;
     hcAffStats.textContent = info.isMax ? 'MAX' : `${info.affection}`;
     hcAffection.title = bondTooltip(info, currentLang);
@@ -5925,8 +6036,8 @@ export function createPetWidget(
     window.setTimeout(() => opts?.onLayoutChange?.(), 310);
   }
 
-  hoverCard.addEventListener('transitionend', () => opts?.onLayoutChange?.());
-  buddyWheel.addEventListener('transitionend', () => opts?.onLayoutChange?.());
+  hoverCard.addEventListener('transitionend', (e) => { if (e.target === hoverCard) opts?.onLayoutChange?.(); });
+  buddyWheel.addEventListener('transitionend', (e) => { if (e.target === buddyWheel) opts?.onLayoutChange?.(); });
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -6008,6 +6119,14 @@ export function createPetWidget(
     const pMap = PERSONA_I18N[currentLang];
     const fMap = FESTIVAL_I18N[currentLang];
 
+    lastPersonaUiSig = '';
+    lastBubbleRenderSig = '';
+    lastAffSig = '';
+    lastCacheUiSig = '';
+    lastCtxUiSig = '';
+    lastGroupsSig = '';
+    lastCloneSig = '';
+
     hcLangBtn.textContent = ui.langBtnLabel;
     hcLangBtn.title = ui.langBtnTitle;
     hcRefreshBtn.title = ui.refreshTitle;
@@ -6020,14 +6139,14 @@ export function createPetWidget(
     hcCacheLabel.textContent = ui.cacheLabel;
     hcSwAuto.textContent = ui.autoBtn;
     hcSwAuto.title = ui.autoModelTitle;
-    hcSwList.querySelectorAll<HTMLButtonElement>('.sw-dot').forEach((btn) => {
+    hcSwDots.forEach((btn) => {
       const pid = btn.dataset.pid as PersonaId;
       if (pid && pMap[pid]) {
         btn.title = `${ui.previewPrefix}${pMap[pid].name} (${pMap[pid].role})`;
       }
     });
     hcWbLbl.textContent = ui.wardrobeLabel;
-    hcWbList.querySelectorAll<HTMLButtonElement>('.wb-btn').forEach((btn) => {
+    hcWbBtns.forEach((btn) => {
       const om = (btn.dataset.om || 'auto') as OutfitMode;
       if (om === 'auto') {
         btn.textContent = ui.autoBtn;
@@ -7068,7 +7187,9 @@ export function createPetWidget(
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D | null;
     every: number;
-    lastDrawKey: string;
+    lastDrawImg: HTMLImageElement | null;
+    lastDrawIdx: number;
+    canvasActive: boolean;
   }
   const activeCloneAnim = new Map<string, CloneAnimEntry>();
   const pendingSpawnQueue: SubagentClone[] = [];
@@ -7119,7 +7240,7 @@ export function createPetWidget(
       activeCloneAnim.forEach((info) => {
         const strip = info.stripAction ? getStripFor(info.pid, info.stripAction, forceBaseClone) : null;
         if (strip && strip.ready && !strip.failed && info.ctx) {
-          const keys = crispKeyframesForCols(strip.cols);
+          const keys = getCachedCrispKeyframes(strip.cols);
           const tierScale = PERSONA_SPEED_SCALE[info.pid] ?? 1.0;
           const effScale = (info.stripAction === 'idle' || info.stripAction === 'sleepy' || info.stripAction === 'think')
             ? Math.min(1.25, Math.max(0.88, tierScale))
@@ -7136,11 +7257,14 @@ export function createPetWidget(
           const cycMs = Math.round(baseMs * effScale);
           const phase = (elapsed % cycMs) / cycMs;
           const idx = keys[Math.floor(phase * keys.length) % keys.length];
-          const drawKey = `${strip.img.src}#${idx}`;
-          info.canvas.classList.add('active');
-          info.img.style.opacity = '0';
-          if (drawKey !== info.lastDrawKey) {
-            info.lastDrawKey = drawKey;
+          if (!info.canvasActive) {
+            info.canvasActive = true;
+            info.canvas.classList.add('active');
+            info.img.style.opacity = '0';
+          }
+          if (strip.img !== info.lastDrawImg || idx !== info.lastDrawIdx) {
+            info.lastDrawImg = strip.img;
+            info.lastDrawIdx = idx;
             const sw = strip.img.naturalWidth / strip.cols;
             const sh = strip.img.naturalHeight;
             info.ctx.clearRect(0, 0, info.canvas.width, info.canvas.height);
@@ -7149,8 +7273,11 @@ export function createPetWidget(
             info.ctx.drawImage(strip.img, idx * sw, 0, sw, sh, 0, 0, info.canvas.width, info.canvas.height);
           }
         } else {
-          info.canvas.classList.remove('active');
-          info.img.style.opacity = '';
+          if (info.canvasActive) {
+            info.canvasActive = false;
+            info.canvas.classList.remove('active');
+            info.img.style.opacity = '';
+          }
           if (info.state === 'exploring' && info.frames.length > 2) {
             const scaled = Math.max(1, info.every * 2);
             if (cloneTick % scaled === 0) {
@@ -7238,6 +7365,7 @@ export function createPetWidget(
   function materializeCloneNode(c: SubagentClone, totalHint: number): void {
     const cid = c.conversationId;
     if (activeCloneDom.has(cid)) return;
+    lastCloneSig = '';
     const pid = (c.personaId in PERSONA_META ? c.personaId : 'neon') as PersonaId;
     const meta = PERSONA_META[pid];
     const frames = cloneFramesFor(pid, c.state);
@@ -7256,7 +7384,10 @@ export function createPetWidget(
     if (stripAction) getStripFor(pid, stripAction, currentFestival === 'commander' && currentOutfitMode === 'auto');
     petClones.appendChild(el);
     activeCloneDom.set(cid, el);
-    activeCloneAnim.set(cid, { pid, state: c.state, stripAction, frames, img: imgEl, canvas: cvEl, ctx: cvCtx, every: cloneEveryFor(pid, c.state), lastDrawKey: '' });
+    activeCloneAnim.set(cid, {
+      pid, state: c.state, stripAction, frames, img: imgEl, canvas: cvEl, ctx: cvCtx,
+      every: cloneEveryFor(pid, c.state), lastDrawImg: null, lastDrawIdx: -1, canvasActive: false,
+    });
     syncCloneTicker();
     spawnSmokeBurst(el, 'poof-in');
     window.setTimeout(() => el.classList.remove('entering'), 460);
@@ -7267,6 +7398,7 @@ export function createPetWidget(
   function removeCloneNodeWithSmoke(cid: string, totalHint: number): void {
     const el = activeCloneDom.get(cid);
     if (!el) return;
+    lastCloneSig = '';
     activeCloneDom.delete(cid);
     activeCloneAnim.delete(cid);
     syncCloneTicker();
@@ -7286,6 +7418,15 @@ export function createPetWidget(
 
   function syncClonesWithSummonChoreo(list: SubagentClone[], totalCount: number, silentImmediate = false): void {
     const capped = list.slice(0, 8);
+    let cloneSig = `${totalCount}|${currentPersona}|${currentFestival}|${currentOutfitMode}|${currentLang}|${capped.length}`;
+    for (let i = 0; i < capped.length; i++) {
+      const c = capped[i];
+      cloneSig += `|${c.conversationId}:${c.personaId}:${c.state}`;
+    }
+    if (!silentImmediate && pendingSpawnQueue.length === 0 && activeCloneDom.size === capped.length && cloneSig === lastCloneSig) {
+      return;
+    }
+    lastCloneSig = cloneSig;
     const nextIds = new Set(capped.map((c) => c.conversationId));
 
     // 1. Departures vanish (immediately on conversation switch, else in a ninja smoke cloud "嘭!")
@@ -7330,6 +7471,7 @@ export function createPetWidget(
           if (!prevAnim || prevAnim.state !== c.state || prevAnim.frames[0] !== frames[0]) {
             img.src = frames[0];
           }
+          const sameAnim = Boolean(prevAnim && prevAnim.pid === pid && prevAnim.stripAction === stripAction);
           activeCloneAnim.set(c.conversationId, {
             pid,
             state: c.state,
@@ -7339,7 +7481,9 @@ export function createPetWidget(
             canvas: cvEl,
             ctx: cvCtx,
             every: cloneEveryFor(pid, c.state),
-            lastDrawKey: prevAnim && prevAnim.pid === pid && prevAnim.stripAction === stripAction ? prevAnim.lastDrawKey : '',
+            lastDrawImg: sameAnim ? prevAnim!.lastDrawImg : null,
+            lastDrawIdx: sameAnim ? prevAnim!.lastDrawIdx : -1,
+            canvasActive: prevAnim ? prevAnim.canvasActive : false,
           });
         }
         if (existing.dataset.state !== c.state || existing.dataset.pid !== pid) {
@@ -7510,10 +7654,26 @@ export function createPetWidget(
     stage.classList.toggle('cache-hover-card', zone === 'card');
   }
 
+  let lastCacheUiSig = '';
+  let lastCtxUiSig = '';
+  let lastGroupsSig = '';
+
   function renderCacheUi(snap: TelemetrySnapshot): void {
     const ui = UI_STRINGS[currentLang];
     const cache = snap.context?.cache;
     const avail = Boolean(cache?.available);
+    let cacheSig = `${currentLang}|${avail ? 1 : 0}`;
+    const byModel = avail && cache && Array.isArray(cache.byModel) ? cache.byModel : [];
+    if (avail && cache) {
+      cacheSig += `|${cache.turnCount}|${cache.sessionCacheReadTokens}|${cache.sessionTotalInputTokens}|${cache.latestAvailable ? 1 : 0}|${cache.latestCacheReadTokens}|${cache.latestTotalInputTokens}|${cache.subagentCount || 0}`;
+      for (let i = 0; i < byModel.length; i++) {
+        const m = byModel[i];
+        cacheSig += `|${m.model}:${m.turnCount}:${m.sessionCacheReadTokens}:${m.sessionTotalInputTokens}:${Math.round(m.latestHitPercent)}`;
+      }
+    }
+    if (cacheSig === lastCacheUiSig) return;
+    lastCacheUiSig = cacheSig;
+
     const health = resolveCacheHealth(cache);
     const sessPct = avail ? Math.max(0, Math.min(100, Math.round(cache!.sessionHitPercent))) : 0;
     const lastAvail = Boolean(avail && cache!.latestAvailable);
@@ -7565,7 +7725,6 @@ export function createPetWidget(
     hcCacheBar.style.background = barColor;
     hcCacheTick.style.left = `${lastPct}%`;
     hcCacheTick.className = 'hc-bar-tick' + (lastAvail ? ' show' : '') + (lastMiss ? ' low' : lastWarn ? ' warn' : '');
-    const byModel = Array.isArray(cache.byModel) ? cache.byModel : [];
     if (byModel.length > 0) {
       hcCacheModels.innerHTML = byModel.map((m) => {
         const mpct = Math.max(0, Math.min(100, Math.round(m.sessionHitPercent)));
@@ -7591,13 +7750,18 @@ export function createPetWidget(
     const ui = UI_STRINGS[currentLang];
     const ctx = snap.context;
     const ctxRatio = ctx?.available ? Math.max(0, Math.min(1, ctx.usedRatio)) : 0;
-    const ctxHex = ctxRatio >= 0.9 ? '#F472B6' : ctxRatio >= 0.75 ? '#F6C177' : '#8B7CFF';
+    const ctxPctInt = Math.round(ctxRatio * 100);
     const ctxModelName = snap.modelShort || (snap.quota?.groupName ? shortGroupTitle(snap.quota.groupName) : '');
-    hcCtxModel.textContent = ctxModelName ? `· ${ctxModelName}` : '';
-    hcCtxVal.textContent = ctx?.available ? `${fmtTokens(ctx.usedTokens)} / ${fmtTokens(ctx.limitTokens)}` : ui.noData;
-    hcCtxPct.textContent = ctx?.available ? `${Math.round(ctxRatio * 100)}%` : '--';
-    hcCtxBar.style.width = `${Math.round(ctxRatio * 100)}%`;
-    hcCtxBar.style.background = ctxHex;
+    const ctxSig = `${currentLang}|${ctx?.available ? 1 : 0}|${ctx?.usedTokens || 0}|${ctx?.limitTokens || 0}|${ctxPctInt}|${ctxModelName}`;
+    if (ctxSig !== lastCtxUiSig) {
+      lastCtxUiSig = ctxSig;
+      const ctxHex = ctxRatio >= 0.9 ? '#F472B6' : ctxRatio >= 0.75 ? '#F6C177' : '#8B7CFF';
+      hcCtxModel.textContent = ctxModelName ? `· ${ctxModelName}` : '';
+      hcCtxVal.textContent = ctx?.available ? `${fmtTokens(ctx.usedTokens)} / ${fmtTokens(ctx.limitTokens)}` : ui.noData;
+      hcCtxPct.textContent = ctx?.available ? `${ctxPctInt}%` : '--';
+      hcCtxBar.style.width = `${ctxPctInt}%`;
+      hcCtxBar.style.background = ctxHex;
+    }
     renderCacheUi(snap);
 
     const rawGroups = snap.quota?.allGroups && snap.quota.allGroups.length > 0
@@ -7605,39 +7769,55 @@ export function createPetWidget(
       : (snap.quota?.available
           ? [{ name: snap.quota.groupName || 'Quota', buckets: { '5h': snap.quota.fiveHour, weekly: snap.quota.weekly } }]
           : []);
-    if (rawGroups.length === 0) {
-      hcGroups.innerHTML = `<div class="hc-g-row"><span class="g-lbl">--</span><span class="g-pct">--</span><span class="g-rst">${escHtml(ui.noQuotaData)}</span></div>`;
-    } else {
-      hcGroups.innerHTML = rawGroups
-        .map((g) => {
-          const isCur = g.name === snap.quota?.groupName;
-          const b5 = g.buckets?.['5h'];
-          const bw = g.buckets?.weekly;
-          const b5Pct = b5?.available ? `${b5.remainingPercent}%` : '--';
-          const b5Low = Boolean(b5?.available && b5.remainingFraction < 0.25);
-          const bwPct = bw?.available ? `${bw.remainingPercent}%` : '--';
-          const bwLow = Boolean(bw?.available && bw.remainingPercent <= 10);
-          return `<div class="hc-group-box${isCur ? ' active-group' : ''}">
-            <div class="hc-g-head">
-              <span><i class="hc-g-dot" style="background:${groupDotColor(g.name)}"></i>${escHtml(shortGroupTitle(g.name))}</span>
-              <span class="hc-sub">${isCur ? escHtml(ui.activeTag) : ''}</span>
-            </div>
-            <div class="hc-g-row">
-              <span class="g-lbl">5h</span>
-              <span class="g-pct${b5Low ? ' low' : ''}">${b5Pct}</span>
-              <span class="g-rst" data-reset-iso="${escHtml(b5?.resetTime || '')}" data-reset-fallback="${escHtml(b5?.resetText || '')}">--</span>
-            </div>
-            <div class="hc-g-row">
-              <span class="g-lbl">${escHtml(ui.wkShort)}</span>
-              <span class="g-pct${bwLow ? ' low' : ''}">${bwPct}</span>
-              <span class="g-rst" data-reset-iso="${escHtml(bw?.resetTime || '')}" data-reset-fallback="${escHtml(bw?.resetText || '')}">--</span>
-            </div>
-          </div>`;
-        })
-        .join('');
+    let groupsSig = `${currentLang}|${snap.quota?.groupName || ''}|${rawGroups.length}`;
+    for (let i = 0; i < rawGroups.length; i++) {
+      const g = rawGroups[i];
+      const b5 = g.buckets?.['5h'];
+      const bw = g.buckets?.weekly;
+      groupsSig += `|${g.name}:${b5?.available ? b5.remainingPercent : -1}:${b5?.resetTime || ''}:${b5?.resetText || ''}:${bw?.available ? bw.remainingPercent : -1}:${bw?.resetTime || ''}:${bw?.resetText || ''}`;
     }
-    updateCountdowns();
+    let groupsChanged = false;
+    if (groupsSig !== lastGroupsSig) {
+      lastGroupsSig = groupsSig;
+      groupsChanged = true;
+      if (rawGroups.length === 0) {
+        hcGroups.innerHTML = `<div class="hc-g-row"><span class="g-lbl">--</span><span class="g-pct">--</span><span class="g-rst">${escHtml(ui.noQuotaData)}</span></div>`;
+      } else {
+        hcGroups.innerHTML = rawGroups
+          .map((g) => {
+            const isCur = g.name === snap.quota?.groupName;
+            const b5 = g.buckets?.['5h'];
+            const bw = g.buckets?.weekly;
+            const b5Pct = b5?.available ? `${b5.remainingPercent}%` : '--';
+            const b5Low = Boolean(b5?.available && b5.remainingFraction < 0.25);
+            const bwPct = bw?.available ? `${bw.remainingPercent}%` : '--';
+            const bwLow = Boolean(bw?.available && bw.remainingPercent <= 10);
+            return `<div class="hc-group-box${isCur ? ' active-group' : ''}">
+              <div class="hc-g-head">
+                <span><i class="hc-g-dot" style="background:${groupDotColor(g.name)}"></i>${escHtml(shortGroupTitle(g.name))}</span>
+                <span class="hc-sub">${isCur ? escHtml(ui.activeTag) : ''}</span>
+              </div>
+              <div class="hc-g-row">
+                <span class="g-lbl">5h</span>
+                <span class="g-pct${b5Low ? ' low' : ''}">${b5Pct}</span>
+                <span class="g-rst" data-reset-iso="${escHtml(b5?.resetTime || '')}" data-reset-fallback="${escHtml(b5?.resetText || '')}">--</span>
+              </div>
+              <div class="hc-g-row">
+                <span class="g-lbl">${escHtml(ui.wkShort)}</span>
+                <span class="g-pct${bwLow ? ' low' : ''}">${bwPct}</span>
+                <span class="g-rst" data-reset-iso="${escHtml(bw?.resetTime || '')}" data-reset-fallback="${escHtml(bw?.resetText || '')}">--</span>
+              </div>
+            </div>`;
+          })
+          .join('');
+      }
+    }
+    if (groupsChanged || cardOpen) updateCountdowns();
   }
+
+  let lastPerchAuraSig = '';
+  let lastPerchQuotaSig = '';
+  let lastHcSourceText = '';
 
   function update(snap: TelemetrySnapshot, previewMood?: PetMood | null, overrideBubble?: string | null): void {
     lastSnap = snap;
@@ -7821,41 +8001,42 @@ export function createPetWidget(
       scheduleSettleAfter(snap, lastMood as PetMood);
     }
 
-    // Context top aura bar + active session context
+    // Context top aura bar (hcCtx* detail rows are updated inside renderGroupsFromSnap)
     const ctx = snap.context;
     const ctxRatio = ctx?.available ? Math.max(0, Math.min(1, ctx.usedRatio)) : 0;
+    const ctxPctInt = Math.round(ctxRatio * 100);
     const ctxColor = ctxRatio >= 0.9 ? '#F472B6' : ctxRatio >= 0.75 ? '#F6C177' : 'linear-gradient(90deg, #8B7CFF, #60A5FA)';
-    const ctxHex = ctxRatio >= 0.9 ? '#F472B6' : ctxRatio >= 0.75 ? '#F6C177' : '#8B7CFF';
-    ctxAuraFill.style.width = `${Math.round(ctxRatio * 100)}%`;
-    ctxAuraFill.style.background = ctxColor;
-    const ctxModelName = snap.modelShort || (snap.quota?.groupName ? shortGroupTitle(snap.quota.groupName) : '');
-    hcCtxModel.textContent = ctxModelName ? `· ${ctxModelName}` : '';
-    hcCtxVal.textContent = ctx?.available ? `${fmtTokens(ctx.usedTokens)} / ${fmtTokens(ctx.limitTokens)}` : UI_STRINGS[currentLang].noData;
-    hcCtxPct.textContent = ctx?.available ? `${Math.round(ctxRatio * 100)}%` : '--';
-    hcCtxBar.style.width = `${Math.round(ctxRatio * 100)}%`;
-    hcCtxBar.style.background = ctxHex;
+    const auraSig = `${ctxPctInt}|${ctxColor}`;
+    if (auraSig !== lastPerchAuraSig) {
+      lastPerchAuraSig = auraSig;
+      ctxAuraFill.style.width = `${ctxPctInt}%`;
+      ctxAuraFill.style.background = ctxColor;
+    }
 
-    // 5-hour quota cell on Frosted Starlight Perch (active/pinned session's group)
+    // 5-hour & weekly quota cells on Frosted Starlight Perch
     const five = snap.quota?.fiveHour;
     const fiveAvail = Boolean(five?.available);
     const fivePct = fiveAvail ? five.remainingPercent : 0;
     const low5h = fiveAvail && five.remainingFraction < 0.25;
-    num5h.textContent = fiveAvail ? `${fivePct}%` : '--';
-    num5h.classList.toggle('low', low5h);
-    dot5h.className = 'q-dot ' + (low5h ? 'low' : 'gold');
-    bar5h.style.width = `${fivePct}%`;
-    bar5h.style.background = low5h ? '#FB7185' : '#F6C177';
-
-    // Weekly quota cell on Frosted Starlight Perch
     const wk = snap.quota?.weekly;
     const wkAvail = Boolean(wk?.available);
     const wkPct = wkAvail ? wk.remainingPercent : 0;
     const lowWk = wkAvail && wkPct <= 10;
-    numWk.textContent = wkAvail ? `${wkPct}%` : '--';
-    numWk.classList.toggle('low', lowWk);
-    dotWk.className = 'q-dot ' + (lowWk ? 'low' : 'blue');
-    barWk.style.width = `${wkPct}%`;
-    barWk.style.background = lowWk ? '#FB7185' : 'linear-gradient(90deg, #60A5FA, #8B7CFF)';
+    const perchQuotaSig = `${fiveAvail ? 1 : 0}|${fivePct}|${low5h ? 1 : 0}|${wkAvail ? 1 : 0}|${wkPct}|${lowWk ? 1 : 0}`;
+    if (perchQuotaSig !== lastPerchQuotaSig) {
+      lastPerchQuotaSig = perchQuotaSig;
+      num5h.textContent = fiveAvail ? `${fivePct}%` : '--';
+      num5h.classList.toggle('low', low5h);
+      dot5h.className = 'q-dot ' + (low5h ? 'low' : 'gold');
+      bar5h.style.width = `${fivePct}%`;
+      bar5h.style.background = low5h ? '#FB7185' : '#F6C177';
+
+      numWk.textContent = wkAvail ? `${wkPct}%` : '--';
+      numWk.classList.toggle('low', lowWk);
+      dotWk.className = 'q-dot ' + (lowWk ? 'low' : 'blue');
+      barWk.style.width = `${wkPct}%`;
+      barWk.style.background = lowWk ? '#FB7185' : 'linear-gradient(90deg, #60A5FA, #8B7CFF)';
+    }
 
     renderGroupsFromSnap(snap);
 
@@ -7902,8 +8083,11 @@ export function createPetWidget(
     }
 
     orbDot.classList.toggle('show', low5h || lowWk || Boolean(snap.alerts?.contextHigh));
-    hcSource.textContent = `${ctx?.available ? 'transcript' : 'no-ctx'} · ${snap.quota?.available ? 'agy usage' : 'offline'}`;
-    updateCountdowns();
+    const nextSourceText = `${ctx?.available ? 'transcript' : 'no-ctx'} · ${snap.quota?.available ? 'agy usage' : 'offline'}`;
+    if (nextSourceText !== lastHcSourceText) {
+      lastHcSourceText = nextSourceText;
+      hcSource.textContent = nextSourceText;
+    }
   }
 
   let lastCardBelow = false;

@@ -19,10 +19,11 @@ import argparse
 import base64
 import io
 import json
+import os
 import re
 import subprocess
 import sys
-from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -124,96 +125,182 @@ def target_height_for_fallback(scope: str, persona: str, key: str) -> tuple[floa
     return TARGET_STANDING_H, "grounded"
 
 
+def _median_from_col_counts(col_counts: np.ndarray, x_offset: int) -> float:
+    """Exact median of integer X coordinates given per-column counts starting at x_offset."""
+    cs = np.cumsum(col_counts)
+    total = int(cs[-1])
+    mid = total >> 1
+    if total & 1:
+        return float(x_offset + int(np.searchsorted(cs, mid, side="right")))
+    a = int(np.searchsorted(cs, mid - 1, side="right"))
+    b = int(np.searchsorted(cs, mid, side="right"))
+    return float(x_offset) + 0.5 * (a + b)
+
+
 def largest_cc_bbox(alpha_mask: np.ndarray) -> tuple[int, int, int, int, float] | None:
     """Find bbox (y0, y1, x0, x1) and core-body weighted center X of the largest 8-CC."""
     h, w = alpha_mask.shape
     m = alpha_mask[::2, ::2]
+    if not m.any():
+        return None
     sh, sw = m.shape
-    vis = np.zeros((sh, sw), dtype=bool)
+
+    # Extract all horizontal runs in one vectorized pass (row-major sorted, alternating start/end)
+    padded_m = np.zeros((sh, sw + 2), dtype=bool)
+    padded_m[:, 1:-1] = m
+    ey, ex_all = np.nonzero(padded_m[:, 1:] != padded_m[:, :-1])
+    if len(ey) == 0:
+        return None
+    sy = ey[0::2]
+    sx = ex_all[0::2]
+    ex = ex_all[1::2]
+    n = len(sy)
+
+    sy_l = sy.tolist()
+    sx_l = sx.tolist()
+    ex_l = ex.tolist()
+    size = (ex - sx).tolist()
+    total_px = sum(size)
+    parent = list(range(n))
+
+    # Two-pointer 8-connected union-find across adjacent rows.
+    # Always attach the larger root index to the smaller root index so every
+    # component's root is its lexicographically first run (matches row-major BFS tie-breaking).
+    row_start = 0
+    prev_y = -2
+    prev_start = 0
+    prev_end = 0
+    while row_start < n:
+        cur_y = sy_l[row_start]
+        row_end = row_start + 1
+        while row_end < n and sy_l[row_end] == cur_y:
+            row_end += 1
+
+        if cur_y == prev_y + 1:
+            i = prev_start
+            j = row_start
+            while i < prev_end and j < row_end:
+                if ex_l[i] < sx_l[j]:
+                    i += 1
+                elif ex_l[j] < sx_l[i]:
+                    j += 1
+                else:
+                    ra = i
+                    while parent[ra] != ra:
+                        parent[ra] = parent[parent[ra]]
+                        ra = parent[ra]
+                    rb = j
+                    while parent[rb] != rb:
+                        parent[rb] = parent[parent[rb]]
+                        rb = parent[rb]
+                    if ra != rb:
+                        if ra < rb:
+                            parent[rb] = ra
+                            size[ra] += size[rb]
+                        else:
+                            parent[ra] = rb
+                            size[rb] += size[ra]
+                    if ex_l[i] < ex_l[j]:
+                        i += 1
+                    elif ex_l[j] < ex_l[i]:
+                        j += 1
+                    else:
+                        i += 1
+                        j += 1
+
+        prev_y = cur_y
+        prev_start = row_start
+        prev_end = row_end
+        row_start = row_end
+
     best_size = 0
-    best_label_pts: list[tuple[int, int]] | None = None
+    best_root = -1
+    for r in range(n):
+        if parent[r] == r and size[r] > best_size:
+            best_size = size[r]
+            best_root = r
 
-    ys, xs = np.where(m)
-    for y, x in zip(ys.tolist(), xs.tolist()):
-        if vis[y, x]:
-            continue
-        q = deque([(y, x)])
-        vis[y, x] = True
-        pts: list[tuple[int, int]] = []
-        while q:
-            cy, cx = q.popleft()
-            pts.append((cy, cx))
-            for dy in (-1, 0, 1):
-                ny = cy + dy
-                if ny < 0 or ny >= sh:
-                    continue
-                for dx in (-1, 0, 1):
-                    if dy == 0 and dx == 0:
-                        continue
-                    nx = cx + dx
-                    if 0 <= nx < sw and m[ny, nx] and not vis[ny, nx]:
-                        vis[ny, nx] = True
-                        q.append((ny, nx))
-        if len(pts) > best_size:
-            best_size = len(pts)
-            best_label_pts = pts
-
-    if not best_label_pts:
+    if best_size == 0:
         return None
 
-    # Build coarse mask of largest CC, upscale 2x, refine to exact full-res pixels
-    comp_coarse = np.zeros((sh, sw), dtype=bool)
-    py = np.fromiter((p[0] for p in best_label_pts), dtype=np.int32)
-    px = np.fromiter((p[1] for p in best_label_pts), dtype=np.int32)
-    comp_coarse[py, px] = True
+    # Build coarse mask of largest CC (fast-path when entire mask is one component)
+    if best_size == total_px:
+        comp_coarse = m
+    else:
+        comp_coarse = np.zeros((sh, sw), dtype=bool)
+        for k in range(n):
+            rk = k
+            while parent[rk] != rk:
+                rk = parent[rk]
+            if rk == best_root:
+                comp_coarse[sy_l[k], sx_l[k] : ex_l[k]] = True
 
-    comp_full = np.repeat(np.repeat(comp_coarse, 2, axis=0), 2, axis=1)
-    # Dilate by 1px to catch edge pixels on odd coordinates
-    padded = np.pad(comp_full, 1, mode="constant", constant_values=False)
-    dil = (
-        padded[1:-1, 1:-1]
-        | padded[:-2, 1:-1]
-        | padded[2:, 1:-1]
-        | padded[1:-1, :-2]
-        | padded[1:-1, 2:]
-    )
-    refined = alpha_mask & dil[:h, :w]
-    rys, rxs = np.where(refined)
-    if len(rys) == 0:
+    # Upscale 2x directly into 1px-padded buffer and apply 4-neighbor dilation to catch odd edge pixels
+    padded = np.zeros((sh * 2 + 2, sw * 2 + 2), dtype=bool)
+    padded[1:-1:2, 1:-1:2] = comp_coarse
+    padded[1:-1:2, 2:-1:2] = comp_coarse
+    padded[2:-1:2, 1:-1:2] = comp_coarse
+    padded[2:-1:2, 2:-1:2] = comp_coarse
+    dil = padded[1:-1, 1:-1].copy()
+    dil |= padded[:-2, 1:-1]
+    dil |= padded[2:, 1:-1]
+    dil |= padded[1:-1, :-2]
+    dil |= padded[1:-1, 2:]
+    refined = dil[:h, :w]
+    refined &= alpha_mask
+
+    row_any = refined.any(axis=1)
+    if not row_any.any():
+        py, px = np.nonzero(comp_coarse)
         rys, rxs = py * 2, px * 2
-    y0, y1 = int(rys.min()), int(rys.max())
-    x0, x1 = int(rxs.min()), int(rxs.max())
+        y0, y1 = int(rys.min()), int(rys.max())
+        x0, x1 = int(rxs.min()), int(rxs.max())
+        cut_y = y0 + max(1, int((y1 - y0 + 1) * 0.60))
+        core_xs = rxs[rys <= cut_y]
+        cx = float(np.median(core_xs)) if len(core_xs) > 0 else float(np.median(rxs))
+        return y0, y1, x0, x1, cx
 
-    # Character-core center X (weighted median X in top 60% of the CC = head + torso)
+    y0 = int(np.argmax(row_any))
+    y1 = h - 1 - int(np.argmax(row_any[::-1]))
+    sub_all = refined[y0 : y1 + 1]
+    col_any = sub_all.any(axis=0)
+    x0 = int(np.argmax(col_any))
+    x1 = w - 1 - int(np.argmax(col_any[::-1]))
+
+    # Character-core center X (exact weighted median X in top 60% of the CC = head + torso)
     cut_y = y0 + max(1, int((y1 - y0 + 1) * 0.60))
-    core_xs = rxs[rys <= cut_y]
-    cx = float(np.median(core_xs)) if len(core_xs) > 0 else float(np.median(rxs))
+    core_counts = refined[y0 : min(h, cut_y + 1), x0 : x1 + 1].sum(axis=0)
+    if int(core_counts.sum()) > 0:
+        cx = _median_from_col_counts(core_counts, x0)
+    else:
+        cx = _median_from_col_counts(sub_all[:, x0 : x1 + 1].sum(axis=0), x0)
     return y0, y1, x0, x1, cx
 
 
 def border_clipped_count(arr: np.ndarray, cols: int, thresh: int = 30) -> int:
     h = arr.shape[0]
-    alpha = arr[:, :, 3] > thresh
-    clipped = 0
-    for ci in range(cols):
-        cell = alpha[:, ci * h : (ci + 1) * h]
-        clipped += int(cell[0, :].sum() + cell[-1, :].sum() + cell[:, 0].sum() + cell[:, -1].sum())
-    return clipped
+    alpha = arr[:, : cols * h, 3] > thresh
+    cells = alpha.reshape(h, cols, h)
+    return int(
+        cells[0, :, :].sum()
+        + cells[-1, :, :].sum()
+        + cells[:, :, 0].sum()
+        + cells[:, :, -1].sum()
+    )
 
 
 def measure_strip(arr: np.ndarray, cols: int, action: str) -> dict[str, Any]:
     h = arr.shape[0]
     cc_hs, cc_bots, cc_tops, cc_cxs = [], [], [], []
-    cc_x0s, cc_x1s, raw_x0s, raw_x1s, raw_hs = [], [], [], [], []
+    cc_x0s, cc_x1s, raw_x0s, raw_x1s = [], [], [], []
+    mask_all = arr[:, : cols * h, 3] > 25
     for i in range(cols):
-        cell = arr[:, i * h : (i + 1) * h, :]
-        mask = cell[:, :, 3] > 25
-        ys, xs = np.where(mask)
-        if len(ys) == 0:
+        mask = mask_all[:, i * h : (i + 1) * h]
+        col_any = mask.any(axis=0)
+        if not col_any.any():
             continue
-        raw_x0s.append(int(xs.min()))
-        raw_x1s.append(int(xs.max()))
-        raw_hs.append(int(ys.max() - ys.min() + 1))
+        raw_x0s.append(int(np.argmax(col_any)))
+        raw_x1s.append(h - 1 - int(np.argmax(col_any[::-1])))
         bb = largest_cc_bbox(mask)
         if bb is not None:
             y0, y1, x0, x1, cx = bb
@@ -278,44 +365,37 @@ def resize_premultiplied(img: Image.Image, new_w: int, new_h: int) -> Image.Imag
     return Image.fromarray(np.rint(res).astype(np.uint8), mode="RGBA")
 
 
+_FEATHER_FADE = np.array([0.0, 0.30, 0.62, 0.85], dtype=np.float32)
+_FEATHER_FADE_REV = _FEATHER_FADE[::-1]
+
+
 def feather_border_alpha(cell: Image.Image) -> Image.Image:
     """Apply a smooth 4px border alpha fade ONLY on edges that actually have opaque pixels within 2px."""
-    arr = np.array(cell, copy=True)
-    alpha = arr[:, :, 3]
-    h, w = alpha.shape
-    fade = np.array([0.0, 0.30, 0.62, 0.85], dtype=np.float32)
-    changed = False
-
-    # Top edge
-    if np.any(alpha[:2, :] > 25):
-        for d, f in enumerate(fade):
-            arr[d, :, 3] = np.rint(arr[d, :, 3].astype(np.float32) * f).astype(np.uint8)
-        changed = True
-    # Bottom edge
-    if np.any(alpha[-2:, :] > 25):
-        for d, f in enumerate(fade):
-            arr[h - 1 - d, :, 3] = np.rint(arr[h - 1 - d, :, 3].astype(np.float32) * f).astype(np.uint8)
-        changed = True
-    # Left edge
-    if np.any(alpha[:, :2] > 25):
-        for d, f in enumerate(fade):
-            arr[:, d, 3] = np.rint(arr[:, d, 3].astype(np.float32) * f).astype(np.uint8)
-        changed = True
-    # Right edge
-    if np.any(alpha[:, -2:] > 25):
-        for d, f in enumerate(fade):
-            arr[:, w - 1 - d, 3] = np.rint(arr[:, w - 1 - d, 3].astype(np.float32) * f).astype(np.uint8)
-        changed = True
-
-    if not changed:
+    arr_ro = np.asarray(cell)
+    alpha_ro = arr_ro[:, :, 3]
+    need_top = bool(np.any(alpha_ro[:2, :] > 25))
+    need_bot = bool(np.any(alpha_ro[-2:, :] > 25))
+    need_left = bool(np.any(alpha_ro[:, :2] > 25))
+    need_right = bool(np.any(alpha_ro[:, -2:] > 25))
+    if not (need_top or need_bot or need_left or need_right):
         return cell
+
+    arr = arr_ro.copy()
+    h, w = alpha_ro.shape
+    if need_top:
+        arr[:4, :, 3] = np.rint(arr[:4, :, 3].astype(np.float32) * _FEATHER_FADE[:, None]).astype(np.uint8)
+    if need_bot:
+        arr[h - 4 :, :, 3] = np.rint(arr[h - 4 :, :, 3].astype(np.float32) * _FEATHER_FADE_REV[:, None]).astype(np.uint8)
+    if need_left:
+        arr[:, :4, 3] = np.rint(arr[:, :4, 3].astype(np.float32) * _FEATHER_FADE[None, :]).astype(np.uint8)
+    if need_right:
+        arr[:, w - 4 :, 3] = np.rint(arr[:, w - 4 :, 3].astype(np.float32) * _FEATHER_FADE_REV[None, :]).astype(np.uint8)
     return Image.fromarray(arr, mode="RGBA")
 
 
 def frame_laplacian_var(rgba_arr: np.ndarray) -> float:
-    bg = np.full((rgba_arr.shape[0], rgba_arr.shape[1], 3), 255.0, dtype=np.float32)
-    a = rgba_arr[:, :, 3:4].astype(np.float32) / 255.0
-    rgb = rgba_arr[:, :, :3].astype(np.float32) * a + bg * (1.0 - a)
+    a = rgba_arr[:, :, 3:4].astype(np.float32) * (1.0 / 255.0)
+    rgb = rgba_arr[:, :, :3].astype(np.float32) * a + 255.0 * (1.0 - a)
     gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
     lap = 4.0 * gray[1:-1, 1:-1] - gray[:-2, 1:-1] - gray[2:, 1:-1] - gray[1:-1, :-2] - gray[1:-1, 2:]
     return float(lap.var())
@@ -335,8 +415,9 @@ def transform_cell(cell: Image.Image, scale: float, dx: int, dy: int, apply_shar
         scaled = Image.merge("RGBA", (r, g, b, a))
 
     canvas = Image.new("RGBA", (CELL, CELL), (0, 0, 0, 0))
-    canvas.alpha_composite(scaled, (dx, dy)) if (0 <= dx and 0 <= dy and dx + nw <= CELL and dy + nh <= CELL) else None
-    if not (0 <= dx and 0 <= dy and dx + nw <= CELL and dy + nh <= CELL):
+    if 0 <= dx and 0 <= dy and dx + nw <= CELL and dy + nh <= CELL:
+        canvas.alpha_composite(scaled, (dx, dy))
+    else:
         # Crop overlapping region cleanly (handles negative dx/dy or overflow)
         sx0 = max(0, -dx)
         sy0 = max(0, -dy)
@@ -394,14 +475,73 @@ def parse_strip_rel(rel: str) -> tuple[str, str, str]:
     return parts[0], parts[1], parts[2][:-5]
 
 
-def maybe_load_old_strip(rel_from_repo: str, key: str, cur_im: Image.Image, cur_m: dict[str, Any], action: str) -> tuple[Image.Image, dict[str, Any], bool]:
+class _GitBatchReader:
+    """Single persistent `git cat-file --batch` reader to avoid 300+ `git show` subprocesses."""
+
+    def __init__(self, ref: str) -> None:
+        self._ref = ref
+        self._proc: subprocess.Popen[bytes] | None = None
+        probe = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=REPO_ROOT, capture_output=True)
+        if probe.returncode == 0:
+            self._proc = subprocess.Popen(
+                ["git", "cat-file", "--batch"],
+                cwd=REPO_ROOT,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+
+    def read_blob(self, rel_from_repo: str) -> bytes | None:
+        if self._proc is None or self._proc.stdin is None or self._proc.stdout is None:
+            return None
+        try:
+            self._proc.stdin.write(f"{self._ref}:{rel_from_repo}\n".encode("utf-8"))
+            self._proc.stdin.flush()
+            header = self._proc.stdout.readline()
+            if not header:
+                return None
+            parts = header.decode("utf-8", errors="replace").strip().split()
+            if len(parts) < 3 or parts[1] == "missing":
+                return None
+            size = int(parts[2])
+            data = self._proc.stdout.read(size)
+            self._proc.stdout.read(1)  # trailing newline
+            return data if len(data) == size else None
+        except Exception:
+            return None
+
+    def close(self) -> None:
+        if self._proc is not None:
+            try:
+                if self._proc.stdin:
+                    self._proc.stdin.close()
+                self._proc.wait(timeout=3)
+            except Exception:
+                self._proc.kill()
+            self._proc = None
+
+
+def maybe_load_old_strip(
+    rel_from_repo: str,
+    key: str,
+    cur_im: Image.Image,
+    cur_m: dict[str, Any],
+    action: str,
+    git_reader: _GitBatchReader | None = None,
+) -> tuple[Image.Image, dict[str, Any], bool]:
     if key in REDRAWN_IN_3C or action in ("run", "spin"):
         return cur_im, cur_m, False
-    p = subprocess.run(["git", "show", f"{_OLD_REF}:{rel_from_repo}"], capture_output=True)
-    if p.returncode != 0:
-        return cur_im, cur_m, False
+    if git_reader is not None:
+        raw = git_reader.read_blob(rel_from_repo)
+        if raw is None:
+            return cur_im, cur_m, False
+    else:
+        p = subprocess.run(["git", "show", f"{_OLD_REF}:{rel_from_repo}"], capture_output=True)
+        if p.returncode != 0:
+            return cur_im, cur_m, False
+        raw = p.stdout
     try:
-        old_im = Image.open(io.BytesIO(p.stdout)).convert("RGBA")
+        old_im = Image.open(io.BytesIO(raw)).convert("RGBA")
     except Exception:
         return cur_im, cur_m, False
     if old_im.size != cur_im.size:
@@ -440,87 +580,115 @@ def encode_webp_uri(im: Image.Image, quality: int = 90) -> str:
 
 def decode_uri(uri: str) -> Image.Image:
     b64 = uri.split("base64,", 1)[1]
-    return Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGBA")
+    im = Image.open(io.BytesIO(base64.b64decode(b64)))
+    return im if im.mode == "RGBA" else im.convert("RGBA")
 
 
-def normalize_strips(apply_changes: bool) -> list[str]:
+def _check_one_strip(sp: Path) -> list[str]:
+    rel_strips = sp.relative_to(STRIPS_ROOT).as_posix()
+    key = rel_strips[:-5]
+    outfit, persona, action = parse_strip_rel(rel_strips)
+    with Image.open(sp) as opened:
+        im = opened if opened.mode == "RGBA" else opened.convert("RGBA")
+        arr = np.asarray(im)
+    cols = arr.shape[1] // CELL
+    m = measure_strip(arr, cols, action)
+    if not m["valid"]:
+        return [f"strip {key}: empty/invalid"]
     issues: list[str] = []
+    if action == "sleepy":
+        if outfit == "normal" and persona in ("neon", "carbon", "helium", "hydrogen"):
+            lo, hi = 84.0, 92.0
+        else:
+            lo, hi = 114.0, 123.0
+    else:
+        lo, hi = 126.0, 136.0
+    if not (lo <= m["ref_h"] <= hi):
+        issues.append(f"strip {key}: ref_h={m['ref_h']:.1f} outside [{lo:.0f}, {hi:.0f}]")
+    if not (144.0 <= m["ref_bot"] <= 150.0):
+        issues.append(f"strip {key}: ref_bot={m['ref_bot']:.1f} outside [144, 150]")
+    if m["clipped"] >= 40:
+        issues.append(f"strip {key}: border clipped {m['clipped']} px (>= 40)")
+    return issues
+
+
+def normalize_strips(apply_changes: bool, pool: ProcessPoolExecutor | None = None) -> list[str]:
+    strip_paths = sorted(STRIPS_ROOT.rglob("*.webp"))
+    if not apply_changes:
+        issues: list[str] = []
+        if pool is not None:
+            for item_issues in pool.map(_check_one_strip, strip_paths, chunksize=12):
+                if item_issues:
+                    issues.extend(item_issues)
+        else:
+            workers = os.cpu_count() or 4
+            with ProcessPoolExecutor(max_workers=workers) as own_pool:
+                for item_issues in own_pool.map(_check_one_strip, strip_paths, chunksize=12):
+                    if item_issues:
+                        issues.extend(item_issues)
+        return issues
+
+    issues = []
     updated = 0
     restored = 0
     skipped = 0
+    git_reader = _GitBatchReader(_OLD_REF)
+    try:
+        for sp in strip_paths:
+            rel_strips = sp.relative_to(STRIPS_ROOT).as_posix()
+            rel_repo = sp.relative_to(REPO_ROOT).as_posix()
+            key = rel_strips[:-5]
+            outfit, persona, action = parse_strip_rel(rel_strips)
+            target_h = target_height_for_strip(outfit, persona, action)
 
-    for sp in sorted(STRIPS_ROOT.rglob("*.webp")):
-        rel_strips = sp.relative_to(STRIPS_ROOT).as_posix()
-        rel_repo = sp.relative_to(REPO_ROOT).as_posix()
-        key = rel_strips[:-5]
-        outfit, persona, action = parse_strip_rel(rel_strips)
-        target_h = target_height_for_strip(outfit, persona, action)
+            im = Image.open(sp).convert("RGBA")
+            arr = np.asarray(im)
+            cols = arr.shape[1] // CELL
+            m = measure_strip(arr, cols, action)
+            if not m["valid"]:
+                issues.append(f"strip {key}: empty/invalid")
+                continue
 
-        im = Image.open(sp).convert("RGBA")
-        arr = np.asarray(im)
-        cols = arr.shape[1] // CELL
-        m = measure_strip(arr, cols, action)
-        if not m["valid"]:
-            issues.append(f"strip {key}: empty/invalid")
-            continue
+            src_im, src_m, did_restore = maybe_load_old_strip(rel_repo, key, im, m, action, git_reader=git_reader)
+            if did_restore:
+                restored += 1
 
-        if not apply_changes:
-            if action == "sleepy":
-                if outfit == "normal" and persona in ("neon", "carbon", "helium", "hydrogen"):
-                    lo, hi = 84.0, 92.0
-                else:
-                    lo, hi = 114.0, 123.0
-            else:
-                lo, hi = 126.0, 136.0
-            if not (lo <= m["ref_h"] <= hi):
-                issues.append(f"strip {key}: ref_h={m['ref_h']:.1f} outside [{lo:.0f}, {hi:.0f}]")
-            if not (144.0 <= m["ref_bot"] <= 150.0):
-                issues.append(f"strip {key}: ref_bot={m['ref_bot']:.1f} outside [144, 150]")
-            if m["clipped"] >= 40:
-                issues.append(f"strip {key}: border clipped {m['clipped']} px (>= 40)")
-            continue
+            needs_work = (
+                did_restore
+                or abs(src_m["ref_h"] - target_h) > 1.5
+                or abs(src_m["ref_bot"] - GROUND_Y) > 1.5
+                or src_m["clipped"] >= 10
+                or abs(src_m["ref_cx"] - 80.0) > 10.0
+            )
+            if not needs_work:
+                skipped += 1
+                continue
 
-        src_im, src_m, did_restore = maybe_load_old_strip(rel_repo, key, im, m, action)
-        if did_restore:
-            restored += 1
+            scale, dx, dy = compute_placement(src_m, target_h, action, GROUND_Y)
+            out_strip = Image.new("RGBA", (cols * CELL, CELL), (0, 0, 0, 0))
 
-        needs_work = (
-            did_restore
-            or abs(src_m["ref_h"] - target_h) > 1.5
-            or abs(src_m["ref_bot"] - GROUND_Y) > 1.5
-            or src_m["clipped"] >= 10
-            or abs(src_m["ref_cx"] - 80.0) > 10.0
-        )
-        if not needs_work:
-            skipped += 1
-            continue
+            # Check frame 0 Laplacian sharpness first on run/spin strips to avoid transforming all frames twice
+            apply_sharpen = False
+            f0_cell = src_im.crop((0, 0, CELL, CELL))
+            norm_f0 = transform_cell(f0_cell, scale, dx, dy, apply_sharpen=False)
+            if action in ("run", "spin") and frame_laplacian_var(np.asarray(norm_f0)) < 940.0:
+                apply_sharpen = True
+                norm_f0 = transform_cell(f0_cell, scale, dx, dy, apply_sharpen=True)
+            out_strip.paste(norm_f0, (0, 0))
+            for ci in range(1, cols):
+                cell = src_im.crop((ci * CELL, 0, (ci + 1) * CELL, CELL))
+                norm_cell = transform_cell(cell, scale, dx, dy, apply_sharpen=apply_sharpen)
+                out_strip.paste(norm_cell, (ci * CELL, 0))
 
-        scale, dx, dy = compute_placement(src_m, target_h, action, GROUND_Y)
-        out_strip = Image.new("RGBA", (cols * CELL, CELL), (0, 0, 0, 0))
-        for ci in range(cols):
-            cell = src_im.crop((ci * CELL, 0, (ci + 1) * CELL, CELL))
-            norm_cell = transform_cell(cell, scale, dx, dy, apply_sharpen=False)
-            out_strip.paste(norm_cell, (ci * CELL, 0))
+            save_strip_webp(out_strip, sp)
+            updated += 1
+            out_m = measure_strip(np.asarray(out_strip), cols, action)
+            tag = "RESTORE" if did_restore else "NORM   "
+            print(f"  {tag} {key:32s} h:{src_m['ref_h']:5.1f}->{out_m['ref_h']:5.1f} b:{src_m['ref_bot']:5.1f}->{out_m['ref_bot']:5.1f} cx:{out_m['ref_cx']:5.1f} clip:{out_m['clipped']} (s={scale:.3f} dx={dx:+d} dy={dy:+d})")
+    finally:
+        git_reader.close()
 
-        # Check Laplacian sharpness on run/spin strips (must stay >= 900.0)
-        if action in ("run", "spin"):
-            f0 = np.asarray(out_strip)[:, :CELL, :]
-            lap = frame_laplacian_var(f0)
-            if lap < 940.0:
-                out_strip = Image.new("RGBA", (cols * CELL, CELL), (0, 0, 0, 0))
-                for ci in range(cols):
-                    cell = src_im.crop((ci * CELL, 0, (ci + 1) * CELL, CELL))
-                    norm_cell = transform_cell(cell, scale, dx, dy, apply_sharpen=True)
-                    out_strip.paste(norm_cell, (ci * CELL, 0))
-
-        save_strip_webp(out_strip, sp)
-        updated += 1
-        out_m = measure_strip(np.asarray(out_strip), cols, action)
-        tag = "RESTORE" if did_restore else "NORM   "
-        print(f"  {tag} {key:32s} h:{src_m['ref_h']:5.1f}->{out_m['ref_h']:5.1f} b:{src_m['ref_bot']:5.1f}->{out_m['ref_bot']:5.1f} cx:{out_m['ref_cx']:5.1f} clip:{out_m['clipped']} (s={scale:.3f} dx={dx:+d} dy={dy:+d})")
-
-    if apply_changes:
-        print(f"Strips summary: updated={updated} (restored_from_3c~1={restored}), skipped={skipped}")
+    print(f"Strips summary: updated={updated} (restored_from_3c~1={restored}), skipped={skipped}")
     return issues
 
 
@@ -553,8 +721,66 @@ def normalize_single_image(im: Image.Image, target_h: float, pose_kind: str) -> 
     return out, changed_any, first_m or {"valid": False}
 
 
-def normalize_festivals(apply_changes: bool) -> list[str]:
+def _check_one_festival(fid: str) -> list[str]:
     issues: list[str] = []
+    js_path = FESTIVALS_ROOT / f"{fid}.js"
+    raw = js_path.read_text(encoding="utf-8").strip()
+    marker = f'["{fid}"]='
+    idx = raw.find(marker)
+    if idx < 0:
+        return [f"festival {fid}.js: could not find marker"]
+    data = json.loads(raw[idx + len(marker) :].rstrip(";"))
+    for pid in PERSONAS:
+        pmap = data.get(pid, {})
+        for k, uri in pmap.items():
+            if not isinstance(uri, str) or "base64," not in uri:
+                continue
+            if k in ("idle_open", "idle_blink"):
+                im = decode_uri(uri)
+                m = measure_strip(np.asarray(im), 1, "idle")
+                if not (125.0 <= m["ref_h"] <= 137.0):
+                    issues.append(f"fest {fid}/{pid}/{k}: ref_h={m['ref_h']:.1f} outside [125, 137]")
+                continue
+            if k == "goal":
+                im = decode_uri(uri)
+                m = measure_strip(np.asarray(im), 1, "goal")
+                if not (125.0 <= m["ref_h"] <= 137.0):
+                    issues.append(f"fest {fid}/{pid}/goal: ref_h={m['ref_h']:.1f} outside [125, 137]")
+                continue
+            _, pose_kind = target_height_for_fallback(fid, pid, k)
+            im = decode_uri(uri)
+            if im.size != (CELL, CELL):
+                continue
+            m = measure_strip(np.asarray(im), 1, pose_kind)
+            if pose_kind == "sitting":
+                lo, hi = 113.0, 124.0
+            elif pose_kind == "lying":
+                lo, hi = 83.0, 93.0
+            else:
+                lo, hi = 125.0, 137.0
+            if not (lo <= m["ref_h"] <= hi):
+                issues.append(f"fest {fid}/{pid}/{k}: ref_h={m['ref_h']:.1f} outside [{lo:.0f}, {hi:.0f}]")
+            if pose_kind != "jump" and not (143.0 <= m["ref_bot"] <= 151.0):
+                issues.append(f"fest {fid}/{pid}/{k}: ref_bot={m['ref_bot']:.1f} outside [143, 151]")
+    return issues
+
+
+def normalize_festivals(apply_changes: bool, pool: ProcessPoolExecutor | None = None) -> list[str]:
+    if not apply_changes:
+        issues: list[str] = []
+        if pool is not None:
+            for item_issues in pool.map(_check_one_festival, FESTIVALS):
+                if item_issues:
+                    issues.extend(item_issues)
+        else:
+            workers = min(len(FESTIVALS), os.cpu_count() or 4)
+            with ProcessPoolExecutor(max_workers=workers) as own_pool:
+                for item_issues in own_pool.map(_check_one_festival, FESTIVALS):
+                    if item_issues:
+                        issues.extend(item_issues)
+        return issues
+
+    issues = []
     total_updated = 0
     for fid in FESTIVALS:
         js_path = FESTIVALS_ROOT / f"{fid}.js"
@@ -574,16 +800,11 @@ def normalize_festivals(apply_changes: bool) -> list[str]:
                 if not isinstance(uri, str) or "base64," not in uri:
                     continue
                 if k in ("idle_open", "idle_blink"):
-                    if not apply_changes:
-                        im = decode_uri(uri)
-                        m = measure_strip(np.asarray(im), 1, "idle")
-                        if not (125.0 <= m["ref_h"] <= 137.0):
-                            issues.append(f"fest {fid}/{pid}/{k}: ref_h={m['ref_h']:.1f} outside [125, 137]")
                     continue
 
                 if k == "goal":
                     goal_strip = STRIPS_ROOT / fid / pid / "goal.webp"
-                    if apply_changes and goal_strip.is_file():
+                    if goal_strip.is_file():
                         f0 = Image.open(goal_strip).convert("RGBA").crop((0, 0, CELL, CELL))
                         pmap[k] = encode_webp_uri(f0, quality=90)
                         dirty = True
@@ -600,49 +821,83 @@ def normalize_festivals(apply_changes: bool) -> list[str]:
                 if im.size != (CELL, CELL):
                     continue
 
-                if not apply_changes:
-                    m = measure_strip(np.asarray(im), 1, pose_kind)
-                    if pose_kind == "sitting":
-                        lo, hi = 113.0, 124.0
-                    elif pose_kind == "lying":
-                        lo, hi = 83.0, 93.0
-                    else:
-                        lo, hi = 125.0, 137.0
-                    if not (lo <= m["ref_h"] <= hi):
-                        issues.append(f"fest {fid}/{pid}/{k}: ref_h={m['ref_h']:.1f} outside [{lo:.0f}, {hi:.0f}]")
-                    if pose_kind != "jump" and not (143.0 <= m["ref_bot"] <= 151.0):
-                        issues.append(f"fest {fid}/{pid}/{k}: ref_bot={m['ref_bot']:.1f} outside [143, 151]")
-                    continue
-
                 out_im, changed, _ = normalize_single_image(im, target_h, pose_kind)
                 if changed:
                     pmap[k] = encode_webp_uri(out_im, quality=90)
                     dirty = True
                     fid_updated += 1
 
-        if apply_changes and dirty:
+        if dirty:
             payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             out_js = f'window.__HAJIMI_FESTIVAL_PACKS__=window.__HAJIMI_FESTIVAL_PACKS__||{{}};window.__HAJIMI_FESTIVAL_PACKS__["{fid}"]={payload};\n'
             js_path.write_text(out_js, encoding="utf-8")
             total_updated += fid_updated
             print(f"  FEST    {fid}.js: updated {fid_updated} sprites")
 
-    if apply_changes:
-        print(f"Festivals summary: updated={total_updated} sprites")
+    print(f"Festivals summary: updated={total_updated} sprites")
     return issues
 
 
-def normalize_sprites_ts(apply_changes: bool) -> list[str]:
+def _check_one_sprite_ts_item(item: tuple[str, str, str]) -> list[str]:
+    cur_persona, key, b64 = item
+    im = Image.open(io.BytesIO(base64.b64decode(b64)))
+    if im.mode != "RGBA":
+        im = im.convert("RGBA")
+    if im.size != (CELL, CELL):
+        return []
+    _, pose_kind = target_height_for_fallback("normal", cur_persona, key)
+    m = measure_strip(np.asarray(im), 1, pose_kind)
+    if pose_kind == "sitting":
+        lo, hi = 113.0, 124.0
+    elif pose_kind == "lying":
+        lo, hi = 83.0, 93.0
+    else:
+        lo, hi = 125.0, 137.0
+    issues: list[str] = []
+    if not (lo <= m["ref_h"] <= hi):
+        issues.append(f"sprites.ts {cur_persona}/{key}: ref_h={m['ref_h']:.1f} outside [{lo:.0f}, {hi:.0f}]")
+    if pose_kind != "jump" and not (143.0 <= m["ref_bot"] <= 151.0):
+        issues.append(f"sprites.ts {cur_persona}/{key}: ref_bot={m['ref_bot']:.1f} outside [143, 151]")
+    return issues
+
+
+def normalize_sprites_ts(apply_changes: bool, pool: ProcessPoolExecutor | None = None) -> list[str]:
     issues: list[str] = []
     txt = SPRITES_TS.read_text(encoding="utf-8")
     lines = txt.splitlines(keepends=True)
-    new_lines: list[str] = []
     cur_persona = "neon"
-    updated = 0
 
     sec_re = re.compile(r'^\s+(neon|carbon|helium|hydrogen|opus|sonnet):\s*\{')
     img_re = re.compile(r'^(\s+([a-z0-9_]+):\s*")data:image/[^;]+;base64,([^"]+)(".*)$')
 
+    if not apply_changes:
+        items: list[tuple[str, str, str]] = []
+        for line in lines:
+            ms = sec_re.match(line)
+            if ms:
+                cur_persona = ms.group(1)
+                continue
+            mi = img_re.match(line.rstrip("\r\n"))
+            if not mi:
+                continue
+            _, key, b64, _ = mi.groups()
+            if key == "star_buddy":
+                continue
+            items.append((cur_persona, key, b64))
+        if pool is not None:
+            for item_issues in pool.map(_check_one_sprite_ts_item, items, chunksize=8):
+                if item_issues:
+                    issues.extend(item_issues)
+        else:
+            workers = os.cpu_count() or 4
+            with ProcessPoolExecutor(max_workers=workers) as own_pool:
+                for item_issues in own_pool.map(_check_one_sprite_ts_item, items, chunksize=8):
+                    if item_issues:
+                        issues.extend(item_issues)
+        return issues
+
+    new_lines: list[str] = []
+    updated = 0
     for line in lines:
         ms = sec_re.match(line)
         if ms:
@@ -664,21 +919,6 @@ def normalize_sprites_ts(apply_changes: bool) -> list[str]:
             continue
 
         target_h, pose_kind = target_height_for_fallback("normal", cur_persona, key)
-        if not apply_changes:
-            m = measure_strip(np.asarray(im), 1, pose_kind)
-            if pose_kind == "sitting":
-                lo, hi = 113.0, 124.0
-            elif pose_kind == "lying":
-                lo, hi = 83.0, 93.0
-            else:
-                lo, hi = 125.0, 137.0
-            if not (lo <= m["ref_h"] <= hi):
-                issues.append(f"sprites.ts {cur_persona}/{key}: ref_h={m['ref_h']:.1f} outside [{lo:.0f}, {hi:.0f}]")
-            if pose_kind != "jump" and not (143.0 <= m["ref_bot"] <= 151.0):
-                issues.append(f"sprites.ts {cur_persona}/{key}: ref_bot={m['ref_bot']:.1f} outside [143, 151]")
-            new_lines.append(line)
-            continue
-
         out_im, changed, old_m = normalize_single_image(im, target_h, pose_kind)
         if changed:
             new_uri = encode_webp_uri(out_im, quality=90)
@@ -689,11 +929,45 @@ def normalize_sprites_ts(apply_changes: bool) -> list[str]:
         else:
             new_lines.append(line)
 
-    if apply_changes and updated > 0:
+    if updated > 0:
         SPRITES_TS.write_text("".join(new_lines), encoding="utf-8")
-    if apply_changes:
-        print(f"sprites.generated.ts summary: updated={updated} sprites")
+    print(f"sprites.generated.ts summary: updated={updated} sprites")
     return issues
+
+
+def _check_strip_batch(paths: list[Path]) -> list[str]:
+    out: list[str] = []
+    for sp in paths:
+        out.extend(_check_one_strip(sp))
+    return out
+
+
+def _check_sprites_ts_batch(items: list[tuple[str, str, str]]) -> list[str]:
+    out: list[str] = []
+    for item in items:
+        out.extend(_check_one_sprite_ts_item(item))
+    return out
+
+
+def _collect_sprite_ts_items() -> list[tuple[str, str, str]]:
+    txt = SPRITES_TS.read_text(encoding="utf-8")
+    cur_persona = "neon"
+    sec_re = re.compile(r'^\s+(neon|carbon|helium|hydrogen|opus|sonnet):\s*\{')
+    img_re = re.compile(r'^(\s+([a-z0-9_]+):\s*")data:image/[^;]+;base64,([^"]+)(".*)$')
+    items: list[tuple[str, str, str]] = []
+    for line in txt.splitlines():
+        ms = sec_re.match(line)
+        if ms:
+            cur_persona = ms.group(1)
+            continue
+        mi = img_re.match(line)
+        if not mi:
+            continue
+        _, key, b64, _ = mi.groups()
+        if key == "star_buddy":
+            continue
+        items.append((cur_persona, key, b64))
+    return items
 
 
 def main() -> int:
@@ -712,10 +986,25 @@ def main() -> int:
         normalize_sprites_ts(apply_changes=True)
         return 0
 
-    issues = []
-    issues.extend(normalize_strips(apply_changes=False))
-    issues.extend(normalize_festivals(apply_changes=False))
-    issues.extend(normalize_sprites_ts(apply_changes=False))
+    strip_paths = sorted(STRIPS_ROOT.rglob("*.webp"))
+    sprite_items = _collect_sprite_ts_items()
+    strip_chunks = [strip_paths[i : i + 10] for i in range(0, len(strip_paths), 10)]
+    sprite_chunks = [sprite_items[i : i + 12] for i in range(0, len(sprite_items), 12)]
+
+    issues: list[str] = []
+    with ProcessPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        # Submit heaviest per-item tasks (festivals) first so all workers stay balanced until the end
+        fut_fests = [pool.submit(_check_one_festival, fid) for fid in FESTIVALS]
+        fut_strips = [pool.submit(_check_strip_batch, ch) for ch in strip_chunks]
+        fut_sprites = [pool.submit(_check_sprites_ts_batch, ch) for ch in sprite_chunks]
+
+        for fut in fut_strips:
+            issues.extend(fut.result())
+        for fut in fut_fests:
+            issues.extend(fut.result())
+        for fut in fut_sprites:
+            issues.extend(fut.result())
+
     if issues:
         print(f"SIZE CHECK FAILED ({len(issues)} issues):")
         for item in issues[:80]:

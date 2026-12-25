@@ -185,16 +185,38 @@ function handoffPartnerFor(pid: PersonaId, mood: PetMood): PersonaId {
     : (pid === 'helium' ? 'neon' : 'helium');
 }
 
+const MAX_STAGE_IMG_CACHE = 64;
 const stageImgCache = new Map<string, HTMLImageElement>();
 function getStageCachedImage(src: string): HTMLImageElement | null {
   if (!src) return null;
   const hit = stageImgCache.get(src);
-  if (hit) return hit.complete && hit.naturalWidth > 0 ? hit : null;
+  if (hit) {
+    stageImgCache.delete(src);
+    stageImgCache.set(src, hit);
+    return hit.complete && hit.naturalWidth > 0 ? hit : null;
+  }
+  while (stageImgCache.size >= MAX_STAGE_IMG_CACHE) {
+    const oldestKey = stageImgCache.keys().next().value;
+    if (!oldestKey) break;
+    stageImgCache.delete(oldestKey);
+  }
   const im = new Image();
   im.decoding = 'async';
   im.src = src;
   stageImgCache.set(src, im);
   return im.complete && im.naturalWidth > 0 ? im : null;
+}
+
+function setTileCanvasActive(item: GalleryAnimTile, active: boolean): void {
+  if (item.canvasActive === active) return;
+  item.canvasActive = active;
+  if (active) {
+    item.canvas.classList.add('active');
+    item.img.style.opacity = '0';
+  } else {
+    item.canvas.classList.remove('active');
+    item.img.style.opacity = '';
+  }
 }
 
 function drawGalleryHandoffTurnaround(item: GalleryAnimTile, elapsed: number): void {
@@ -211,7 +233,6 @@ function drawGalleryHandoffTurnaround(item: GalleryAnimTile, elapsed: number): v
   const tInCycle = elapsed % cycleMs;
   const p = tInCycle < durMs ? tInCycle / durMs : 1;
   const plan = computeOutfitHandoffState(p, isOutfitMode, isOutfitMode);
-  const activePid = (plan.swapped ? toPid : fromPid) as HandoffPersonaId;
 
   const stripFrom = getStageStrip(fromPid, 'spin', true);
   const stripTo = getStageStrip(toPid, 'spin', true);
@@ -260,8 +281,7 @@ function drawGalleryHandoffTurnaround(item: GalleryAnimTile, elapsed: number): v
     isLight: currentTheme === 'light',
   });
   if (!drew) {
-    item.canvas.classList.remove('active');
-    item.img.style.opacity = '';
+    setTileCanvasActive(item, false);
     return;
   }
 
@@ -278,8 +298,7 @@ function drawGalleryHandoffTurnaround(item: GalleryAnimTile, elapsed: number): v
     weaveProgress: plan.weaveProgress,
   });
 
-  item.canvas.classList.add('active');
-  item.img.style.opacity = '0';
+  setTileCanvasActive(item, true);
 }
 
 function esc(s: string): string {
@@ -429,19 +448,22 @@ const pet = createPetWidget(document.getElementById('petMount')!, {
       .catch(() => {});
   },
   loadFestivalPack: async (fid) => {
-    const viaScript = await new Promise<FestivalPackMap | null>((resolve) => {
-      if (window.__HAJIMI_FESTIVAL_PACKS__?.[fid]) {
-        resolve(window.__HAJIMI_FESTIVAL_PACKS__![fid]!);
-        return;
-      }
-      const el = document.createElement('script');
-      el.src = `../assets/pet/festivals/${fid}.js?v=844`;
-      el.async = true;
-      el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
-      el.onerror = () => resolve(null);
-      document.head.appendChild(el);
-    });
-    if (viaScript) return viaScript;
+    const cachedGlobal = window.__HAJIMI_FESTIVAL_PACKS__?.[fid];
+    if (cachedGlobal) return cachedGlobal;
+    if (window.location.protocol === 'file:') {
+      const viaScript = await new Promise<FestivalPackMap | null>((resolve) => {
+        const el = document.createElement('script');
+        el.src = `../assets/pet/festivals/${fid}.js?v=844`;
+        el.async = true;
+        el.onload = () => resolve(window.__HAJIMI_FESTIVAL_PACKS__?.[fid] || null);
+        el.onerror = () => {
+          el.remove();
+          resolve(null);
+        };
+        document.head.appendChild(el);
+      });
+      if (viaScript) return viaScript;
+    }
     if (!canCallTools) return null;
     try {
       const res = await app.callServerTool({ name: 'get_hajimi_festival_pack', arguments: { festivalId: fid } });
@@ -541,7 +563,9 @@ interface GalleryAnimTile {
   frames: string[];
   every: number;
   visible: boolean;
-  lastDrawKey: string;
+  lastDrawImg: HTMLImageElement | null;
+  lastDrawIdx: number;
+  canvasActive: boolean;
 }
 const runTileImgs: GalleryAnimTile[] = [];
 const tileElemToAnim = new WeakMap<Element, GalleryAnimTile>();
@@ -638,6 +662,7 @@ function getStageStrip(pid: PersonaId, actionKey: string, forceBase = false): { 
   const im = new Image();
   im.decoding = 'async';
   const entry = { img: im, cols: 18, cyclic: false, ready: false, failed: false };
+  const mcpKey = `${festId}:${pid}:${actionKey}`;
   const fin = () => {
     if (im.naturalWidth > 0 && im.naturalHeight > 0) {
       const c = Math.max(1, Math.round(im.naturalWidth / im.naturalHeight));
@@ -645,6 +670,8 @@ function getStageStrip(pid: PersonaId, actionKey: string, forceBase = false): { 
       entry.cyclic = c === 24 || c === 18 || c === 12;
     }
     entry.ready = true;
+    // Release retained base64 data URI promise once decoded into Image bitmap
+    mcpStripUriCache.delete(mcpKey);
   };
   let triedMcp = false;
   const loadMcp = () => {
@@ -674,7 +701,12 @@ function getStageStrip(pid: PersonaId, actionKey: string, forceBase = false): { 
   return entry;
 }
 
+let lastStageThemeSig = '';
 function applyStageTheme(theme: 'dark' | 'light', themeInfo?: TelemetrySnapshot['theme']): void {
+  const pal = themeInfo?.[theme];
+  const sig = `${theme}|${currentLang}|${pal?.background || ''}|${pal?.primary || ''}|${pal?.foreground || ''}|${pal?.accent2 || ''}`;
+  if (sig === lastStageThemeSig) return;
+  lastStageThemeSig = sig;
   currentTheme = theme;
   document.documentElement.dataset.theme = theme;
   pet.setTheme(theme, themeInfo);
@@ -738,7 +770,11 @@ btnLangToggle.addEventListener('click', () => {
   setStageLang(currentLang === 'en' ? 'zh' : 'en', true);
 });
 
+let lastWardrobeUiSig = '';
 function updateWardrobeButtons(): void {
+  const sig = `${selectedOutfitMode}|${activeFestival}|${currentLang}`;
+  if (sig === lastWardrobeUiSig) return;
+  lastWardrobeUiSig = sig;
   const isZh = currentLang === 'zh';
   const fI18n = FESTIVAL_I18N[currentLang];
   wbBtnMap.forEach((btn, mode) => {
@@ -831,7 +867,8 @@ function refreshAllGallerySprites(): void {
     } else if (entry.mood === 'error') {
       entry.frames = [pack.error || pack.think || openIdle];
     }
-    entry.lastDrawKey = '';
+    entry.lastDrawImg = null;
+    entry.lastDrawIdx = -1;
     if (entry.frames.length > 0) entry.img.src = entry.frames[0];
   }
 }
@@ -859,7 +896,15 @@ for (const mode of WARDROBE_MODES) {
   wardrobeRow.appendChild(b);
 }
 
+let lastSelectionUiSig = '';
 function updateSelectionUi(): void {
+  const activeClone = pet.isClonePreview();
+  const activeBg = pet.isBgPreview();
+  const aot = pet.isAlwaysOnTop();
+  const sig = `${previewMood ?? ''}|${previewPersona ?? ''}|${currentLang}|${activeClone ? 1 : 0}|${activeBg ? 1 : 0}|${aot ? 1 : 0}`;
+  if (sig === lastSelectionUiSig) return;
+  lastSelectionUiSig = sig;
+
   const isZh = currentLang === 'zh';
   const st = STAGE_I18N[currentLang];
   const mMap = MOOD_I18N[currentLang];
@@ -884,21 +929,23 @@ function updateSelectionUi(): void {
     badge.textContent = st.liveBadge;
   }
 
-  const activeClone = pet.isClonePreview();
   btnClonePreview.classList.toggle('active', activeClone);
   btnClonePreview.textContent = activeClone
     ? (isZh ? '✦ 关闭分身预览' : '✦ Stop ×3 Clones')
     : st.clonePreviewBtn;
-  const activeBg = pet.isBgPreview();
   btnBgPreview.classList.toggle('active', activeBg);
   btnBgPreview.textContent = activeBg
     ? (isZh ? '⚙ 关闭后台预览' : '⚙ Stop ×3 BG')
     : st.bgPreviewBtn;
-  syncAlwaysOnTopUi(pet.isAlwaysOnTop());
+  syncAlwaysOnTopUi(aot);
 }
 
+let lastStageOverridePersona: PersonaId | null | undefined = undefined;
 function applyStagePreview(scrollIfNeeded = false): void {
-  pet.setPersonaOverride(previewPersona);
+  if (previewPersona !== lastStageOverridePersona) {
+    lastStageOverridePersona = previewPersona;
+    pet.setPersonaOverride(previewPersona);
+  }
   const snap = latestSnap ?? makeEmptyPreviewSnap();
   const now = performance.now();
   const useTemp = tempMood && now < tempMood.until;
@@ -966,6 +1013,44 @@ btnBgPreview.addEventListener('click', () => {
   updateSelectionUi();
 });
 
+const galleryGroupRefs: Array<{ id: string; titleEl: HTMLElement; badgeEl: HTMLElement }> = [];
+const galleryPersonaRefs: Array<{ pid: PersonaId; nameEl: HTMLElement; roleEl: HTMLElement; tempEl: HTMLElement; subEl: HTMLElement; tryBtn: HTMLButtonElement; avatarImg: HTMLImageElement | null }> = [];
+const galleryTileTextRefs: Array<{ tile: HTMLButtonElement; img: HTMLImageElement; labelEl: HTMLElement; hintEl: HTMLElement; pid: PersonaId; mood: PetMood; isClaude: boolean }> = [];
+
+function updateGalleryLang(): void {
+  const isZh = currentLang === 'zh';
+  const st = STAGE_I18N[currentLang];
+  const pMap = PERSONA_I18N[currentLang];
+  const tMap = TEMPERAMENT_I18N[currentLang];
+  const mMap = MOOD_I18N[currentLang];
+  for (const gRef of galleryGroupRefs) {
+    const group = st.families.find((f) => f.id === gRef.id);
+    if (!group) continue;
+    gRef.titleEl.innerHTML = `<i>${group.icon}</i>${esc(group.title)}`;
+    gRef.badgeEl.textContent = group.badge;
+  }
+  for (const pRef of galleryPersonaRefs) {
+    const pi = pMap[pRef.pid];
+    const ti = tMap[pRef.pid];
+    pRef.nameEl.textContent = pi.name;
+    pRef.roleEl.textContent = pi.role;
+    pRef.tempEl.textContent = ti.badge;
+    pRef.subEl.textContent = `${pi.models} · ${pi.desc}`;
+    pRef.tryBtn.textContent = isZh ? '在舞台试玩' : 'Try on Stage';
+    if (pRef.avatarImg) pRef.avatarImg.alt = pi.name;
+  }
+  for (const tRef of galleryTileTextRefs) {
+    const pi = pMap[tRef.pid];
+    const hintsMap = tRef.isClaude ? st.galleryHintsClaude : st.galleryHints;
+    const actLabel = mMap[tRef.mood]?.label || tRef.mood;
+    const actHint = hintsMap[tRef.mood] || st.galleryHints[tRef.mood] || '';
+    tRef.tile.title = isZh ? `在上方舞台试玩：${pi.name} · ${actLabel}` : `Preview on stage: ${pi.name} · ${actLabel}`;
+    tRef.img.alt = `${pi.name} ${actLabel}`;
+    tRef.labelEl.textContent = actLabel;
+    tRef.hintEl.textContent = actHint;
+  }
+}
+
 function buildGallery(): void {
   if (galleryObserver) {
     galleryObserver.disconnect();
@@ -976,6 +1061,9 @@ function buildGallery(): void {
   tileList.length = 0;
   tileImgRefs.length = 0;
   runTileImgs.length = 0;
+  galleryGroupRefs.length = 0;
+  galleryPersonaRefs.length = 0;
+  galleryTileTextRefs.length = 0;
 
   const hasIO = typeof IntersectionObserver !== 'undefined';
   if (hasIO) {
@@ -1012,6 +1100,11 @@ function buildGallery(): void {
         <span class="group-badge">${esc(group.badge)}</span>
       </div>
     `;
+    galleryGroupRefs.push({
+      id: group.id,
+      titleEl: sec.querySelector('.group-title') as HTMLElement,
+      badgeEl: sec.querySelector('.group-badge') as HTMLElement,
+    });
 
     const list = document.createElement('div');
     list.className = 'persona-list';
@@ -1038,9 +1131,9 @@ function buildGallery(): void {
           <div class="pc-info">
             <div class="pc-name">
               <span class="pc-emblem">${group.id === 'claude' ? '✳' : '✦'}</span>
-              <strong>${esc(pi.name)}</strong>
-              <span class="pc-role">${esc(pi.role)}</span>
-              <span class="pc-role" style="opacity:0.9;">${esc(ti.badge)}</span>
+              <strong class="pc-name-txt">${esc(pi.name)}</strong>
+              <span class="pc-role pc-role-main">${esc(pi.role)}</span>
+              <span class="pc-role pc-role-temp" style="opacity:0.9;">${esc(ti.badge)}</span>
             </div>
             <div class="pc-sub">${esc(pi.models)} · ${esc(pi.desc)}</div>
           </div>
@@ -1049,7 +1142,17 @@ function buildGallery(): void {
       `;
       const avImg = head.querySelector('.pc-avatar img') as HTMLImageElement | null;
       if (avImg) avatarImgMap.set(pid, avImg);
-      head.querySelector('.pc-try-btn')!.addEventListener('click', () => {
+      const tryBtn = head.querySelector('.pc-try-btn') as HTMLButtonElement;
+      galleryPersonaRefs.push({
+        pid,
+        nameEl: head.querySelector('.pc-name-txt') as HTMLElement,
+        roleEl: head.querySelector('.pc-role-main') as HTMLElement,
+        tempEl: head.querySelector('.pc-role-temp') as HTMLElement,
+        subEl: head.querySelector('.pc-sub') as HTMLElement,
+        tryBtn,
+        avatarImg: avImg,
+      });
+      tryBtn.addEventListener('click', () => {
         previewPersona = pid;
         if (!previewMood) previewMood = 'idle';
         applyStagePreview(true);
@@ -1093,6 +1196,15 @@ function buildGallery(): void {
         const imgEl = tile.querySelector('img') as HTMLImageElement;
         const cvEl = tile.querySelector('.t-cv') as HTMLCanvasElement;
         const cvCtx = cvEl.getContext('2d');
+        galleryTileTextRefs.push({
+          tile,
+          img: imgEl,
+          labelEl: tile.querySelector('.t-label') as HTMLElement,
+          hintEl: tile.querySelector('.t-hint') as HTMLElement,
+          pid,
+          mood: act.mood,
+          isClaude,
+        });
         tileImgRefs.push({ img: imgEl, persona: pid, spriteKey: act.spriteKey, mood: act.mood });
         const t = PERSONA_TEMPERAMENT[pid];
         const base = PERSONA_SPRITES[pid] || PERSONA_SPRITES.neon;
@@ -1100,7 +1212,8 @@ function buildGallery(): void {
         const pushAnim = (stripAction: string | null, frameMs: number, frames: string[], every: number) => {
           const anim: GalleryAnimTile = {
             el: tile, img: imgEl, canvas: cvEl, ctx: cvCtx, persona: pid, mood: act.mood,
-            stripAction, frameMs, frames, every, visible: !hasIO, lastDrawKey: '',
+            stripAction, frameMs, frames, every, visible: !hasIO,
+            lastDrawImg: null, lastDrawIdx: -1, canvasActive: false,
           };
           runTileImgs.push(anim);
           tileElemToAnim.set(tile, anim);
@@ -1234,13 +1347,21 @@ function applyStageLang(): void {
     if (rEl) rEl.textContent = pi.role;
   });
 
+  lastStageThemeSig = '';
+  lastWardrobeUiSig = '';
+  lastSelectionUiSig = '';
+  lastStageCacheTipSig = '';
+  lastStageHistSig = '';
   applyStageTheme(currentTheme, latestSnap?.theme);
   updateWardrobeButtons();
   updateSelectionUi();
-  buildGallery();
+  if (tileList.length === 0) {
+    buildGallery();
+  } else {
+    updateGalleryLang();
+  }
 }
 
-let runTick = 0;
 let galleryRaf: number | null = null;
 let galleryLastStepAt = 0;
 let galleryStartAt = 0;
@@ -1254,6 +1375,15 @@ function crispStageKeyframes(cols: number): number[] {
   if (cols === 9 || cols === 10) return [0, cols - 1];
   return Array.from({ length: Math.max(1, cols) }, (_, i) => i);
 }
+const stageKfCache = new Map<number, number[]>();
+function getCachedStageKeyframes(cols: number): number[] {
+  let cached = stageKfCache.get(cols);
+  if (!cached) {
+    cached = crispStageKeyframes(cols);
+    stageKfCache.set(cols, cached);
+  }
+  return cached;
+}
 
 function drawGalleryStrip(
   item: GalleryAnimTile,
@@ -1263,7 +1393,7 @@ function drawGalleryStrip(
 ): void {
   const ctx = item.ctx;
   if (!ctx || !entry.img.naturalWidth || !entry.img.naturalHeight) return;
-  const keys = crispStageKeyframes(entry.cols);
+  const keys = getCachedStageKeyframes(entry.cols);
   let idx: number;
   if (cyclic) {
     const w = ((norm % 1) + 1) % 1;
@@ -1272,9 +1402,9 @@ function drawGalleryStrip(
     const c = Math.max(0, Math.min(1, norm));
     idx = keys[Math.round(c * (keys.length - 1))];
   }
-  const key = `${entry.img.src}#${idx}`;
-  if (key === item.lastDrawKey) return;
-  item.lastDrawKey = key;
+  if (entry.img === item.lastDrawImg && idx === item.lastDrawIdx) return;
+  item.lastDrawImg = entry.img;
+  item.lastDrawIdx = idx;
 
   const sw = entry.img.naturalWidth / entry.cols;
   const sh = entry.img.naturalHeight;
@@ -1288,6 +1418,9 @@ function drawGalleryStrip(
 }
 
 const GALLERY_FRAME_INTERVAL_MS = 50;
+const STAGE_SPEED_MAP: Record<PersonaId, number> = {
+  hydrogen: 0.64, helium: 0.70, sonnet: 0.78, neon: 1.12, carbon: 1.28, opus: 1.36,
+};
 
 function galleryTickStep(now: number): void {
   if (document.hidden || prefersReduced) {
@@ -1310,14 +1443,10 @@ function galleryTickStep(now: number): void {
     }
     const strip = item.stripAction ? getStageStrip(item.persona, item.stripAction) : null;
     if (strip && strip.ready && !strip.failed && item.ctx) {
-      item.canvas.classList.add('active');
-      item.img.style.opacity = '0';
+      setTileCanvasActive(item, true);
       const tCfg = PERSONA_TEMPERAMENT[item.persona] || PERSONA_TEMPERAMENT.neon;
-      const speedMap: Record<PersonaId, number> = {
-        hydrogen: 0.64, helium: 0.70, sonnet: 0.78, neon: 1.12, carbon: 1.28, opus: 1.36,
-      };
-      const tierScale = speedMap[item.persona] ?? (tCfg.tier === 'turbo' ? 0.70 : (tCfg.tier === 'titan' ? 1.30 : 1.12));
-      const keys = crispStageKeyframes(strip.cols);
+      const tierScale = STAGE_SPEED_MAP[item.persona] ?? (tCfg.tier === 'turbo' ? 0.70 : (tCfg.tier === 'titan' ? 1.30 : 1.12));
+      const keys = getCachedStageKeyframes(strip.cols);
       if (keys.length >= 15) {
         const effScale = (item.stripAction === 'idle' || item.stripAction === 'sleepy' || item.stripAction === 'think')
           ? Math.min(1.25, Math.max(0.88, tierScale))
@@ -1350,8 +1479,7 @@ function galleryTickStep(now: number): void {
       }
     } else {
       // Show crisp single pose cleanly (zero 2-frame hard-cutting); smooth CSS micro-animations handle motion when no strip is active
-      item.canvas.classList.remove('active');
-      item.img.style.opacity = '';
+      setTileCanvasActive(item, false);
       const holdSrc = item.frames[0];
       if (holdSrc && item.img.src !== holdSrc) item.img.src = holdSrc;
     }
@@ -1437,6 +1565,9 @@ function renderGroupKpi(
   subEl.textContent = rst;
 }
 
+let lastStageCacheTipSig = '';
+let lastStageHistSig = '';
+
 function renderKpisAndHistory(snap: TelemetrySnapshot): void {
   const isZh = currentLang === 'zh';
   const st = STAGE_I18N[currentLang];
@@ -1458,58 +1589,70 @@ function renderKpisAndHistory(snap: TelemetrySnapshot): void {
 
   const cache = ctx?.cache;
   if (cache?.available) {
-    const health = resolveCacheHealth(cache);
-    const sessPct = Math.max(0, Math.min(100, Math.round(cache.sessionHitPercent)));
-    const lastAvail = Boolean(cache.latestAvailable);
-    const lastPct = lastAvail ? Math.max(0, Math.min(100, Math.round(cache.latestHitPercent))) : 0;
-    const sessCachedStr = fmtTokens(cache.sessionCacheReadTokens);
-    const sessTotalStr = fmtTokens(cache.sessionTotalInputTokens);
-    const lastCachedStr = fmtTokens(cache.latestCacheReadTokens);
-    const lastTotalStr = fmtTokens(cache.latestTotalInputTokens);
-    const sessCls = health === 'low' ? ' low' : health === 'warn' ? ' warn' : '';
-    const lastMiss = Boolean(lastAvail && cache.turnCount >= 2 && lastPct === 0);
-    const lastWarn = Boolean(lastAvail && !lastMiss && cache.latestHitRatio < 0.5);
-    const lastCls = !lastAvail ? ' dim' : lastMiss ? ' low' : lastWarn ? ' warn' : '';
-    const subCnt = Math.max(0, Math.round(Number(cache.subagentCount || 0)));
     const byModel: CacheModelMetric[] = Array.isArray(cache.byModel) ? cache.byModel : [];
-    const callsMeta = subCnt > 0
-      ? `${ui.cacheCallsFmt(cache.turnCount)} · ${ui.cacheSubagentsFmt(subCnt)}`
-      : ui.cacheCallsFmt(cache.turnCount);
-    const subParts = [`${sessCachedStr} / ${sessTotalStr}`];
-    if (byModel.length >= 2) subParts.push(ui.cacheModelsFmt(byModel.length));
-    if (subCnt > 0) subParts.push(ui.cacheSubagentsFmt(subCnt));
-    const modelsHtml = byModel.length > 0
-      ? `<div class="kt-models">${byModel.map((m) => {
-          const mpct = Math.max(0, Math.min(100, Math.round(m.sessionHitPercent)));
-          const mlpct = Math.max(0, Math.min(100, Math.round(m.latestHitPercent)));
-          const mTier = cacheRateTier(m.sessionHitRatio, m.turnCount, false);
-          const mlTier = cacheRateTier(m.latestHitRatio, m.turnCount, true);
-          const dotColor = (m.model === 'compaction' || m.model === 'unknown')
-            ? '#94A3B8'
-            : ((m.personaId && PERSONA_META[m.personaId as PersonaId]?.color) || '#8B7CFF');
-          const mTok = `${fmtTokens(m.sessionCacheReadTokens)} / ${fmtTokens(m.sessionTotalInputTokens)}`;
-          return `<div class="kt-m">`
-            + `<div class="kt-m-top"><span class="kt-m-dot" style="background:${dotColor};"></span><span class="kt-m-id">${esc(m.model)}</span><span class="kt-pct${mTier ? ` ${mTier}` : ''}">${mpct}%</span></div>`
-            + `<div class="kt-m-sub"><span>${esc(ui.cacheModelCallsShortFmt(m.turnCount))} · ${esc(mTok)}</span><span class="kt-m-last${mlTier ? ` ${mlTier}` : ''}">${esc(ui.cacheLastPrefix)} ${mlpct}%</span></div>`
-            + `</div>`;
-        }).join('')}</div>`
-      : '';
-    kCachePct.textContent = `${sessPct}%`;
-    kCachePct.className = 'k-pct ' + (health === 'low' ? 'low' : health === 'warn' ? 'warn' : 'mint');
-    kCacheVal.textContent = `${ui.cacheLastPrefix} ${lastAvail ? `${lastPct}%` : '--'} · ${ui.cacheCallsFmt(cache.turnCount)}`;
-    kCacheSub.textContent = subParts.join(' · ');
-    kCacheTip.innerHTML = `<div class="kt-head"><span>${esc(ui.cacheTipTitle)}</span><span class="kt-calls">${esc(callsMeta)}</span></div>`
-      + `<div class="kt-row"><span class="kt-k">${esc(ui.cacheSessionLabel)}</span><span class="kt-tok">${esc(sessCachedStr)} / ${esc(sessTotalStr)}</span><span class="kt-pct${sessCls}">${sessPct}%</span></div>`
-      + `<div class="kt-row"><span class="kt-k">${esc(ui.cacheLatestLabel)}</span><span class="kt-tok">${lastAvail ? `${esc(lastCachedStr)} / ${esc(lastTotalStr)}` : esc(ui.cachePending)}</span><span class="kt-pct${lastCls}">${lastAvail ? `${lastPct}%` : '--'}</span></div>`
-      + modelsHtml;
-    kCacheCard.removeAttribute('title');
+    let cacheSig = `1|${currentLang}|${cache.turnCount}|${cache.sessionCacheReadTokens}|${cache.sessionTotalInputTokens}|${cache.latestAvailable ? 1 : 0}|${cache.latestCacheReadTokens}|${cache.latestTotalInputTokens}|${cache.subagentCount || 0}`;
+    for (let i = 0; i < byModel.length; i++) {
+      const m = byModel[i];
+      cacheSig += `|${m.model}:${m.turnCount}:${m.sessionCacheReadTokens}:${m.sessionTotalInputTokens}:${Math.round(m.latestHitPercent)}`;
+    }
+    if (cacheSig !== lastStageCacheTipSig) {
+      lastStageCacheTipSig = cacheSig;
+      const health = resolveCacheHealth(cache);
+      const sessPct = Math.max(0, Math.min(100, Math.round(cache.sessionHitPercent)));
+      const lastAvail = Boolean(cache.latestAvailable);
+      const lastPct = lastAvail ? Math.max(0, Math.min(100, Math.round(cache.latestHitPercent))) : 0;
+      const sessCachedStr = fmtTokens(cache.sessionCacheReadTokens);
+      const sessTotalStr = fmtTokens(cache.sessionTotalInputTokens);
+      const lastCachedStr = fmtTokens(cache.latestCacheReadTokens);
+      const lastTotalStr = fmtTokens(cache.latestTotalInputTokens);
+      const sessCls = health === 'low' ? ' low' : health === 'warn' ? ' warn' : '';
+      const lastMiss = Boolean(lastAvail && cache.turnCount >= 2 && lastPct === 0);
+      const lastWarn = Boolean(lastAvail && !lastMiss && cache.latestHitRatio < 0.5);
+      const lastCls = !lastAvail ? ' dim' : lastMiss ? ' low' : lastWarn ? ' warn' : '';
+      const subCnt = Math.max(0, Math.round(Number(cache.subagentCount || 0)));
+      const callsMeta = subCnt > 0
+        ? `${ui.cacheCallsFmt(cache.turnCount)} · ${ui.cacheSubagentsFmt(subCnt)}`
+        : ui.cacheCallsFmt(cache.turnCount);
+      const subParts = [`${sessCachedStr} / ${sessTotalStr}`];
+      if (byModel.length >= 2) subParts.push(ui.cacheModelsFmt(byModel.length));
+      if (subCnt > 0) subParts.push(ui.cacheSubagentsFmt(subCnt));
+      const modelsHtml = byModel.length > 0
+        ? `<div class="kt-models">${byModel.map((m) => {
+            const mpct = Math.max(0, Math.min(100, Math.round(m.sessionHitPercent)));
+            const mlpct = Math.max(0, Math.min(100, Math.round(m.latestHitPercent)));
+            const mTier = cacheRateTier(m.sessionHitRatio, m.turnCount, false);
+            const mlTier = cacheRateTier(m.latestHitRatio, m.turnCount, true);
+            const dotColor = (m.model === 'compaction' || m.model === 'unknown')
+              ? '#94A3B8'
+              : ((m.personaId && PERSONA_META[m.personaId as PersonaId]?.color) || '#8B7CFF');
+            const mTok = `${fmtTokens(m.sessionCacheReadTokens)} / ${fmtTokens(m.sessionTotalInputTokens)}`;
+            return `<div class="kt-m">`
+              + `<div class="kt-m-top"><span class="kt-m-dot" style="background:${dotColor};"></span><span class="kt-m-id">${esc(m.model)}</span><span class="kt-pct${mTier ? ` ${mTier}` : ''}">${mpct}%</span></div>`
+              + `<div class="kt-m-sub"><span>${esc(ui.cacheModelCallsShortFmt(m.turnCount))} · ${esc(mTok)}</span><span class="kt-m-last${mlTier ? ` ${mlTier}` : ''}">${esc(ui.cacheLastPrefix)} ${mlpct}%</span></div>`
+              + `</div>`;
+          }).join('')}</div>`
+        : '';
+      kCachePct.textContent = `${sessPct}%`;
+      kCachePct.className = 'k-pct ' + (health === 'low' ? 'low' : health === 'warn' ? 'warn' : 'mint');
+      kCacheVal.textContent = `${ui.cacheLastPrefix} ${lastAvail ? `${lastPct}%` : '--'} · ${ui.cacheCallsFmt(cache.turnCount)}`;
+      kCacheSub.textContent = subParts.join(' · ');
+      kCacheTip.innerHTML = `<div class="kt-head"><span>${esc(ui.cacheTipTitle)}</span><span class="kt-calls">${esc(callsMeta)}</span></div>`
+        + `<div class="kt-row"><span class="kt-k">${esc(ui.cacheSessionLabel)}</span><span class="kt-tok">${esc(sessCachedStr)} / ${esc(sessTotalStr)}</span><span class="kt-pct${sessCls}">${sessPct}%</span></div>`
+        + `<div class="kt-row"><span class="kt-k">${esc(ui.cacheLatestLabel)}</span><span class="kt-tok">${lastAvail ? `${esc(lastCachedStr)} / ${esc(lastTotalStr)}` : esc(ui.cachePending)}</span><span class="kt-pct${lastCls}">${lastAvail ? `${lastPct}%` : '--'}</span></div>`
+        + modelsHtml;
+      kCacheCard.removeAttribute('title');
+    }
   } else {
-    kCachePct.textContent = '--';
-    kCachePct.className = 'k-pct mint';
-    kCacheVal.textContent = ui.noData;
-    kCacheSub.textContent = isZh ? '等待会话数据' : 'Waiting for session';
-    kCacheTip.innerHTML = `<div class="kt-head"><span>${esc(ui.cacheTipTitle)}</span></div><div class="kt-empty">${esc(ui.cacheWaiting)}</div>`;
-    kCacheCard.removeAttribute('title');
+    const emptySig = `0|${currentLang}`;
+    if (emptySig !== lastStageCacheTipSig) {
+      lastStageCacheTipSig = emptySig;
+      kCachePct.textContent = '--';
+      kCachePct.className = 'k-pct mint';
+      kCacheVal.textContent = ui.noData;
+      kCacheSub.textContent = isZh ? '等待会话数据' : 'Waiting for session';
+      kCacheTip.innerHTML = `<div class="kt-head"><span>${esc(ui.cacheTipTitle)}</span></div><div class="kt-empty">${esc(ui.cacheWaiting)}</div>`;
+      kCacheCard.removeAttribute('title');
+    }
   }
 
   const groups = snap.quota?.allGroups || [];
@@ -1526,22 +1669,30 @@ function renderKpisAndHistory(snap: TelemetrySnapshot): void {
   renderGroupKpi(claGroup, kClaPct, kClaVal, kClaSub, '#F6C177');
 
   const items = (snap.history || []).slice().reverse().slice(0, 6);
-  if (items.length === 0) {
-    histList.innerHTML = `<li class="empty">${esc(st.historyEmpty)}</li>`;
-  } else {
-    const isClaudeSession = snap.personaId === 'opus' || snap.personaId === 'sonnet';
-    histList.innerHTML = items
-      .map((it) => {
-        const d = new Date(it.ts * 1000);
-        const t = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-        const m = (it.state in MOOD_LABELS ? it.state : 'idle') as PetMood;
-        const c = MOOD_LABELS[m].color;
-        const tool = it.toolName ? ` <span class="h-tool">${esc(it.toolName)}</span>` : '';
-        const rawText = (it.toolName && tLabels[it.toolName]) || mMap[m]?.bubble || mMap[m]?.label || it.bubble;
-        const text = isClaudeSession ? rawText.replace(/✦/g, '✳').replace(/🐾/g, '✳') : rawText;
-        return `<li><i style="background:${c}"></i><span>${esc(text)}${tool}</span><time>${t}</time></li>`;
-      })
-      .join('');
+  const isClaudeSession = snap.personaId === 'opus' || snap.personaId === 'sonnet';
+  let histSig = `${currentLang}|${isClaudeSession ? 1 : 0}|${items.length}`;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    histSig += `|${it.ts}:${it.state}:${it.toolName || ''}:${it.bubble || ''}`;
+  }
+  if (histSig !== lastStageHistSig) {
+    lastStageHistSig = histSig;
+    if (items.length === 0) {
+      histList.innerHTML = `<li class="empty">${esc(st.historyEmpty)}</li>`;
+    } else {
+      histList.innerHTML = items
+        .map((it) => {
+          const d = new Date(it.ts * 1000);
+          const t = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+          const m = (it.state in MOOD_LABELS ? it.state : 'idle') as PetMood;
+          const c = MOOD_LABELS[m].color;
+          const tool = it.toolName ? ` <span class="h-tool">${esc(it.toolName)}</span>` : '';
+          const rawText = (it.toolName && tLabels[it.toolName]) || mMap[m]?.bubble || mMap[m]?.label || it.bubble;
+          const text = isClaudeSession ? rawText.replace(/✦/g, '✳').replace(/🐾/g, '✳') : rawText;
+          return `<li><i style="background:${c}"></i><span>${esc(text)}${tool}</span><time>${t}</time></li>`;
+        })
+        .join('');
+    }
   }
 }
 
@@ -1563,7 +1714,10 @@ function render(snap: TelemetrySnapshot): void {
   if (snap.festival?.outfitMode) {
     selectedOutfitMode = snap.festival.outfitMode;
   }
-  pet.setPersonaOverride(previewPersona);
+  if (previewPersona !== lastStageOverridePersona) {
+    lastStageOverridePersona = previewPersona;
+    pet.setPersonaOverride(previewPersona);
+  }
   pet.update(snap, useTemp ? tempMood!.mood : previewMood, useTemp ? tempMood!.bubble : null);
   updateSelectionUi();
   updateWardrobeButtons();

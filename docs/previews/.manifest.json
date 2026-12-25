@@ -55,7 +55,7 @@
       ]
     },
     "action-spin.gif": {
-      "sha256": "0ef8467e191d7e817e7111b6ede7f123fc7dd1327a4542596b60decffe68f908",
+      "sha256": "cdfa1e7f670283caf3bca7b3eb8dd8af388af09e8e0394cf562faebaed53b7ed",
       "sources": [
         "ui-src/src/handoffFx.ts",
         "assets/pet/strips/neon/spin.webp",
