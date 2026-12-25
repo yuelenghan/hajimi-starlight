@@ -1364,10 +1364,12 @@ export const PET_SHARED_CSS = `
     transform-origin: 50% 58%;
     transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
   }
-  .pet-buddy-btn.duet-active .bf-carrier {
+  .pet-buddy-btn.duet-active .bf-carrier,
+  .pet-buddy-btn.mood-orbit .bf-carrier {
     transition: none !important;
   }
-  .pet-buddy-btn.duet-active .bf-wrap {
+  .pet-buddy-btn.duet-active .bf-wrap,
+  .pet-buddy-btn.mood-orbit .bf-wrap {
     animation: none !important;
     transition: none !important;
   }
@@ -1521,9 +1523,9 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-persona="carbon"][data-beat="reading"] .bf-wrap,
   .pet-stage[data-persona="opus"][data-beat="reading"] .bf-wrap { animation: hjBuddyRead 3.5s ease-in-out infinite; }
 
-  .pet-stage[data-beat="sleepy"] .pet-buddy-btn { transform: translate(-8px, 14px); }
+  .pet-stage[data-beat="sleepy"] .pet-buddy-btn { transform: translate(-34px, 12px); }
   .pet-stage[data-persona="opus"][data-beat="sleepy"] .pet-buddy-btn,
-  .pet-stage[data-persona="sonnet"][data-beat="sleepy"] .pet-buddy-btn { transform: translate(-2px, 12px); }
+  .pet-stage[data-persona="sonnet"][data-beat="sleepy"] .pet-buddy-btn { transform: translate(-22px, 10px); }
   .pet-stage[data-beat="sleepy"] .bf-wrap { animation: hjBuddySleep 4.6s ease-in-out infinite; }
 
   .pet-stage[data-beat="thinking"] .pet-buddy-btn { transform: translate(2px, -28px); }
@@ -1566,6 +1568,11 @@ export const PET_SHARED_CSS = `
   .pet-stage[data-beat="summoning"] .bf-wrap { animation: hjBuddySummon 1.25s ease-in-out infinite; }
   .pet-stage[data-beat="handoff_commander"] .bf-wrap,
   .pet-stage[data-beat="handoff_executor"] .bf-wrap { animation: hjBuddyHandoff 0.95s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+
+  .pet-stage[data-beat] .pet-buddy-btn.mood-orbit,
+  .pet-stage[data-beat] .pet-buddy-btn.duet-active {
+    transform: translate(0px, 0px) !important;
+  }
 
   .buddy-ring {
     display: none !important;
@@ -4071,6 +4078,7 @@ export function createPetWidget(
     currentPersona = target;
     stage.dataset.persona = target;
     clearBuddyTrick();
+    stopMoodCompanionLoop();
     const inHandoff = handoffRaf !== null || pendingLiveHandoff !== null;
     if (!inHandoff) {
       stage.classList.remove('persona-swap');
@@ -4253,6 +4261,17 @@ export function createPetWidget(
   }
 
   let activeDuet: ActiveStarDuet | null = null;
+  let duetPoseRestoreTimer: number | null = null;
+  let moodOrbitRaf: number | null = null;
+  let moodOrbitStartAt = 0;
+  let moodOrbitActiveMood: PetMood | '' = '';
+  let moodOrbitLastSparkAt = 0;
+
+  const MOOD_ORBIT_SUPPORTED = new Set<PetMood>([
+    'thinking', 'reading', 'coding', 'running', 'working', 'bg_tasks',
+    'celebrate', 'goal', 'compacting', 'summoning', 'error', 'surprised',
+    'quota_warn', 'greet', 'happy',
+  ]);
 
   const duetMesh = {
     active: false,
@@ -4294,6 +4313,361 @@ export function createPetWidget(
     duetMesh.touchStrength = 0;
   }
 
+  function restoreIdleClipPose(): void {
+    if (lastMood !== 'idle' || paused || collapsed) return;
+    const pack = getActiveSprites(currentPersona);
+    const openIdle = pack.idle_open || pack.greet || pack.wink || SPRITES.wink;
+    const blinkSrc = getCompatibleBlinkSprite(currentPersona);
+    if (currentFestival === 'normal' || hasFestivalStrip(currentFestival, 'idle')) {
+      startSmoothClip('idle', [openIdle], 180, true, false);
+    } else if (meshRenderer.supported) {
+      startMeshPoseLoop(openIdle, 'idle', blinkSrc);
+    } else {
+      setPetFrame(openIdle, true);
+    }
+  }
+
+  function flashDuetPose(useJump: boolean, holdMs: number): void {
+    if (paused || collapsed || lastMood !== 'idle') return;
+    const pack = getActiveSprites(currentPersona);
+    const poseAction = useJump ? 'celebrate' : 'greet';
+    const poseSrc = useJump
+      ? (pack.jump || pack.cheer || pack.celebrate || pack.greet || pack.wink)
+      : (pack.cheer || pack.greet || pack.wink);
+    if (!poseSrc) return;
+    if (currentFestival === 'normal' || hasFestivalStrip(currentFestival, poseAction)) {
+      startSmoothClip(poseAction, [poseSrc], useJump ? 320 : 400, true, false);
+    } else if (meshRenderer.supported) {
+      startMeshPoseLoop(poseSrc, poseAction);
+    } else {
+      setPetFrame(poseSrc, true);
+    }
+    if (duetPoseRestoreTimer !== null) window.clearTimeout(duetPoseRestoreTimer);
+    duetPoseRestoreTimer = window.setTimeout(() => {
+      duetPoseRestoreTimer = null;
+      restoreIdleClipPose();
+    }, holdMs);
+  }
+
+  function clearDuetPoseTimer(restoreIfIdle = false): void {
+    if (duetPoseRestoreTimer !== null) {
+      window.clearTimeout(duetPoseRestoreTimer);
+      duetPoseRestoreTimer = null;
+      if (restoreIfIdle) restoreIdleClipPose();
+    }
+  }
+
+  function stopMoodCompanionLoop(): void {
+    if (moodOrbitRaf !== null) {
+      cancelAnimationFrame(moodOrbitRaf);
+      moodOrbitRaf = null;
+    }
+    moodOrbitActiveMood = '';
+    buddyBtn.classList.remove('mood-orbit');
+    if (!activeDuet) {
+      resetDuetMesh();
+      bfCarrier.style.transform = '';
+      bfWrap.style.transform = '';
+    }
+  }
+
+  function startMoodCompanionLoop(mood: PetMood): void {
+    stopMoodCompanionLoop();
+    if (!MOOD_ORBIT_SUPPORTED.has(mood)) return;
+    if (paused || collapsed || document.hidden) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    moodOrbitActiveMood = mood;
+    moodOrbitStartAt = performance.now();
+    moodOrbitLastSparkAt = moodOrbitStartAt;
+
+    const tickMood = (now: number) => {
+      if (moodOrbitActiveMood !== mood || paused || collapsed || document.hidden) {
+        moodOrbitRaf = null;
+        return;
+      }
+      // Yield cleanly while a click/poke/pat duet plays or when user hovers/opens card/drags
+      if (activeDuet) {
+        buddyBtn.classList.remove('mood-orbit');
+        moodOrbitRaf = requestAnimationFrame(tickMood);
+        return;
+      }
+      if (buddyHovered || cardOpen || wheelOpen || isDraggingState) {
+        if (buddyBtn.classList.contains('mood-orbit')) {
+          buddyBtn.classList.remove('mood-orbit');
+          bfCarrier.style.transform = '';
+          bfWrap.style.transform = '';
+          resetDuetMesh();
+        }
+        moodOrbitRaf = requestAnimationFrame(tickMood);
+        return;
+      }
+
+      if (!buddyBtn.classList.contains('mood-orbit')) {
+        buddyBtn.classList.add('mood-orbit');
+      }
+
+      const elapsed = (now - moodOrbitStartAt) / 1000;
+      const pid = currentPersona;
+      const isClaude = isClaudePersona(pid);
+      let bx = 0;
+      let by = -18;
+      let bRot = 0;
+      let bsx = 1;
+      let bsy = 1;
+      let lookX = 0;
+      let lookY = 0;
+      let lookStr = 0;
+      let earBias = 0;
+
+      if (mood === 'thinking') {
+        if (pid === 'hydrogen') {
+          // Overheating kitten: star zips rapidly in wide halo loops over both ears!
+          const w = elapsed * ((Math.PI * 2) / 1.65);
+          bx = -72 + 34 * Math.cos(w);
+          by = -43 + 7.5 * Math.sin(w * 2);
+          bRot = 24 * Math.sin(w * 2);
+          bsx = 1 + 0.06 * Math.cos(w * 2);
+          bsy = 1 - 0.06 * Math.cos(w * 2);
+          lookX = Math.max(-1, Math.min(1, (bx + 74) / 36));
+          lookY = 0.85;
+          lookStr = 0.9;
+        } else if (pid === 'helium') {
+          // Agile turbo kitten: playful figure-8 cat-teaser arc above her ears
+          const w = elapsed * ((Math.PI * 2) / 2.15);
+          bx = -70 + 32 * Math.cos(w);
+          by = -40 + 10 * Math.sin(w * 2);
+          bRot = 18 * Math.sin(w * 2);
+          lookX = Math.max(-1, Math.min(1, (bx + 72) / 34));
+          lookY = 0.80;
+          lookStr = 0.85;
+          earBias = -0.35;
+        } else if (pid === 'carbon') {
+          // Stoic titan cat: star drifts brazenly right in front of her visor, gets glared off, repeats!
+          const p = (elapsed % 3.6) / 3.6;
+          if (p < 0.45) {
+            const u = duetSeg(p, 0, 0.45);
+            bx = duetLerp(-16, -54, u);
+            by = duetLerp(-40, -30, u) - 4 * Math.sin(u * Math.PI * 2);
+            bRot = -14 * u;
+            earBias = 0.72 * duetSeg(p, 0.25, 0.45);
+          } else if (p < 0.65) {
+            const u = (p - 0.45) / 0.20;
+            bx = -54 - 3 * Math.sin(u * Math.PI * 2);
+            by = -30 - 3 * Math.abs(Math.sin(u * Math.PI * 2));
+            bRot = -16 + 8 * Math.sin(u * Math.PI * 2);
+            earBias = 0.82;
+          } else {
+            const u = duetSeg(p, 0.65, 1.0);
+            bx = duetLerp(-54, -16, u);
+            by = duetLerp(-30, -40, u) - 6 * Math.sin(u * Math.PI);
+            bRot = duetLerp(-16, 10, u) * (1 - u);
+            earBias = 0.72 * (1 - u);
+          }
+          lookX = 0.72;
+          lookY = 0.35;
+          lookStr = 0.82;
+        } else if (pid === 'opus') {
+          // 840K deep scholar: serene wide astrolabe arc across upper hemisphere (zero cat traits)
+          const w = elapsed * ((Math.PI * 2) / 4.6);
+          bx = -64 + 40 * Math.cos(w);
+          by = -41 - 10 * Math.sin(w);
+          bRot = 8 * Math.sin(w);
+          lookX = Math.max(-0.75, Math.min(0.75, (bx + 68) / 46));
+          lookY = 0.65;
+          lookStr = 0.65;
+        } else if (pid === 'sonnet') {
+          // Poetic collaborator: lyrical S-ribbon weave above shoulders
+          const w = elapsed * ((Math.PI * 2) / 2.75);
+          bx = -64 + 36 * Math.cos(w);
+          by = -39 + 11 * Math.sin(w * 2);
+          bRot = 14 * Math.cos(w * 2);
+          lookX = Math.max(-0.8, Math.min(0.8, (bx + 68) / 42));
+          lookY = 0.65;
+          lookStr = 0.72;
+        } else {
+          // Neon flagship catgirl: luminous constellation crescent sweeping overhead
+          const w = elapsed * ((Math.PI * 2) / 3.1);
+          bx = -64 + 34 * Math.cos(w);
+          by = -43 + 9 * Math.sin(w);
+          bRot = 12 * Math.sin(w);
+          lookX = Math.max(-0.9, Math.min(0.9, (bx + 68) / 40));
+          lookY = 0.72;
+          lookStr = 0.78;
+        }
+      } else if (mood === 'reading') {
+        // Warm floating reading lamp hovering right near the book/eye-line & dipping on page turns
+        const per = (pid === 'hydrogen' || pid === 'helium' || pid === 'sonnet') ? 1.85
+          : (pid === 'carbon' || pid === 'opus') ? 3.4 : 2.55;
+        const w = elapsed * ((Math.PI * 2) / per);
+        const dip = Math.max(0, Math.sin(w));
+        bx = (isClaude ? -38 : -48) - 8 * dip;
+        by = -36 + 11 * dip;
+        bRot = (isClaude ? -10 : -16) - 9 * dip;
+        bsx = 1 + 0.04 * dip;
+        bsy = 1 + 0.04 * dip;
+        lookX = 0.55;
+        lookY = 0.25 - 0.15 * dip;
+        lookStr = 0.55;
+      } else if (mood === 'coding' || mood === 'running' || mood === 'working' || mood === 'bg_tasks') {
+        if (pid === 'hydrogen' || pid === 'helium') {
+          // Hyped turbo kittens: star zips between shoulder-peek & excited ear-high cheer-hop!
+          const w = elapsed * ((Math.PI * 2) / 1.45);
+          bx = -28 + 18 * Math.cos(w);
+          by = -34 - 12 * Math.abs(Math.sin(w));
+          bRot = -14 * Math.cos(w);
+          bsx = 1 + 0.07 * Math.sin(w * 2);
+          bsy = 1 - 0.07 * Math.sin(w * 2);
+          lookX = 0.7;
+          lookY = 0.45;
+          lookStr = 0.65;
+        } else if (pid === 'carbon' || pid === 'opus') {
+          // Disciplined steady floating tactical lamp / lantern hovering close beside shoulder
+          const w = elapsed * ((Math.PI * 2) / 3.2);
+          bx = -34 + 10 * Math.sin(w);
+          by = -36 + 5 * Math.cos(w);
+          bRot = -6 * Math.cos(w);
+          lookX = 0.5;
+          lookY = 0.35;
+          lookStr = 0.45;
+        } else {
+          // Neon & Sonnet: attentive shoulder co-pilot leaning in & tapping rhythm
+          const w = elapsed * ((Math.PI * 2) / 2.1);
+          bx = -38 + 14 * Math.sin(w);
+          by = -32 - 8 * Math.abs(Math.sin(w * 1.5));
+          bRot = -12 + 10 * Math.sin(w);
+          bsx = 1 + 0.05 * Math.sin(w * 3);
+          bsy = 1 - 0.05 * Math.sin(w * 3);
+          lookX = 0.62;
+          lookY = 0.38;
+          lookStr = 0.58;
+        }
+      } else if (mood === 'celebrate') {
+        // Wide joyful victory ribbon loop all the way across her head!
+        const per = (pid === 'hydrogen' || pid === 'helium') ? 1.65 : (pid === 'carbon' || pid === 'opus') ? 2.45 : 2.0;
+        const w = elapsed * ((Math.PI * 2) / per);
+        bx = -54 + 52 * Math.cos(w);
+        by = -35 - 15 * Math.sin(w * 2);
+        bRot = 20 * Math.sin(w * 2);
+        bsx = 1 + 0.09 * Math.abs(Math.sin(w));
+        bsy = 1 + 0.09 * Math.abs(Math.sin(w));
+        lookX = Math.max(-0.9, Math.min(0.9, (bx + 62) / 52));
+        lookY = 0.7;
+        lookStr = 0.72;
+      } else if (mood === 'goal') {
+        // Guiding North Star hovering right above her crown!
+        const w = elapsed * ((Math.PI * 2) / 2.4);
+        bx = -76 + 16 * Math.sin(w);
+        by = -48 - 3.5 * Math.cos(w * 2);
+        bRot = 10 * Math.sin(w);
+        bsx = 1.06 + 0.06 * Math.sin(w * 2);
+        bsy = 1.06 + 0.06 * Math.sin(w * 2);
+        lookX = 0.15 * Math.sin(w);
+        lookY = 0.92;
+        lookStr = 0.78;
+      } else if (mood === 'error' || mood === 'surprised' || mood === 'quota_warn') {
+        // Startled leap away -> worried swoop right over to pat/comfort -> recoil!
+        const p = (elapsed % 2.8) / 2.8;
+        if (p < 0.25) {
+          const u = duetSeg(p, 0, 0.25);
+          bx = duetLerp(-42, 2, u);
+          by = duetLerp(-30, -46, u);
+          bRot = 22 * Math.sin(u * Math.PI * 4);
+          bsx = 0.92;
+          bsy = 1.10;
+        } else if (p < 0.75) {
+          const u = duetSeg(p, 0.25, 0.50);
+          const pat = p >= 0.50 ? Math.sin(((p - 0.50) / 0.25) * Math.PI * 2) : 0;
+          bx = duetLerp(2, isClaude ? -42 : -48, u) - 3 * pat;
+          by = duetLerp(-46, -32, u) + 3 * Math.abs(pat);
+          bRot = -14 * u + 6 * pat;
+          lookX = 0.78;
+          lookY = 0.35;
+          lookStr = 0.75;
+        } else {
+          const u = duetSeg(p, 0.75, 1.0);
+          bx = duetLerp(isClaude ? -42 : -48, -42, u);
+          by = -32 - 6 * Math.sin(u * Math.PI);
+          bRot = -8 * (1 - u);
+          lookX = 0.65;
+          lookStr = 0.55;
+        }
+      } else if (mood === 'compacting') {
+        // Helper star bounces right onto the suitcase lid to press it shut, then pops up on clasp snap!
+        const p = (elapsed % 1.45) / 1.45;
+        if (p < 0.42) {
+          const u = duetSeg(p, 0, 0.42);
+          bx = -46;
+          by = duetLerp(-44, -14, u);
+          bsx = 1 + 0.18 * u;
+          bsy = 1 - 0.20 * u;
+          bRot = -10 * u;
+        } else {
+          const u = duetSeg(p, 0.42, 1.0);
+          bx = -46 + 10 * Math.sin(u * Math.PI);
+          by = duetLerp(-14, -44, u) - 6 * Math.sin(u * Math.PI);
+          bsx = 0.92 + 0.08 * u;
+          bsy = 1.12 - 0.12 * u;
+          bRot = 14 * Math.sin(u * Math.PI);
+        }
+        lookX = 0.55;
+        lookY = 0.4;
+        lookStr = 0.6;
+      } else if (mood === 'summoning') {
+        // Active chakra beacon orbiting overhead around her hand-seal
+        const w = elapsed * ((Math.PI * 2) / 1.8);
+        bx = -64 + 40 * Math.cos(w);
+        by = -42 + 9 * Math.sin(w);
+        bRot = 18 * Math.cos(w);
+        bsx = 1.06;
+        bsy = 1.06;
+        lookX = Math.max(-0.9, Math.min(0.9, (bx + 66) / 42));
+        lookY = 0.8;
+        lookStr = 0.7;
+      } else {
+        // greet / happy: lively welcoming hop right next to her cheek
+        const w = elapsed * ((Math.PI * 2) / 1.5);
+        bx = -44 + 10 * Math.sin(w);
+        by = -30 - 12 * Math.abs(Math.sin(w));
+        bRot = -12 * Math.cos(w);
+        lookX = 0.72;
+        lookY = 0.45;
+        lookStr = 0.68;
+      }
+
+      const safeBx = Math.max(-108, Math.min(4, bx));
+      const safeBy = Math.max(-52, Math.min(12, by));
+      bfCarrier.style.transform = `translate3d(${safeBx.toFixed(1)}px, ${safeBy.toFixed(1)}px, 0)`;
+      bfWrap.style.transform = `rotate(${bRot.toFixed(1)}deg) scale(${bsx.toFixed(3)}, ${bsy.toFixed(3)})`;
+
+      duetMesh.active = true;
+      duetMesh.lookX = lookX;
+      duetMesh.lookY = lookY;
+      duetMesh.lookStrength = lookStr;
+      duetMesh.earFoldBias = isClaude ? 0 : earBias;
+      duetMesh.earRateMult = (mood === 'thinking' && !isClaude) ? 1.55 : 1;
+      duetMesh.tailSpeedMult = (mood === 'celebrate' && !isClaude) ? 1.5 : 1;
+      duetMesh.purrBoost = 0;
+      duetMesh.touchMode = 0;
+      duetMesh.touchStrength = 0;
+
+      // Occasional subtle ambient sparks near star during lively moods
+      if (now - moodOrbitLastSparkAt > (mood === 'celebrate' ? 1400 : 2600)) {
+        moodOrbitLastSparkAt = now;
+        if (mood === 'celebrate' || mood === 'thinking' || mood === 'reading' || mood === 'goal') {
+          const rx = Math.max(0.18, Math.min(0.84, (safeBx + 79) / 128 + 0.5));
+          const ry = Math.max(0.12, Math.min(0.68, 0.52 + safeBy / 128));
+          const glyphs = isClaude
+            ? (mood === 'celebrate' ? ['✳', '✨', '♪'] : ['✳', '✧'])
+            : (mood === 'celebrate' ? ['✦', '♡', '✨'] : ['✦', '✧']);
+          spawnTouchParticles(rx, ry, glyphs, mood === 'celebrate' ? 3 : 2);
+        }
+      }
+
+      moodOrbitRaf = requestAnimationFrame(tickMood);
+    };
+    moodOrbitRaf = requestAnimationFrame(tickMood);
+  }
+
   function restoreFamiliarForCurrentMood(): void {
     const m = (lastMood || (stage.dataset.mood as PetMood) || 'idle') as PetMood;
     if (m === 'running' || m === 'exploring' || m === 'working') {
@@ -4316,6 +4690,7 @@ export function createPetWidget(
   }
 
   function clearBuddyTrick(): void {
+    clearDuetPoseTimer(true);
     if (activeDuet) {
       if (activeDuet.rafId !== null) {
         cancelAnimationFrame(activeDuet.rafId);
@@ -4326,6 +4701,7 @@ export function createPetWidget(
       activeDuet = null;
       resetDuetMesh();
       buddyBtn.classList.remove('duet-active', 'duet-shimmer', 'duet-glint', 'shy', 'burst');
+      petTouchWrap.classList.remove('pet-blush');
       bfCarrier.style.transform = '';
       bfWrap.style.transform = '';
       if (hadBody) {
@@ -4340,10 +4716,12 @@ export function createPetWidget(
         restoreFamiliarForCurrentMood();
       }
     } else {
-      resetDuetMesh();
+      if (!moodOrbitActiveMood) {
+        resetDuetMesh();
+        bfCarrier.style.transform = '';
+        bfWrap.style.transform = '';
+      }
       buddyBtn.classList.remove('duet-active', 'duet-shimmer', 'duet-glint');
-      bfCarrier.style.transform = '';
-      bfWrap.style.transform = '';
     }
   }
 
@@ -4389,27 +4767,27 @@ export function createPetWidget(
 
     clearBuddyTrick();
 
-    const speedMul = currentPersona === 'hydrogen' ? 0.86
-      : currentPersona === 'helium' ? 0.92
+    const speedMul = currentPersona === 'hydrogen' ? 0.88
+      : currentPersona === 'helium' ? 0.93
         : currentPersona === 'sonnet' ? 0.96
           : currentPersona === 'neon' ? 1.04
-            : currentPersona === 'carbon' ? 1.08
-              : 1.12;
+            : currentPersona === 'carbon' ? 1.06
+              : 1.10;
     const baseDurMs: Record<StarDuetKind, number> = {
-      'cat-laser-pounce': 3050,
-      'cat-cheek-nuzzle': 3250,
-      'cat-paw-swat': 3000,
-      'cat-ear-radar': 2750,
-      'cat-star-juggle': 2850,
-      'claude-astrolabe-orbit': 3450,
-      'claude-waltz-glide': 2950,
-      'react-poke-dart': combo ? 1220 : 920,
-      'react-poke-nuzzle': combo ? 1240 : 1020,
-      'react-poke-swat': combo ? 1160 : 960,
-      'react-poke-chime': combo ? 1220 : 1020,
-      'react-pet-snuggle': 1480,
-      'react-pet-claude': 1480,
-      'react-star-click': 680,
+      'cat-laser-pounce': 3200,
+      'cat-cheek-nuzzle': 3400,
+      'cat-paw-swat': 3200,
+      'cat-ear-radar': 2900,
+      'cat-star-juggle': 3050,
+      'claude-astrolabe-orbit': 3500,
+      'claude-waltz-glide': 3100,
+      'react-poke-dart': combo ? 1320 : 1020,
+      'react-poke-nuzzle': combo ? 1320 : 1080,
+      'react-poke-swat': combo ? 1240 : 1040,
+      'react-poke-chime': combo ? 1260 : 1080,
+      'react-pet-snuggle': 1700,
+      'react-pet-claude': 1650,
+      'react-star-click': 720,
     };
     const durMs = Math.round(baseDurMs[kind] * (isIdleSkit ? speedMul : 1));
     const drivesBody = isIdleSkit;
@@ -4475,254 +4853,290 @@ export function createPetWidget(
         if (p < 0.14) {
           const u = duetSeg(p, 0, 0.14);
           bx = duetLerp(0, -46, u);
-          by = duetLerp(0, -44, u);
-          bRot = -14 * u;
-          duetMesh.lookX = 0.72 * u;
-          duetMesh.lookY = 0.85 * u;
+          by = duetLerp(0, -46, u);
+          bRot = -18 * u;
+          duetMesh.lookX = 0.78 * u;
+          duetMesh.lookY = 0.88 * u;
           duetMesh.lookStrength = u;
-          duetMesh.earFoldBias = -0.58 * u;
-          duetMesh.earRateMult = 1 + 1.1 * u;
-          duetMesh.tailSpeedMult = 1 + 1.0 * u;
+          duetMesh.earFoldBias = -0.65 * u;
+          duetMesh.earRateMult = 1 + 1.3 * u;
+          duetMesh.tailSpeedMult = 1 + 1.2 * u;
         } else if (p < 0.44) {
+          // Teasing figure-8 laser arc + authentic feline butt-wiggle crouch anticipation!
           const u = (p - 0.14) / 0.30;
-          bx = -72 + 26 * Math.cos(u * Math.PI * 2);
-          by = -44 + 6.5 * Math.sin(u * Math.PI * 4);
-          bRot = 18 * Math.sin(u * Math.PI * 4);
-          bsx = 1 + 0.06 * Math.cos(u * Math.PI * 4);
-          bsy = 1 - 0.06 * Math.cos(u * Math.PI * 4);
+          bx = -74 + 30 * Math.cos(u * Math.PI * 2);
+          by = -44 + 7.5 * Math.sin(u * Math.PI * 4);
+          bRot = 22 * Math.sin(u * Math.PI * 4);
+          bsx = 1 + 0.08 * Math.cos(u * Math.PI * 4);
+          bsy = 1 - 0.08 * Math.cos(u * Math.PI * 4);
           const crouch = Math.sin(u * Math.PI);
-          petY = 2.4 * crouch;
-          petSx = 1 + 0.042 * crouch;
-          petSy = 1 - 0.046 * crouch;
-          petRot = ((bx + 72) / 26) * 2.4;
+          const wiggle = Math.sin(u * Math.PI * 6) * crouch;
+          petX = 3.2 * wiggle;
+          petY = 4.2 * crouch;
+          petSx = 1 + 0.085 * crouch;
+          petSy = 1 - 0.092 * crouch;
+          petRot = ((bx + 74) / 30) * 4.5 + 1.6 * wiggle;
+          shScale = 1 + 0.12 * crouch;
           duetMesh.lookX = Math.max(-1, Math.min(1, (bx + 76) / 30));
-          duetMesh.lookY = 0.88;
+          duetMesh.lookY = 0.92;
           duetMesh.lookStrength = 1;
-          duetMesh.earFoldBias = -0.70;
-          duetMesh.earRateMult = 2.3;
-          duetMesh.tailSpeedMult = 2.4;
+          duetMesh.earFoldBias = -0.78;
+          duetMesh.earRateMult = 2.6;
+          duetMesh.tailSpeedMult = 2.8;
           duetMesh.touchMode = 3;
-          duetMesh.touchX = duetMesh.lookX * 0.6;
-          duetMesh.touchY = -0.85;
-          duetMesh.touchStrength = 0.78 * crouch;
+          duetMesh.touchX = duetMesh.lookX * 0.7;
+          duetMesh.touchY = -0.95;
+          duetMesh.touchStrength = 0.92 * crouch;
           fireOnce('laser-glint', () => {
             buddyBtn.classList.add('face-happy', 'duet-glint');
             duet.changedFamiliar = true;
+            spawnTouchParticles(0.54, 0.14, ['✦', '✧'], 2);
           });
-        } else if (p < 0.62) {
-          const u = (p - 0.44) / 0.18;
+        } else if (p < 0.64) {
+          // BIG CAT POUNCE LUNGE + frantic 720° evasive star escape!
+          const u = (p - 0.44) / 0.20;
           const arc = Math.sin(u * Math.PI);
-          petX = 5.2 * arc;
-          petY = -10.5 * arc;
-          petRot = 3.6 * arc;
-          petSx = 1 - 0.032 * arc;
-          petSy = 1 + 0.048 * arc;
-          shScale = 1 - 0.24 * arc;
-          shOp = 0.90 - 0.34 * arc;
+          petX = 15.0 * arc;
+          petY = -18.0 * arc;
+          petRot = 8.2 * arc;
+          petSx = 1 - 0.065 * arc;
+          petSy = 1 + 0.095 * arc;
+          shScale = 1 - 0.34 * arc;
+          shOp = 0.90 - 0.44 * arc;
           const dodge = duetSmooth(u);
-          bx = duetLerp(-46, 2, dodge);
-          by = duetLerp(-44, -24, dodge) - 7 * arc;
-          bRot = 360 * dodge;
-          bsx = 0.94 + 0.12 * arc;
-          bsy = 1.08 - 0.08 * arc;
-          duetMesh.lookX = 0.85;
-          duetMesh.lookY = 0.65 * (1 - u * 0.4);
+          bx = duetLerp(-44, 4, dodge);
+          by = duetLerp(-44, -34, dodge) - 10 * arc;
+          bRot = 720 * dodge;
+          bsx = 0.90 + 0.16 * arc;
+          bsy = 1.12 - 0.10 * arc;
+          duetMesh.lookX = 0.92;
+          duetMesh.lookY = 0.72 * (1 - u * 0.35);
           duetMesh.lookStrength = 1;
-          duetMesh.earFoldBias = -0.78;
-          duetMesh.tailSpeedMult = 2.6;
+          duetMesh.earFoldBias = -0.84;
+          duetMesh.tailSpeedMult = 3.0;
           duetMesh.touchMode = 3;
-          duetMesh.touchX = 0.8;
+          duetMesh.touchX = 0.95;
           duetMesh.touchY = 1.0;
           duetMesh.touchStrength = arc;
           fireOnce('pounce-dodge', () => {
             duet.changedFamiliar = true;
             setFamiliarShape(false, 'warn', false);
+            flashDuetPose(true, 620);
             triggerDuetSparkBurst(false);
-            spawnTouchParticles(0.66, 0.22, ['✦', '✧', '⚡'], 4);
+            spawnTouchParticles(0.72, 0.20, ['🐾', '⚡', '✦', '💦'], 5);
           });
-        } else if (p < 0.78) {
-          const u = (p - 0.62) / 0.16;
+        } else if (p < 0.82) {
+          // Bouncy landing squash + mocking star double-hop!
+          const u = (p - 0.64) / 0.18;
           const land = Math.sin(u * Math.PI);
-          petY = 1.6 * land;
-          petSx = 1 + 0.03 * land;
-          petSy = 1 - 0.032 * land;
-          bx = duetLerp(2, -6, land);
-          by = -24 - 9 * Math.sin(u * Math.PI);
-          bRot = 360 - 12 * land;
-          duetMesh.lookX = 0.82 * (1 - u * 0.4);
-          duetMesh.lookY = 0.35 * (1 - u * 0.4);
-          duetMesh.lookStrength = 1 - u * 0.4;
-          duetMesh.tailSpeedMult = 1.7;
+          petY = 3.4 * land;
+          petSx = 1 + 0.075 * land;
+          petSy = 1 - 0.08 * land;
+          petRot = -2.2 * land;
+          const dblHop = Math.abs(Math.sin(u * Math.PI * 2));
+          bx = duetLerp(4, -10, land);
+          by = -30 - 14 * dblHop;
+          bRot = 720 - 16 * Math.sin(u * Math.PI * 2);
+          duetMesh.lookX = 0.88 * (1 - u * 0.35);
+          duetMesh.lookY = 0.42 * (1 - u * 0.35);
+          duetMesh.lookStrength = 1 - u * 0.35;
+          duetMesh.tailSpeedMult = 1.8;
           fireOnce('pounce-giggle', () => {
             duet.changedFamiliar = true;
             setFamiliarShape(false, 'happy', false);
           });
         } else {
-          const u = duetSeg(p, 0.78, 1.0);
-          bx = duetLerp(2, 0, u);
-          by = duetLerp(-24, 0, u);
-          bRot = 360;
-          duetMesh.lookX = 0.45 * (1 - u);
-          duetMesh.lookY = 0.18 * (1 - u);
+          const u = duetSeg(p, 0.82, 1.0);
+          bx = duetLerp(4, 0, u);
+          by = duetLerp(-30, 0, u);
+          bRot = 720;
+          duetMesh.lookX = 0.5 * (1 - u);
+          duetMesh.lookY = 0.2 * (1 - u);
           duetMesh.lookStrength = 0.6 * (1 - u);
         }
       } else if (kind === 'cat-cheek-nuzzle') {
-        if (p < 0.24) {
-          const u = duetSeg(p, 0, 0.24);
-          bx = duetLerp(0, -45, u);
-          by = duetLerp(0, -23, u);
-          bRot = -12 * u;
-          duetMesh.lookX = 0.82 * u;
-          duetMesh.lookY = 0.22 * u;
+        if (p < 0.22) {
+          const u = duetSeg(p, 0, 0.22);
+          bx = duetLerp(0, -56, u);
+          by = duetLerp(0, -24, u);
+          bRot = -16 * u;
+          duetMesh.lookX = 0.88 * u;
+          duetMesh.lookY = 0.25 * u;
           duetMesh.lookStrength = u;
-          if (p >= 0.10) {
+          if (p >= 0.08) {
             fireOnce('nuzzle-soft', () => {
               duet.changedFamiliar = true;
               setFamiliarShape(true, 'happy', false);
             });
           }
-        } else if (p < 0.74) {
-          const u = (p - 0.24) / 0.50;
+        } else if (p < 0.76) {
+          // Deep mutual cheek nuzzle with visible rosy blush, happy pose flash, folded ears & purr!
+          const u = (p - 0.22) / 0.54;
           const env = Math.sin(u * Math.PI);
-          const rub = Math.sin(u * Math.PI * 3);
-          bx = -45 - 4.2 * rub;
-          by = -23 + 2.4 * Math.cos(u * Math.PI * 3);
-          bRot = -14 + 7.5 * rub;
-          bsx = 0.94 + 0.06 * rub;
-          bsy = 1.06 - 0.06 * rub;
-          petX = 3.6 * env;
-          petY = 1.0 * env;
-          petRot = 4.2 * env + 0.8 * rub * env;
-          petSx = 1 + 0.02 * env;
-          petSy = 1 - 0.02 * env;
-          duetMesh.lookX = 0.85;
-          duetMesh.lookY = 0.20;
+          const rub = Math.sin(u * Math.PI * 3.5);
+          bx = -56 - 5.5 * rub;
+          by = -24 + 3.2 * Math.cos(u * Math.PI * 3.5);
+          bRot = -16 + 10 * rub;
+          bsx = 0.90 + 0.09 * rub;
+          bsy = 1.10 - 0.09 * rub;
+          petX = 9.0 * env + 1.5 * rub * env;
+          petY = 2.2 * env;
+          petRot = 8.5 * env + 1.6 * rub * env;
+          petSx = 1 + 0.045 * env;
+          petSy = 1 - 0.045 * env;
+          duetMesh.lookX = 0.92;
+          duetMesh.lookY = 0.22;
           duetMesh.lookStrength = env;
-          duetMesh.earFoldBias = 0.58 * env;
-          duetMesh.purrBoost = 0.0024 * env;
-          duetMesh.tailSpeedMult = 0.72;
+          duetMesh.earFoldBias = 0.72 * env;
+          duetMesh.purrBoost = 0.0028 * env;
+          duetMesh.tailSpeedMult = 0.68;
           duetMesh.touchMode = 1;
-          duetMesh.touchX = 0.82;
+          duetMesh.touchX = 0.92;
           duetMesh.touchY = -0.1;
-          duetMesh.touchStrength = 0.92 * env;
+          duetMesh.touchStrength = 1.0 * env;
           fireOnce('nuzzle-blush', () => {
             duet.changedFamiliar = true;
             buddyBtn.classList.add('shy', 'show-hearts', 'duet-shimmer');
-            spawnTouchParticles(0.70, 0.36, ['♡', '✦', '💕'], 4);
+            petTouchWrap.classList.add('pet-blush');
+            flashDuetPose(false, 1350);
+            spawnTouchParticles(0.68, 0.34, ['♡', '💕', '✦', '♪'], 5);
           });
-          if (p >= 0.54) {
+          if (p >= 0.48) {
             fireOnce('nuzzle-hearts2', () => {
-              spawnTouchParticles(0.68, 0.30, ['♡', '✨', '♪'], 3);
+              spawnTouchParticles(0.66, 0.26, ['♡', '💕', '✨'], 4);
             });
           }
         } else {
-          const u = duetSeg(p, 0.74, 1.0);
-          bx = duetLerp(-45, 0, u);
-          by = duetLerp(-23, 0, u) - 4 * Math.sin(u * Math.PI);
-          bRot = duetLerp(-14, 0, u);
-          duetMesh.lookX = 0.5 * (1 - u);
-          duetMesh.lookStrength = 0.5 * (1 - u);
-          duetMesh.earFoldBias = 0.24 * (1 - u);
-          if (p >= 0.84) {
+          const u = duetSeg(p, 0.76, 1.0);
+          bx = duetLerp(-56, 0, u);
+          by = duetLerp(-24, 0, u) - 6 * Math.sin(u * Math.PI);
+          bRot = duetLerp(-16, 0, u);
+          duetMesh.lookX = 0.55 * (1 - u);
+          duetMesh.lookStrength = 0.55 * (1 - u);
+          duetMesh.earFoldBias = 0.28 * (1 - u);
+          if (p >= 0.80) {
             fireOnce('nuzzle-end', () => {
               buddyBtn.classList.remove('shy', 'duet-shimmer');
+              petTouchWrap.classList.remove('pet-blush');
               setFamiliarShape(false, 'happy', false);
             });
           }
         }
       } else if (kind === 'cat-paw-swat') {
-        if (p < 0.18) {
-          const u = duetSeg(p, 0, 0.18);
-          bx = duetLerp(0, -48, u);
-          by = duetLerp(0, -28, u);
-          bRot = -10 * u;
-          duetMesh.lookX = 0.65 * u;
-          duetMesh.lookY = 0.35 * u;
+        if (p < 0.16) {
+          const u = duetSeg(p, 0, 0.16);
+          bx = duetLerp(0, -58, u);
+          by = duetLerp(0, -32, u);
+          bRot = -14 * u;
+          duetMesh.lookX = 0.72 * u;
+          duetMesh.lookY = 0.38 * u;
           duetMesh.lookStrength = u;
         } else if (p < 0.36) {
-          const u = (p - 0.18) / 0.18;
-          bx = -48 - 3.5 * Math.sin(u * Math.PI * 2);
-          by = -28 - 5.5 * Math.abs(Math.sin(u * Math.PI * 2));
-          bRot = -12 * Math.sin(u * Math.PI * 2);
-          duetMesh.lookX = 0.65;
-          duetMesh.lookY = 0.35;
+          // Star bounces brazenly right in front of her visor 3 times -> Carbon airplane ears + anime anger vein!
+          const u = (p - 0.16) / 0.20;
+          bx = -58 - 4.5 * Math.sin(u * Math.PI * 3);
+          by = -32 - 7.5 * Math.abs(Math.sin(u * Math.PI * 3));
+          bRot = -16 * Math.sin(u * Math.PI * 3);
+          duetMesh.lookX = 0.72;
+          duetMesh.lookY = 0.38;
           duetMesh.lookStrength = 1;
-          duetMesh.earFoldBias = 0.86 * duetSeg(p, 0.20, 0.36);
-          duetMesh.tailSpeedMult = 1.65;
+          duetMesh.earFoldBias = 0.95 * duetSeg(p, 0.18, 0.34);
+          duetMesh.tailSpeedMult = 1.9;
           fireOnce('swat-tease', () => {
             duet.changedFamiliar = true;
             setFamiliarShape(false, 'happy', false);
           });
+          if (p >= 0.28) {
+            fireOnce('swat-anger', () => {
+              spawnTouchParticles(0.66, 0.20, ['💢'], 2);
+            });
+          }
         } else if (p < 0.48) {
+          // Dramatic wind-up left -> CRISP CAT PAW SWAT RIGHT!
           const u = (p - 0.36) / 0.12;
-          if (u < 0.40) {
-            const w = duetSmooth(u / 0.40);
-            petX = -2.4 * w;
-            petRot = -2.6 * w;
-            bx = -48;
-            by = -28;
-            duetMesh.earFoldBias = 0.92;
-            duetMesh.lookX = 0.65;
-            duetMesh.lookY = 0.35;
+          if (u < 0.42) {
+            const w = duetSmooth(u / 0.42);
+            petX = -6.0 * w;
+            petRot = -6.2 * w;
+            petSx = 1 + 0.04 * w;
+            petSy = 1 - 0.04 * w;
+            bx = -58;
+            by = -32;
+            duetMesh.earFoldBias = 0.98;
+            duetMesh.lookX = 0.72;
+            duetMesh.lookY = 0.38;
             duetMesh.lookStrength = 1;
           } else {
-            const s = duetSmooth((u - 0.40) / 0.60);
-            petX = duetLerp(-2.4, 6.4, s);
-            petRot = duetLerp(-2.6, 4.4, s);
-            bx = duetLerp(-48, -22, s);
-            by = duetLerp(-28, -42, s);
-            bRot = 110 * s;
-            bsx = 1.14 - 0.14 * s;
-            bsy = 0.86 + 0.14 * s;
-            duetMesh.lookX = 0.85;
-            duetMesh.lookY = 0.4;
+            const s = duetSmooth((u - 0.42) / 0.58);
+            petX = duetLerp(-6.0, 14.5, s);
+            petRot = duetLerp(-6.2, 9.2, s);
+            petSx = 0.94 + 0.08 * s;
+            petSy = 1.05 - 0.04 * s;
+            bx = duetLerp(-58, -14, s);
+            by = duetLerp(-32, -48, s);
+            bRot = 140 * s;
+            bsx = 1.24 - 0.24 * s;
+            bsy = 0.78 + 0.22 * s;
+            duetMesh.lookX = 0.95;
+            duetMesh.lookY = 0.45;
             duetMesh.lookStrength = 1;
-            duetMesh.earFoldBias = 0.90;
+            duetMesh.earFoldBias = 0.96;
             duetMesh.touchMode = 4;
             duetMesh.touchX = 1.0;
-            duetMesh.touchY = 0.1;
+            duetMesh.touchY = 0.15;
             duetMesh.touchStrength = Math.sin(s * Math.PI);
             fireOnce('swat-hit', () => {
               duet.changedFamiliar = true;
               setFamiliarShape(false, 'warn', false);
               triggerDuetSparkBurst(false);
-              spawnTouchParticles(0.68, 0.34, ['✦', '💢', '✧'], 4);
+              spawnTouchParticles(0.72, 0.32, ['💥', '✦', '💢', '✧'], 5);
             });
           }
-        } else if (p < 0.78) {
-          const u = (p - 0.48) / 0.30;
+        } else if (p < 0.80) {
+          // Star flies to right edge, COMICALLY SQUASHES / BONKS against wall, ricochets dizzy 720°!
+          const u = (p - 0.48) / 0.32;
           const recov = duetSeg(p, 0.48, 0.62);
-          petX = 6.4 * (1 - recov);
-          petRot = 4.4 * (1 - recov);
-          if (u < 0.38) {
-            const k = duetSmooth(u / 0.38);
-            bx = duetLerp(-22, 3, k);
-            by = duetLerp(-42, -50, Math.sin(k * Math.PI * 0.5)) + 16 * k * k;
-            bRot = duetLerp(110, 420, k);
-          } else if (u < 0.72) {
-            const k = (u - 0.38) / 0.34;
-            bx = duetLerp(3, -12, Math.sin(k * Math.PI));
-            by = duetLerp(-34, -14, k) - 10 * Math.sin(k * Math.PI);
-            bRot = duetLerp(420, 660, k);
+          petX = 14.5 * (1 - recov);
+          petRot = 9.2 * (1 - recov);
+          if (u < 0.22) {
+            const k = duetSmooth(u / 0.22);
+            bx = duetLerp(-14, 4, k);
+            by = duetLerp(-48, -46, k);
+            bRot = duetLerp(140, 320, k);
+            // Comic wall-bonk squash on impact!
+            const bonk = u > 0.14 ? Math.sin(((u - 0.14) / 0.08) * Math.PI) : 0;
+            bsx = 1 - 0.28 * bonk;
+            bsy = 1 + 0.30 * bonk;
+            if (u > 0.16) {
+              fireOnce('swat-bonk', () => {
+                triggerDuetSparkBurst(false);
+                spawnTouchParticles(0.86, 0.22, ['💦', '✧'], 2);
+              });
+            }
+          } else if (u < 0.68) {
+            const k = (u - 0.22) / 0.46;
+            bx = duetLerp(4, -26, Math.sin(k * Math.PI));
+            by = duetLerp(-46, -12, k) - 12 * Math.sin(k * Math.PI);
+            bRot = duetLerp(320, 660, k);
           } else {
-            const k = (u - 0.72) / 0.28;
-            bx = duetLerp(3, 1, k);
-            by = -14 - 8 * Math.sin(k * Math.PI);
+            const k = (u - 0.68) / 0.32;
+            bx = duetLerp(4, -2, k);
+            by = -12 - 10 * Math.sin(k * Math.PI);
             bRot = duetLerp(660, 720, k);
           }
-          duetMesh.lookX = duetLerp(0.92, 0.55, u);
-          duetMesh.lookY = 0.25 * (1 - u);
+          duetMesh.lookX = duetLerp(0.95, 0.55, u);
+          duetMesh.lookY = 0.28 * (1 - u);
           duetMesh.lookStrength = 1 - u * 0.35;
-          duetMesh.earFoldBias = 0.62 * (1 - u);
+          duetMesh.earFoldBias = 0.68 * (1 - u);
         } else {
-          const u = (p - 0.78) / 0.22;
-          const shake = u < 0.38 ? Math.sin((u / 0.38) * Math.PI * 3) * 14 : 0;
-          bx = duetLerp(1, 0, duetSmooth(u));
-          by = duetLerp(-14, 0, duetSmooth(u));
+          const u = (p - 0.80) / 0.20;
+          const shake = u < 0.42 ? Math.sin((u / 0.42) * Math.PI * 3) * 18 : 0;
+          bx = duetLerp(-2, 0, duetSmooth(u));
+          by = duetLerp(-12, 0, duetSmooth(u));
           bRot = 720 + shake;
           duetMesh.lookX = 0.45 * (1 - u);
           duetMesh.lookStrength = 0.5 * (1 - u);
-          if (p >= 0.84) {
+          if (p >= 0.85) {
             fireOnce('swat-sheepish', () => {
               setFamiliarShape(false, 'happy', false);
             });
@@ -4733,200 +5147,224 @@ export function createPetWidget(
           const u = duetSeg(p, 0, 0.16);
           const hover = p >= 0.16 ? Math.sin(((p - 0.16) / 0.18) * Math.PI * 2) : 0;
           bx = duetLerp(0, -50, u);
-          by = duetLerp(0, -46, u) - 3.5 * hover;
-          bRot = -10 * u + 8 * hover;
-          petRot = 2.8 * u;
-          duetMesh.lookX = 0.92 * u;
-          duetMesh.lookY = 0.90 * u;
+          by = duetLerp(0, -48, u) - 3.5 * hover;
+          bRot = -14 * u + 10 * hover;
+          petRot = 7.0 * u;
+          petX = 3.5 * u;
+          duetMesh.lookX = 0.96 * u;
+          duetMesh.lookY = 0.92 * u;
           duetMesh.lookStrength = u;
-          duetMesh.earFoldBias = -0.36 * u;
-          duetMesh.earRateMult = 1 + 1.6 * u;
+          duetMesh.earFoldBias = -0.46 * u;
+          duetMesh.earRateMult = 1 + 1.8 * u;
           if (p >= 0.18) {
             fireOnce('radar-r', () => {
               buddyBtn.classList.add('duet-glint');
-              spawnTouchParticles(0.72, 0.16, ['✦', '✧'], 2);
+              spawnTouchParticles(0.76, 0.14, ['？', '✦'], 2);
             });
           }
         } else if (p < 0.70) {
           const zip = duetSeg(p, 0.34, 0.48);
           const hover = p >= 0.48 ? Math.sin(((p - 0.48) / 0.22) * Math.PI * 2) : 0;
-          bx = duetLerp(-50, -98, zip);
-          by = duetLerp(-46, -45, zip) - 5 * Math.sin(zip * Math.PI) - 3.5 * hover;
-          bRot = duetLerp(-10, -346, zip) + 9 * hover;
-          petRot = duetLerp(2.8, -3.4, zip);
-          duetMesh.lookX = duetLerp(0.92, -0.95, zip);
-          duetMesh.lookY = 0.90;
+          bx = duetLerp(-50, -104, zip);
+          by = duetLerp(-48, -46, zip) - 4 * Math.sin(zip * Math.PI) - 3.5 * hover;
+          bRot = duetLerp(-14, -346, zip) + 10 * hover;
+          petRot = duetLerp(7.0, -8.2, zip);
+          petX = duetLerp(3.5, -4.5, zip);
+          duetMesh.lookX = duetLerp(0.96, -0.98, zip);
+          duetMesh.lookY = 0.92;
           duetMesh.lookStrength = 1;
-          duetMesh.earFoldBias = -0.42;
-          duetMesh.earRateMult = 2.6;
-          duetMesh.tailSpeedMult = 1.65;
+          duetMesh.earFoldBias = -0.52;
+          duetMesh.earRateMult = 2.8;
+          duetMesh.tailSpeedMult = 1.9;
           if (p >= 0.50) {
             fireOnce('radar-l', () => {
               duet.changedFamiliar = true;
               setFamiliarShape(false, 'happy', false);
-              spawnTouchParticles(0.26, 0.16, ['✧', '✦'], 2);
+              spawnTouchParticles(0.22, 0.14, ['？', '✧', '✦'], 3);
             });
           }
         } else {
           const u = duetSeg(p, 0.70, 1.0);
-          bx = duetLerp(-98, 0, u);
-          by = duetLerp(-45, 0, u) - 18 * Math.sin(u * Math.PI);
-          bRot = duetLerp(-346, -360, u) + 14 * Math.sin(u * Math.PI);
-          petRot = -3.4 * (1 - u);
-          duetMesh.lookX = duetLerp(-0.95, 0.55, u) * (1 - u * 0.5);
+          bx = duetLerp(-104, 0, u);
+          by = duetLerp(-46, 0, u) - 14 * Math.sin(u * Math.PI);
+          bRot = duetLerp(-346, -360, u) + 16 * Math.sin(u * Math.PI);
+          petRot = -8.2 * (1 - u);
+          petX = -4.5 * (1 - u);
+          duetMesh.lookX = duetLerp(-0.98, 0.65, u) * (1 - u * 0.45);
           duetMesh.lookY = 0.85 * (1 - u);
           duetMesh.lookStrength = 1 - u;
           fireOnce('radar-caught', () => {
+            flashDuetPose(false, 650);
             triggerDuetSparkBurst(true);
           });
         }
       } else if (kind === 'cat-star-juggle') {
-        if (p < 0.14) {
-          const u = duetSeg(p, 0, 0.14);
-          bx = duetLerp(0, -44, u);
-          by = duetLerp(0, -24, u);
-          duetMesh.lookX = 0.78 * u;
-          duetMesh.lookY = 0.55 * u;
+        if (p < 0.12) {
+          const u = duetSeg(p, 0, 0.12);
+          bx = duetLerp(0, -48, u);
+          by = duetLerp(0, -22, u);
+          duetMesh.lookX = 0.84 * u;
+          duetMesh.lookY = 0.58 * u;
           duetMesh.lookStrength = u;
-          duetMesh.earFoldBias = -0.58 * u;
-        } else if (p < 0.78) {
-          const totalU = (p - 0.14) / 0.64;
-          const bounceIdx = totalU < 0.5 ? 0 : 1;
-          const bU = (totalU * 2) % 1;
+          duetMesh.earFoldBias = -0.62 * u;
+        } else if (p < 0.84) {
+          // 3 rapid energetic kitten boop-juggles!
+          const totalU = (p - 0.12) / 0.72;
+          const bounceIdx = Math.min(2, Math.floor(totalU * 3));
+          const bU = (totalU * 3) % 1;
           const loft = Math.sin(bU * Math.PI);
-          bx = (bounceIdx === 0 ? -44 : -50) + (bounceIdx === 0 ? -6 : 8) * bU;
-          by = -22 - 28 * loft;
+          const xAnchors = [-48, -56, -44];
+          bx = xAnchors[bounceIdx] + (bounceIdx === 1 ? 8 : -6) * bU;
+          by = -20 - 31 * loft;
           bRot = bounceIdx * 360 + 360 * bU;
-          bsx = bU < 0.14 ? 1.14 : (0.96 + 0.06 * loft);
-          bsy = bU < 0.14 ? 0.86 : (1.06 - 0.06 * loft);
-          const boop = bU < 0.24 ? Math.sin((bU / 0.24) * Math.PI) : 0;
-          petY = -6.2 * boop;
-          petX = 2.8 * boop;
-          petRot = 2.6 * boop;
-          petSx = 1 - 0.025 * boop;
-          petSy = 1 + 0.04 * boop;
-          shScale = 1 - 0.16 * boop;
-          shOp = 0.90 - 0.20 * boop;
-          duetMesh.lookX = 0.72;
-          duetMesh.lookY = 0.5 + 0.45 * loft;
+          bsx = bU < 0.16 ? 1.22 : (0.94 + 0.08 * loft);
+          bsy = bU < 0.16 ? 0.80 : (1.08 - 0.08 * loft);
+          const boop = bU < 0.28 ? Math.sin((bU / 0.28) * Math.PI) : 0;
+          petY = -12.5 * boop;
+          petX = 7.0 * boop;
+          petRot = 5.2 * boop;
+          petSx = 1 - 0.05 * boop;
+          petSy = 1 + 0.08 * boop;
+          shScale = 1 - 0.26 * boop;
+          shOp = 0.90 - 0.30 * boop;
+          duetMesh.lookX = 0.78;
+          duetMesh.lookY = 0.5 + 0.48 * loft;
           duetMesh.lookStrength = 1;
-          duetMesh.earFoldBias = -0.66;
-          duetMesh.earRateMult = 2.2;
-          duetMesh.tailSpeedMult = 2.4;
+          duetMesh.earFoldBias = -0.74;
+          duetMesh.earRateMult = 2.5;
+          duetMesh.tailSpeedMult = 2.7;
           duetMesh.touchMode = 3;
-          duetMesh.touchX = 0.6;
-          duetMesh.touchY = boop > 0.01 ? 0.9 : -0.25;
-          duetMesh.touchStrength = Math.max(0.25, boop);
+          duetMesh.touchX = 0.7;
+          duetMesh.touchY = boop > 0.01 ? 0.95 : -0.3;
+          duetMesh.touchStrength = Math.max(0.3, boop);
           fireOnce(`juggle-${bounceIdx}`, () => {
             duet.changedFamiliar = true;
             setFamiliarShape(false, 'happy', false);
-            spawnTouchParticles(0.66, 0.24, ['✦', '♪', '✧'], 3);
+            if (bounceIdx === 1) flashDuetPose(true, 720);
+            spawnTouchParticles(0.68, 0.22, ['🐾', '✦', '♪'], 3);
           });
         } else {
-          const u = duetSeg(p, 0.78, 1.0);
-          bx = duetLerp(-42, 0, u);
-          by = duetLerp(-22, 0, u) - 8 * Math.sin(u * Math.PI);
-          bRot = 720;
+          const u = duetSeg(p, 0.84, 1.0);
+          bx = duetLerp(-48, 0, u);
+          by = duetLerp(-20, 0, u) - 10 * Math.sin(u * Math.PI);
+          bRot = 1080;
           duetMesh.lookX = 0.65 * (1 - u);
           duetMesh.lookY = 0.35 * (1 - u);
           duetMesh.lookStrength = 1 - u;
         }
       } else if (kind === 'claude-astrolabe-orbit') {
-        if (p < 0.16) {
-          const u = duetSeg(p, 0, 0.16);
-          bx = duetLerp(0, -24, u);
+        if (p < 0.14) {
+          const u = duetSeg(p, 0, 0.14);
+          bx = duetLerp(0, -18, u);
           by = duetLerp(0, -34, u);
-          bRot = -8 * u;
-          duetMesh.lookX = 0.65 * u;
-          duetMesh.lookY = 0.55 * u;
-          duetMesh.lookStrength = u * 0.85;
-        } else if (p < 0.82) {
-          const u = (p - 0.16) / 0.66;
-          const angle = u * Math.PI * 1.12;
-          bx = -62 + 38 * Math.cos(angle);
-          by = -34 - 16 * Math.sin(u * Math.PI);
-          bRot = -8 * Math.cos(u * Math.PI * 2);
+          bRot = -10 * u;
+          duetMesh.lookX = 0.72 * u;
+          duetMesh.lookY = 0.60 * u;
+          duetMesh.lookStrength = u * 0.9;
+        } else if (p < 0.84) {
+          const u = (p - 0.14) / 0.70;
+          const angle = u * Math.PI * 1.18;
+          bx = -63 + 45 * Math.cos(angle);
+          by = -34 - 18 * Math.sin(u * Math.PI);
+          bRot = -10 * Math.cos(u * Math.PI * 2);
+          bsx = 1 + 0.08 * Math.sin(u * Math.PI);
+          bsy = 1 + 0.08 * Math.sin(u * Math.PI);
           const poise = Math.sin(u * Math.PI);
-          petRot = ((bx + 62) / 38) * 1.6;
-          petY = -1.2 * poise;
-          duetMesh.lookX = Math.max(-0.85, Math.min(0.85, (bx + 72) / 42));
-          duetMesh.lookY = 0.75 * poise;
-          duetMesh.lookStrength = 0.85;
+          petRot = ((bx + 63) / 45) * 4.2;
+          petY = -2.8 * poise;
+          duetMesh.lookX = Math.max(-0.9, Math.min(0.9, (bx + 70) / 44));
+          duetMesh.lookY = 0.82 * poise;
+          duetMesh.lookStrength = 0.92;
           duetMesh.touchMode = 5;
-          duetMesh.touchX = duetMesh.lookX * 0.5;
+          duetMesh.touchX = duetMesh.lookX * 0.6;
           duetMesh.touchY = 0;
-          duetMesh.touchStrength = 0.85 * poise;
-          if (p >= 0.42) {
+          duetMesh.touchStrength = 0.95 * poise;
+          if (p >= 0.28) {
+            fireOnce('opus-trail-1', () => {
+              spawnTouchParticles(0.72, 0.18, ['✳', '✧'], 2);
+            });
+          }
+          if (p >= 0.46) {
             fireOnce('opus-apex', () => {
               duet.changedFamiliar = true;
               setFamiliarShape(false, 'happy', false);
-              spawnTouchParticles(0.50, 0.14, ['✳', '✧', '✨'], 3);
+              flashDuetPose(false, 950);
+              triggerDuetSparkBurst(false);
+              spawnTouchParticles(0.50, 0.12, ['✳', '✧', '✨'], 4);
+            });
+          }
+          if (p >= 0.68) {
+            fireOnce('opus-trail-2', () => {
+              spawnTouchParticles(0.24, 0.20, ['✳', '✨'], 2);
             });
           }
         } else {
-          const u = duetSeg(p, 0.82, 1.0);
-          bx = duetLerp(-97, 0, u);
+          const u = duetSeg(p, 0.84, 1.0);
+          bx = duetLerp(-101, 0, u);
           by = duetLerp(-34, 0, u) - 10 * Math.sin(u * Math.PI);
-          bRot = -8 * (1 - u);
-          duetMesh.lookX = duetLerp(-0.6, 0.2, u) * (1 - u);
+          bRot = -10 * (1 - u);
+          duetMesh.lookX = duetLerp(-0.65, 0.2, u) * (1 - u);
           duetMesh.lookStrength = 0.65 * (1 - u);
         }
       } else if (kind === 'claude-waltz-glide') {
         if (p < 0.84) {
           const u = p / 0.84;
           const env = Math.sin(u * Math.PI);
-          bx = -56 * env - 26 * Math.sin(u * Math.PI * 2);
-          by = -34 * env - 12 * Math.sin(u * Math.PI * 2);
-          bRot = 16 * Math.cos(u * Math.PI * 2);
-          bsx = 1 + 0.04 * env;
-          bsy = 1 + 0.04 * env;
-          petRot = 2.2 * Math.sin(u * Math.PI * 2) * env;
-          petY = -2.2 * Math.abs(Math.sin(u * Math.PI * 2)) * env;
-          duetMesh.lookX = Math.max(-0.85, Math.min(0.85, (bx + 68) / 44));
-          duetMesh.lookY = 0.65 * env;
-          duetMesh.lookStrength = 0.85 * env;
+          bx = -56 * env - 42 * Math.sin(u * Math.PI * 2);
+          by = -34 * env - 14 * Math.sin(u * Math.PI * 2);
+          bRot = 20 * Math.cos(u * Math.PI * 2);
+          bsx = 1 + 0.08 * env;
+          bsy = 1 + 0.08 * env;
+          petRot = 5.2 * Math.sin(u * Math.PI * 2) * env;
+          petX = 4.5 * Math.sin(u * Math.PI * 2) * env;
+          petY = -4.5 * Math.abs(Math.sin(u * Math.PI * 2)) * env;
+          duetMesh.lookX = Math.max(-0.9, Math.min(0.9, (bx + 68) / 46));
+          duetMesh.lookY = 0.72 * env;
+          duetMesh.lookStrength = 0.9 * env;
           duetMesh.touchMode = 5;
-          duetMesh.touchX = Math.sin(u * Math.PI * 2) * 0.6;
+          duetMesh.touchX = Math.sin(u * Math.PI * 2) * 0.7;
           duetMesh.touchY = 0;
-          duetMesh.touchStrength = 0.9 * env;
+          duetMesh.touchStrength = 0.95 * env;
           fireOnce('sonnet-waltz-1', () => {
             duet.changedFamiliar = true;
             setFamiliarShape(false, 'happy', false);
+            flashDuetPose(false, 1100);
           });
-          if (p >= 0.26) {
+          if (p >= 0.24) {
             fireOnce('sonnet-note-1', () => {
-              spawnTouchParticles(0.68, 0.22, ['♪', '✳', '✧'], 3);
+              spawnTouchParticles(0.72, 0.20, ['♪', '✳', '✧'], 4);
             });
           }
-          if (p >= 0.56) {
+          if (p >= 0.54) {
             fireOnce('sonnet-note-2', () => {
-              spawnTouchParticles(0.36, 0.20, ['✳', '♪', '✨'], 3);
+              triggerDuetSparkBurst(false);
+              spawnTouchParticles(0.28, 0.18, ['✳', '♪', '✨'], 4);
             });
           }
         } else {
           const u = duetSeg(p, 0.84, 1.0);
           bx = duetLerp(-2, 0, u);
           by = duetLerp(-4, 0, u);
-          bRot = 16 * (1 - u);
+          bRot = 20 * (1 - u);
           duetMesh.lookStrength = 0.3 * (1 - u);
         }
       } else if (kind === 'react-poke-dart') {
         const env = Math.sin(p * Math.PI);
         if (duet.combo) {
-          bx = -44 * env - 14 * Math.sin(p * Math.PI * 2);
-          by = -38 * env - 8 * Math.sin(p * Math.PI * 2);
+          bx = -56 * env - 24 * Math.sin(p * Math.PI * 2);
+          by = -42 * env - 8 * Math.sin(p * Math.PI * 2);
           bRot = 360 * duetSmooth(p);
         } else {
-          bx = -36 * env;
-          by = -32 * env;
-          bRot = -18 * env + 12 * Math.sin(p * Math.PI * 2);
+          bx = -50 * env;
+          by = -38 * env;
+          bRot = -22 * env + 14 * Math.sin(p * Math.PI * 2);
         }
-        bsx = 1 + 0.08 * env;
-        bsy = 1 + 0.08 * env;
-        duetMesh.lookX = 0.85 * env;
-        duetMesh.lookY = 0.65 * env;
+        bsx = 1 + 0.12 * env;
+        bsy = 1 + 0.12 * env;
+        duetMesh.lookX = 0.9 * env;
+        duetMesh.lookY = 0.72 * env;
         duetMesh.lookStrength = env;
-        duetMesh.earFoldBias = -0.45 * env;
+        duetMesh.earFoldBias = -0.55 * env;
         fireOnce('poke-dart', () => {
           duet.changedFamiliar = true;
           setFamiliarShape(false, 'happy', duet.combo);
@@ -4934,13 +5372,13 @@ export function createPetWidget(
         });
       } else if (kind === 'react-poke-nuzzle') {
         const env = Math.sin(p * Math.PI);
-        bx = (duet.combo ? -44 : -32) * env;
-        by = (duet.combo ? -24 : -20) * env;
-        bRot = -14 * env;
-        bsx = 1 - 0.06 * env;
-        bsy = 1 + 0.06 * env;
-        duetMesh.lookX = 0.8 * env;
-        duetMesh.lookY = 0.25 * env;
+        bx = (duet.combo ? -56 : -46) * env;
+        by = (duet.combo ? -26 : -24) * env;
+        bRot = -18 * env;
+        bsx = 1 - 0.08 * env;
+        bsy = 1 + 0.08 * env;
+        duetMesh.lookX = 0.88 * env;
+        duetMesh.lookY = 0.28 * env;
         duetMesh.lookStrength = env;
         fireOnce('poke-nuzzle', () => {
           duet.changedFamiliar = true;
@@ -4949,65 +5387,66 @@ export function createPetWidget(
           triggerDuetSparkBurst(true);
         });
       } else if (kind === 'react-poke-swat') {
-        if (p < 0.36) {
-          const u = duetSeg(p, 0, 0.36);
-          bx = duetLerp(0, -32, u);
-          by = duetLerp(0, -24, u);
-          bRot = -12 * u;
-          duetMesh.lookX = 0.72 * u;
-          duetMesh.lookY = 0.32 * u;
+        if (p < 0.34) {
+          const u = duetSeg(p, 0, 0.34);
+          bx = duetLerp(0, -52, u);
+          by = duetLerp(0, -28, u);
+          bRot = -16 * u;
+          duetMesh.lookX = 0.78 * u;
+          duetMesh.lookY = 0.36 * u;
           duetMesh.lookStrength = u;
-          duetMesh.earFoldBias = 0.65 * u;
+          duetMesh.earFoldBias = 0.78 * u;
         } else {
-          const u = (p - 0.36) / 0.64;
+          const u = (p - 0.34) / 0.66;
           const arc = Math.sin(u * Math.PI);
-          bx = duetLerp(-32, 0, duetSmooth(u)) + 4 * arc;
-          by = duetLerp(-24, 0, duetSmooth(u)) - (duet.combo ? 24 : 14) * arc;
-          bRot = duet.combo ? 360 * duetSmooth(u) : 28 * arc;
-          duetMesh.lookX = 0.75 * (1 - u);
+          bx = duetLerp(-52, 0, duetSmooth(u)) + 4 * arc;
+          by = duetLerp(-28, 0, duetSmooth(u)) - (duet.combo ? 26 : 18) * arc;
+          bRot = duet.combo ? 720 * duetSmooth(u) : 360 * duetSmooth(u);
+          duetMesh.lookX = 0.82 * (1 - u);
           duetMesh.lookStrength = 1 - u;
-          duetMesh.earFoldBias = 0.65 * (1 - u);
+          duetMesh.earFoldBias = 0.78 * (1 - u);
           fireOnce('poke-swat-hit', () => {
             duet.changedFamiliar = true;
             setFamiliarShape(false, 'warn', false);
             triggerDuetSparkBurst(false);
+            spawnTouchParticles(0.70, 0.30, ['💥', '✦'], 3);
           });
         }
       } else if (kind === 'react-poke-chime') {
         const env = Math.sin(p * Math.PI);
-        const reachX = currentPersona === 'sonnet' ? -32 : -20;
-        const reachY = currentPersona === 'sonnet' ? -34 : -26;
+        const reachX = currentPersona === 'sonnet' ? -48 : -34;
+        const reachY = currentPersona === 'sonnet' ? -40 : -34;
         bx = reachX * env;
         by = reachY * env;
-        bRot = (duet.combo ? 180 : 22) * env;
-        bsx = 1 + 0.08 * env;
-        bsy = 1 + 0.08 * env;
-        duetMesh.lookX = 0.68 * env;
-        duetMesh.lookY = 0.55 * env;
-        duetMesh.lookStrength = 0.85 * env;
+        bRot = (duet.combo ? 360 : 26) * env;
+        bsx = 1 + 0.12 * env;
+        bsy = 1 + 0.12 * env;
+        duetMesh.lookX = 0.75 * env;
+        duetMesh.lookY = 0.60 * env;
+        duetMesh.lookStrength = 0.88 * env;
         fireOnce('poke-chime', () => {
           duet.changedFamiliar = true;
           setFamiliarShape(false, 'happy', duet.combo);
           triggerDuetSparkBurst(false);
         });
       } else if (kind === 'react-pet-snuggle') {
-        const reachX = currentPersona === 'carbon' ? -34 : -42;
-        const reachY = currentPersona === 'carbon' ? -22 : -24;
-        const env = p < 0.22
-          ? duetSeg(p, 0, 0.22)
-          : p < 0.76
+        const reachX = currentPersona === 'carbon' ? -46 : -54;
+        const reachY = currentPersona === 'carbon' ? -24 : -26;
+        const env = p < 0.20
+          ? duetSeg(p, 0, 0.20)
+          : p < 0.78
             ? 1
-            : 1 - duetSeg(p, 0.76, 1.0);
-        const rub = p >= 0.22 && p <= 0.76 ? Math.sin(((p - 0.22) / 0.54) * Math.PI * 2.5) : 0;
-        bx = reachX * env - 3.5 * rub;
-        by = reachY * env + 2.0 * Math.abs(rub);
-        bRot = -14 * env + 7 * rub;
-        bsx = 1 - 0.05 * env + 0.04 * rub;
-        bsy = 1 + 0.05 * env - 0.04 * rub;
-        duetMesh.lookX = 0.82 * env;
-        duetMesh.lookY = 0.22 * env;
+            : 1 - duetSeg(p, 0.78, 1.0);
+        const rub = p >= 0.20 && p <= 0.78 ? Math.sin(((p - 0.20) / 0.58) * Math.PI * 3) : 0;
+        bx = reachX * env - 5.0 * rub;
+        by = reachY * env + 2.8 * Math.abs(rub);
+        bRot = -16 * env + 9 * rub;
+        bsx = 1 - 0.08 * env + 0.06 * rub;
+        bsy = 1 + 0.08 * env - 0.06 * rub;
+        duetMesh.lookX = 0.88 * env;
+        duetMesh.lookY = 0.25 * env;
         duetMesh.lookStrength = env;
-        duetMesh.purrBoost = 0.0020 * env;
+        duetMesh.purrBoost = 0.0024 * env;
         fireOnce('pet-snuggle', () => {
           duet.changedFamiliar = true;
           buddyBtn.classList.add('shy', 'duet-shimmer');
@@ -5015,20 +5454,20 @@ export function createPetWidget(
           triggerDuetSparkBurst(true);
         });
       } else if (kind === 'react-pet-claude') {
-        const env = p < 0.22
-          ? duetSeg(p, 0, 0.22)
-          : p < 0.76
+        const env = p < 0.20
+          ? duetSeg(p, 0, 0.20)
+          : p < 0.78
             ? 1
-            : 1 - duetSeg(p, 0.76, 1.0);
-        const sway = p >= 0.22 && p <= 0.76 ? Math.sin(((p - 0.22) / 0.54) * Math.PI * 2) : 0;
-        bx = -28 * env + 3 * sway;
-        by = -28 * env - 3 * Math.abs(sway);
-        bRot = 16 * sway;
-        bsx = 1 + 0.06 * env;
-        bsy = 1 + 0.06 * env;
-        duetMesh.lookX = 0.65 * env;
-        duetMesh.lookY = 0.45 * env;
-        duetMesh.lookStrength = 0.8 * env;
+            : 1 - duetSeg(p, 0.78, 1.0);
+        const sway = p >= 0.20 && p <= 0.78 ? Math.sin(((p - 0.20) / 0.58) * Math.PI * 2.5) : 0;
+        bx = -42 * env + 5 * sway;
+        by = -34 * env - 4 * Math.abs(sway);
+        bRot = 18 * sway;
+        bsx = 1 + 0.10 * env;
+        bsy = 1 + 0.10 * env;
+        duetMesh.lookX = 0.72 * env;
+        duetMesh.lookY = 0.52 * env;
+        duetMesh.lookStrength = 0.85 * env;
         fireOnce('pet-claude', () => {
           duet.changedFamiliar = true;
           setFamiliarShape(false, 'happy', true);
@@ -5036,12 +5475,12 @@ export function createPetWidget(
         });
       } else if (kind === 'react-star-click') {
         const env = Math.sin(p * Math.PI);
-        duetMesh.lookX = 0.92 * env;
-        duetMesh.lookY = 0.25 * env;
+        duetMesh.lookX = 0.94 * env;
+        duetMesh.lookY = 0.28 * env;
         duetMesh.lookStrength = env;
         if (!isClaude) {
-          duetMesh.earFoldBias = duet.combo ? 0.45 * env : -0.52 * env;
-          duetMesh.earRateMult = 1.9;
+          duetMesh.earFoldBias = duet.combo ? 0.52 * env : -0.58 * env;
+          duetMesh.earRateMult = 2.0;
         }
       }
 
@@ -5092,9 +5531,10 @@ export function createPetWidget(
     }
     if (paused || collapsed || document.hidden || lastMood !== 'idle') return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const isPreviewLike = lastPreviewMode || lastSnap?.event === 'preview';
     const delay = initial
-      ? (lastPreviewMode ? (1500 + Math.random() * 650) : (4200 + Math.random() * 2600))
-      : (lastPreviewMode ? (4600 + Math.random() * 2600) : (6400 + Math.random() * 4200));
+      ? (isPreviewLike ? (950 + Math.random() * 350) : (3400 + Math.random() * 2000))
+      : (isPreviewLike ? (3200 + Math.random() * 1400) : (5600 + Math.random() * 3400));
     buddyTrickTimer = window.setTimeout(() => {
       buddyTrickTimer = null;
       if (lastMood !== 'idle' || paused || collapsed || document.hidden) return;
@@ -5112,17 +5552,18 @@ export function createPetWidget(
     if (idleRestoreTimer !== null) { window.clearTimeout(idleRestoreTimer); idleRestoreTimer = null; }
     if (buddyTrickTimer !== null) { window.clearTimeout(buddyTrickTimer); buddyTrickTimer = null; }
     clearBuddyTrick();
+    stopMoodCompanionLoop();
   }
 
   function resetActorAndBuddyTransforms(): void {
     actor.classList.remove('raf-motion');
     actor.style.transform = '';
-    petTouchWrap.classList.remove('duet-active');
+    petTouchWrap.classList.remove('duet-active', 'pet-blush');
     petTouchWrap.style.transform = '';
     petFlip.style.transform = '';
     petShadow.style.transform = '';
     petShadow.style.opacity = '';
-    buddyBtn.classList.remove('is-following', 'duet-active', 'duet-shimmer', 'duet-glint');
+    buddyBtn.classList.remove('is-following', 'duet-active', 'mood-orbit', 'duet-shimmer', 'duet-glint');
     buddyBtn.style.transform = '';
     bfCarrier.style.transform = '';
     bfWrap.style.transform = '';
@@ -6771,6 +7212,10 @@ export function createPetWidget(
       setFamiliarShape(false, 'normal', false);
     }
 
+    if (MOOD_ORBIT_SUPPORTED.has(mood)) {
+      startMoodCompanionLoop(mood);
+    }
+
     if (mood === 'summoning') {
       const ghostSrc = pack.summon2 || pack.summon1 || pack.wink || SPRITES.wink;
       fxGhostL.src = ghostSrc;
@@ -7235,9 +7680,21 @@ export function createPetWidget(
   buddyBtn.addEventListener('pointerenter', () => {
     buddyHovered = true;
     if (activeDuet?.isIdleSkit) clearBuddyTrick();
+    if (buddyBtn.classList.contains('mood-orbit')) {
+      buddyBtn.classList.remove('mood-orbit');
+      bfCarrier.style.transform = '';
+      bfWrap.style.transform = '';
+      resetDuetMesh();
+    }
   });
   buddyBtn.addEventListener('pointerdown', (e) => {
     if (activeDuet?.isIdleSkit) clearBuddyTrick();
+    if (buddyBtn.classList.contains('mood-orbit')) {
+      buddyBtn.classList.remove('mood-orbit');
+      bfCarrier.style.transform = '';
+      bfWrap.style.transform = '';
+      resetDuetMesh();
+    }
     if (e.button !== 0) return;
     starLongFired = false;
     starDownPt = { x: e.clientX, y: e.clientY };

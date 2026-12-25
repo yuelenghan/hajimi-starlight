@@ -842,6 +842,51 @@ const stageCss = `
     pointer-events: none;
     animation: hjPackNote 1.38s ease-out infinite;
   }
+  .t-star {
+    position: absolute;
+    left: 50%;
+    top: 10px;
+    margin-left: -7px;
+    width: 14px;
+    height: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    line-height: 1;
+    color: #60A5FA;
+    text-shadow: 0 1px 4px rgba(96, 165, 250, 0.55);
+    pointer-events: none;
+    z-index: 3;
+    will-change: transform;
+  }
+  html[data-theme="light"] .t-star {
+    color: #4F46E5;
+    text-shadow: 0 1px 3px rgba(79, 70, 229, 0.32);
+  }
+  .t-star.is-claude {
+    color: #D97757;
+    text-shadow: 0 1px 4px rgba(217, 119, 87, 0.48);
+  }
+  html[data-theme="light"] .t-star.is-claude {
+    color: #C25937;
+    text-shadow: 0 1px 3px rgba(194, 89, 55, 0.28);
+  }
+  .t-star-idle { animation: hjTileStarIdle 3.2s ease-in-out infinite; }
+  .t-star-idle.is-claude { animation: hjTileStarClaudeIdle 3.8s ease-in-out infinite; }
+  .t-star-thinking { animation: hjTileStarThink 2.6s ease-in-out infinite; }
+  .action-tile[data-persona="hydrogen"] .t-star-thinking,
+  .action-tile[data-persona="helium"] .t-star-thinking { animation: hjTileStarThinkTurbo 1.5s ease-in-out infinite; }
+  .action-tile[data-persona="carbon"] .t-star-thinking { animation: hjTileStarThinkTitan 3.2s ease-in-out infinite; }
+  .t-star-thinking.is-claude { animation: hjTileStarClaudeArc 3.6s ease-in-out infinite; }
+  .t-star-reading { animation: hjTileStarRead 2.4s ease-in-out infinite; }
+  .t-star-coding,
+  .t-star-running,
+  .t-star-bg_tasks { animation: hjTileStarWork 1.75s ease-in-out infinite; }
+  .t-star-celebrate { animation: hjTileStarCheer 1.85s ease-in-out infinite; }
+  .t-star-goal { animation: hjTileStarGoal 2.2s ease-in-out infinite; }
+  .t-star-error { animation: hjTileStarErr 2.4s ease-in-out infinite; }
+  .t-star-sleepy { animation: hjTileStarSleep 4.2s ease-in-out infinite; }
 
   /* Smooth micro-animations on gallery tiles (visible when no 18f strip canvas is active) */
   .action-tile[data-mood="idle"] .t-stage img,
@@ -850,6 +895,64 @@ const stageCss = `
   .action-tile[data-mood="celebrate"] .t-stage img { animation: hjTileJump 1.05s ease-in-out infinite; }
   .action-tile[data-mood="error"] .t-stage img { animation: hjTileShake 1.3s ease-in-out infinite; }
   .action-tile[data-mood="sleepy"] .t-stage img { animation: hjTileSleep 4.2s ease-in-out infinite; }
+
+  @keyframes hjTileStarIdle {
+    0%, 100% { transform: translate(22px, 14px) rotate(0deg) scale(1); }
+    28%      { transform: translate(-20px, -2px) rotate(-18deg) scale(1.08); }
+    52%      { transform: translate(18px, 6px) rotate(14deg) scale(0.95); }
+    76%      { transform: translate(-12px, 18px) rotate(-12deg) scale(1.05); }
+  }
+  @keyframes hjTileStarClaudeIdle {
+    0%, 100% { transform: translate(22px, 12px) rotate(0deg); }
+    50%      { transform: translate(-22px, -2px) rotate(180deg); }
+  }
+  @keyframes hjTileStarThink {
+    0%, 100% { transform: translate(22px, 2px) rotate(-10deg); }
+    50%      { transform: translate(-22px, -4px) rotate(16deg); }
+  }
+  @keyframes hjTileStarThinkTurbo {
+    0%, 100% { transform: translate(23px, 4px) rotate(-18deg) scale(1.08); }
+    25%      { transform: translate(0px, -6px) rotate(12deg) scale(0.95); }
+    50%      { transform: translate(-23px, 4px) rotate(22deg) scale(1.08); }
+    75%      { transform: translate(0px, 6px) rotate(-14deg) scale(0.96); }
+  }
+  @keyframes hjTileStarThinkTitan {
+    0%, 100% { transform: translate(24px, 4px) rotate(0deg); }
+    45%      { transform: translate(6px, 12px) rotate(-14deg); }
+    62%      { transform: translate(4px, 10px) rotate(-18deg); }
+    85%      { transform: translate(24px, 2px) rotate(6deg); }
+  }
+  @keyframes hjTileStarClaudeArc {
+    0%, 100% { transform: translate(22px, 2px) rotate(0deg); }
+    50%      { transform: translate(-22px, -4px) rotate(180deg); }
+  }
+  @keyframes hjTileStarRead {
+    0%, 100% { transform: translate(18px, 8px) rotate(-8deg); }
+    50%      { transform: translate(8px, 20px) rotate(-20deg) scale(1.06); }
+  }
+  @keyframes hjTileStarWork {
+    0%, 100% { transform: translate(22px, 12px) rotate(-10deg); }
+    50%      { transform: translate(14px, 0px) rotate(12deg) scale(1.08); }
+  }
+  @keyframes hjTileStarCheer {
+    0%, 100% { transform: translate(24px, 10px) rotate(0deg) scale(1.05); }
+    25%      { transform: translate(0px, -6px) rotate(22deg) scale(1.16); }
+    50%      { transform: translate(-24px, 10px) rotate(-22deg) scale(1.05); }
+    75%      { transform: translate(0px, -3px) rotate(16deg) scale(1.12); }
+  }
+  @keyframes hjTileStarGoal {
+    0%, 100% { transform: translate(-6px, -6px) scale(1.06); }
+    50%      { transform: translate(6px, -8px) scale(1.16); }
+  }
+  @keyframes hjTileStarErr {
+    0%, 100% { transform: translate(16px, 10px) rotate(0deg); }
+    24%      { transform: translate(26px, -4px) rotate(18deg) scale(0.95); }
+    62%      { transform: translate(10px, 16px) rotate(-14deg) scale(1.06); }
+  }
+  @keyframes hjTileStarSleep {
+    0%, 100% { transform: translate(15px, 32px) scale(0.95); opacity: 0.88; }
+    50%      { transform: translate(13px, 29px) scale(1.02); opacity: 1; }
+  }
 
   @keyframes hjTilePoofL {
     0%   { opacity: 0; transform: translate(8px, 4px) scale(0.3); }
@@ -918,7 +1021,7 @@ const stageCss = `
   .hist li time { color: var(--subtle); font-size: 10px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
   @media (prefers-reduced-motion: reduce) {
-    .action-tile .t-stage img, .action-tile .t-fx, .action-tile .t-seal-floor, .action-tile .t-poof, .action-tile .t-pack-snap, .action-tile .t-pack-note { animation: none !important; }
+    .action-tile .t-stage img, .action-tile .t-fx, .action-tile .t-star, .action-tile .t-seal-floor, .action-tile .t-poof, .action-tile .t-pack-snap, .action-tile .t-pack-note { animation: none !important; }
   }
   ${sharedCss}
   .hero-stage-box .pet-stage.pet-stage .hover-card {

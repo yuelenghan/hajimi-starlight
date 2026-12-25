@@ -427,7 +427,7 @@ const pet = createPetWidget(document.getElementById('petMount')!, {
   },
   onInteract: (action) => {
     const curAff = Number(affEl.textContent);
-    if (Number.isFinite(curAff)) affEl.textContent = String(curAff + (action === 'pet' ? 2 : 1));
+    affEl.textContent = String((Number.isFinite(curAff) ? curAff : 0) + (action === 'pet' ? 2 : 1));
     if (!canCallTools) return;
     void app
       .callServerTool({ name: 'interact_hajimi', arguments: { action } })
@@ -537,8 +537,6 @@ let manualThemeLock = false;
 let latestSnap: TelemetrySnapshot | null = null;
 let previewMood: PetMood | null = null;
 let previewPersona: PersonaId | null = null;
-let tempMood: { mood: PetMood; bubble: string; until: number } | null = null;
-let patResetTimer: number | null = null;
 let canCallTools = false;
 let resolveMcpReady: (() => void) | null = null;
 const mcpReadyPromise = new Promise<void>((r) => { resolveMcpReady = r; });
@@ -947,9 +945,7 @@ function applyStagePreview(scrollIfNeeded = false): void {
     pet.setPersonaOverride(previewPersona);
   }
   const snap = latestSnap ?? makeEmptyPreviewSnap();
-  const now = performance.now();
-  const useTemp = tempMood && now < tempMood.until;
-  pet.update(snap, useTemp ? tempMood!.mood : previewMood, useTemp ? tempMood!.bubble : null);
+  pet.update(snap, previewMood, null);
   updateSelectionUi();
   if (scrollIfNeeded) {
     const rect = heroStage.getBoundingClientRect();
@@ -1187,9 +1183,23 @@ function buildGallery(): void {
           : act.mood === 'summoning'
             ? `<span class="t-seal-floor"></span><span class="t-poof t-poof-l"></span><span class="t-poof t-poof-r"></span>`
             : (tileFxGlyph ? `<span class="t-fx t-fx-${act.mood}">${esc(tileFxGlyph)}</span>` : '');
+        const hasTileStar = act.mood === 'idle'
+          || act.mood === 'thinking'
+          || act.mood === 'coding'
+          || act.mood === 'reading'
+          || act.mood === 'running'
+          || act.mood === 'bg_tasks'
+          || act.mood === 'celebrate'
+          || act.mood === 'goal'
+          || act.mood === 'error'
+          || act.mood === 'sleepy';
+        const starHtml = hasTileStar
+          ? `<span class="t-star t-star-${act.mood}${isClaude ? ' is-claude' : ''}" aria-hidden="true">${isClaude ? '✳' : '✦'}</span>`
+          : '';
         tile.innerHTML = `
           <div class="t-stage">
             ${fxHtml}
+            ${starHtml}
             <img src="${spriteFor(pid, act.spriteKey)}" alt="${esc(pi.name)} ${esc(actLabel)}" decoding="async" draggable="false" />
             <canvas class="t-cv" width="136" height="136" aria-hidden="true"></canvas>
           </div>
@@ -1713,8 +1723,6 @@ function render(snap: TelemetrySnapshot): void {
   if (!manualThemeLock && (snap.theme?.mode === 'dark' || snap.theme?.mode === 'light')) {
     applyStageTheme(snap.theme.mode, snap.theme);
   }
-  const now = performance.now();
-  const useTemp = tempMood && now < tempMood.until;
   if (snap.festival?.outfitMode) {
     selectedOutfitMode = snap.festival.outfitMode;
   }
@@ -1722,37 +1730,14 @@ function render(snap: TelemetrySnapshot): void {
     lastStageOverridePersona = previewPersona;
     pet.setPersonaOverride(previewPersona);
   }
-  pet.update(snap, useTemp ? tempMood!.mood : previewMood, useTemp ? tempMood!.bubble : null);
+  pet.update(snap, previewMood, null);
   updateSelectionUi();
   updateWardrobeButtons();
   renderKpisAndHistory(snap);
 }
 
 patBtn.addEventListener('click', () => {
-  const isClaude = previewPersona === 'opus' || previewPersona === 'sonnet'
-    || (!previewPersona && (latestSnap?.personaId === 'opus' || latestSnap?.personaId === 'sonnet'));
-  const isZh = currentLang === 'zh';
-  tempMood = {
-    mood: 'celebrate',
-    bubble: isClaude
-      ? (isZh ? '收到啦，能量满格 ✳' : 'Received, full energy ✳')
-      : (isZh ? '呼噜呼噜~ 最喜欢摸头啦喵 ♡' : 'Purrr~ headpats are the best nya ♡'),
-    until: performance.now() + 3000,
-  };
-  if (patResetTimer !== null) window.clearTimeout(patResetTimer);
-  patResetTimer = window.setTimeout(() => {
-    patResetTimer = null;
-    tempMood = null;
-    applyStagePreview(false);
-  }, 3050);
-  applyStagePreview(false);
-  if (!canCallTools) return;
-  void app
-    .callServerTool({ name: 'interact_hajimi', arguments: { action: 'pat' } })
-    .then((res) => {
-      if (res?.structuredContent) render(res.structuredContent as unknown as TelemetrySnapshot);
-    })
-    .catch(() => {});
+  pet.triggerPetInteraction('pet', 0.5, 0.30);
 });
 
 async function triggerQuotaRefresh(): Promise<void> {
@@ -1774,6 +1759,7 @@ btnRefresh.addEventListener('click', () => {
 
 applyStageLang();
 startGalleryTicker();
+applyStagePreview(false);
 
 const app = new App({ name: 'Hajimi Starlight Companion', version: '8.4.0' }, {});
 app.ontoolinput = () => {};

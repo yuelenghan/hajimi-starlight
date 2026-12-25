@@ -4316,6 +4316,12 @@ class TestCacheHitRateMetricsAndUi(unittest.TestCase):
             "hjBuddyThinkAgile",
             "hjBuddyThinkTitan",
             "hjBuddyClaudeAlert",
+            "MOOD_ORBIT_SUPPORTED",
+            "startMoodCompanionLoop",
+            "stopMoodCompanionLoop",
+            "flashDuetPose",
+            "mood-orbit",
+            "Math.max(-108, Math.min(4, bx))",
             "playPokeStarReaction",
             "notifyPetStarClicked",
             "react-poke-dart",
@@ -4329,12 +4335,20 @@ class TestCacheHitRateMetricsAndUi(unittest.TestCase):
         ):
             self.assertIn(tok, pet_view)
         self.assertIn("pet.playIdleDuet()", stage_entry)
+        self.assertIn("pet.triggerPetInteraction('pet', 0.5, 0.30)", stage_entry)
+        self.assertIn("startGalleryTicker();\napplyStagePreview(false);", stage_entry)
+        self.assertIn("t-star t-star-", stage_entry)
 
-        # 5. Built bundles include the new duet engine and carrier wrapper
+        build_mjs = (REPO_ROOT / "ui-src/build.mjs").read_text(encoding="utf-8")
+        for tok in (".t-star {", ".t-star.is-claude {", "hjTileStarIdle", "hjTileStarThinkTurbo", ".action-tile .t-star"):
+            self.assertIn(tok, build_mjs)
+
+        # 5. Built bundles include the duet engine, active-mood orbit loop, and carrier wrapper
         for html_name in ("ui/stage.html", "ui/overlay.html"):
             html_txt = (REPO_ROOT / html_name).read_text(encoding="utf-8")
-            for tok in ("bfCarrier", "cat-laser-pounce", "cat-cheek-nuzzle", "cat-paw-swat", "claude-astrolabe-orbit", "claude-waltz-glide"):
+            for tok in ("bfCarrier", "mood-orbit", "cat-laser-pounce", "cat-cheek-nuzzle", "cat-paw-swat", "claude-astrolabe-orbit", "claude-waltz-glide"):
                 self.assertIn(tok, html_txt, f"{html_name} missing {tok}")
+        self.assertIn("t-star", (REPO_ROOT / "ui/stage.html").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
