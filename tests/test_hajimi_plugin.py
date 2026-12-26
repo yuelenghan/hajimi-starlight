@@ -2804,6 +2804,94 @@ class TestWorkingDoesNotShowSleepy(unittest.TestCase):
             self.assertGreaterEqual(int(ys.max()), 145, f"halloween/opus/celebrate f{fi:02d} floating (y_bot={ys.max()})")
             self.assertGreaterEqual(int(ys.max() - ys.min() + 1), 129, f"halloween/opus/celebrate f{fi:02d} shrunken")
 
+    def test_head_to_body_proportion_consistency_across_all_outfits(self) -> None:
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow/NumPy not installed in this Python interpreter")
+
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import normalize_pet_sizes as nps
+
+        def _measure_chin_and_face(f0: np.ndarray) -> tuple[float, int]:
+            bb = nps.largest_cc_bbox(f0[:, :, 3] > 25)
+            self.assertIsNotNone(bb)
+            y0, y1, _, _, cx = bb
+            char_h = y1 - y0 + 1
+            r, g, b = f0[:, :, 0].astype(np.int16), f0[:, :, 1].astype(np.int16), f0[:, :, 2].astype(np.int16)
+            a = f0[:, :, 3] > 160
+            skin = a & (r >= 200) & (g >= 158) & (b >= 130) & ((r - b) >= 12) & ((r - g) >= 3) & ((r - g) <= 70) & ((g - b) >= -6)
+            icx = int(round(cx))
+            fx0, fx1 = max(0, icx - 32), min(160, icx + 33)
+            sy0, sy1 = max(0, y0 + int(char_h * 0.16)), min(160, y0 + int(char_h * 0.62))
+            row_cnt = np.zeros(160, dtype=np.int32)
+            row_span = np.zeros(160, dtype=np.int32)
+            row_cx = np.full(160, float(icx))
+            for y in range(sy0, sy1):
+                xs = np.nonzero(skin[y, fx0:fx1])[0]
+                if len(xs) >= 5:
+                    xs = xs + fx0
+                    med = float(np.median(xs))
+                    core = xs[np.abs(xs - med) <= 24]
+                    if len(core) >= 5:
+                        row_span[y] = int(core.max() - core.min() + 1)
+                        row_cnt[y] = int(len(core))
+                        row_cx[y] = float(np.mean(core))
+            sm = np.convolve(row_cnt.astype(float), [0.25, 0.5, 0.25], mode="same")
+            cheek_y = int(np.argmax(sm[sy0:sy1])) + sy0
+            face_w = int(row_span[max(sy0, cheek_y - 8) : min(sy1, cheek_y + 4)].max())
+            face_cx = float(row_cx[cheek_y])
+            f_l = max(0, int(round(face_cx)) - max(8, face_w // 2))
+            f_r = min(160, int(round(face_cx)) + max(8, face_w // 2) + 1)
+            chin_y = cheek_y
+            for y in range(cheek_y, min(159, cheek_y + 22)):
+                cnt = int(skin[y, f_l:f_r].sum())
+                mid = (
+                    0.3 * r[y, max(0, int(face_cx) - 4) : min(160, int(face_cx) + 5)]
+                    + 0.6 * g[y, max(0, int(face_cx) - 4) : min(160, int(face_cx) + 5)]
+                    + 0.1 * b[y, max(0, int(face_cx) - 4) : min(160, int(face_cx) + 5)]
+                ).mean()
+                if cnt < max(3, int(face_w * 0.20)):
+                    chin_y = y - 1
+                    break
+                if y >= cheek_y + 3 and mid < 155 and cnt < int(face_w * 0.55):
+                    chin_y = y
+                    break
+                chin_y = y
+            heads = float(y1 - y0 + 1) / max(1.0, float(chin_y - y0 + 1))
+            return heads, face_w
+
+        # 1. All 30 festival think strips maintain chibi head-to-body ratio (<= 2.25 heads, crisp lap >= 1500, face width >= 29px)
+        for fid in ("commander", "christmas", "spring", "midautumn", "halloween"):
+            for pid in ("neon", "carbon", "helium", "hydrogen", "opus", "sonnet"):
+                arr = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{fid}/{pid}/think.webp").convert("RGBA"))
+                f0 = arr[:, :160, :]
+                heads, face_w = _measure_chin_and_face(f0)
+                self.assertLessEqual(heads, 2.25, f"{fid}/{pid}/think too tall/slender (heads={heads:.2f})")
+                self.assertGreaterEqual(face_w, 29, f"{fid}/{pid}/think face too narrow (face_w={face_w})")
+                self.assertGreaterEqual(nps.frame_laplacian_var(f0), 1500.0, f"{fid}/{pid}/think lost sharpness")
+
+        # 2. Previously tall Mid-Autumn standing strips (Neon/Helium/Hydrogen) & opus/helium summon match chibi proportions
+        for key, max_heads, min_fw in (
+            ("midautumn/neon/bg", 2.30, 30),
+            ("midautumn/neon/goal", 2.30, 30),
+            ("midautumn/neon/read", 2.30, 30),
+            ("midautumn/neon/draw", 2.30, 30),
+            ("midautumn/helium/bg", 2.30, 29),
+            ("midautumn/helium/draw", 2.35, 30),
+            ("midautumn/helium/read", 2.30, 29),
+            ("midautumn/hydrogen/bg", 2.30, 29),
+            ("opus/summon", 2.25, 34),
+            ("helium/summon", 2.30, 28),
+        ):
+            f0 = np.asarray(Image.open(REPO_ROOT / f"assets/pet/strips/{key}.webp").convert("RGBA"))[:, :160, :]
+            heads, face_w = _measure_chin_and_face(f0)
+            self.assertLessEqual(heads, max_heads, f"{key} head-to-body ratio drifted tall (heads={heads:.2f})")
+            self.assertGreaterEqual(face_w, min_fw, f"{key} face too narrow (face_w={face_w})")
+        opus_sum_f0 = np.asarray(Image.open(REPO_ROOT / "assets/pet/strips/opus/summon.webp").convert("RGBA"))[:, :160, :]
+        self.assertGreaterEqual(nps.frame_laplacian_var(opus_sum_f0), 700.0, "opus/summon sharpness regressed")
+
 
 class TestSessionAndBgTaskMismatchRegressions(unittest.TestCase):
     def test_bg_tasks_cleared_on_timestamped_cancel_multiline_checkpoint_and_dormant_turn(self) -> None:
