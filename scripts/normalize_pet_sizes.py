@@ -147,6 +147,11 @@ REDRAWN_IN_3C = {
     "spring/neon/draw",
     "spring/neon/read",
     "spring/neon/sew",
+    "neon/compact",
+    "carbon/compact",
+    "helium/compact",
+    "hydrogen/compact",
+    "commander/neon/compact",
     "halloween/neon/compact",
 }
 

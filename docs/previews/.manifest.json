@@ -19,7 +19,7 @@
       ]
     },
     "action-compact.gif": {
-      "sha256": "c1b342d3f58cfdb7c403416ab255e7c61ad9356810e991c88a257b999ba6c691",
+      "sha256": "a83f07cffe6a8a6eba6dc1f80abc8d86bf24b1bb39fa3dfcb1b8c812a892b831",
       "sources": [
         "assets/pet/strips/neon/compact.webp"
       ]
@@ -55,7 +55,7 @@
       ]
     },
     "action-spin.gif": {
-      "sha256": "991f8f884c6a65794fd1c3c064c8803b4a2b377721362f68142d4be782f29b76",
+      "sha256": "126110e6a58c475ccfcb450f9e3d60e87e806e2685e3d72dc6de75cc18fe98c9",
       "sources": [
         "ui-src/src/handoffFx.ts",
         "assets/pet/strips/neon/spin.webp",
